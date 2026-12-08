@@ -1082,13 +1082,9 @@ export async function openMain(options: MainOptions) {
       const id=entry.prefix+seedHash;
       try{
         if(Buffer.byteLength(prompt)>256*1024)throw Error('review-packet-too-large: complete task, report, checks and candidates exceed 256 KiB; no review sent');
-        const recorded=recordedReview(entry,id);
-        if(recorded)return recorded;
         assertNotPaidFallback(model);
         await reserveChecked(agentQuotaRoute(entry.kind,model));
         signal?.throwIfAborted();
-        const afterReserve=recordedReview(entry,id);
-        if(afterReserve)return afterReserve;
         liveStreamHub.recordDispatch(binding.workId,{id,route,model,role:'跨廠審查',state:'running',startedAt});
         const result=await withPrivacySnapshot(id,privacy,()=>entry.worker.dispatch({id,binding,model,prompt,role:'reviewer'},signal));
         // A reviewer is tool-less, so a stopped process has no effect left but its usage. Record that as sent-unknown (the
@@ -1109,8 +1105,6 @@ export async function openMain(options: MainOptions) {
         liveStreamHub.recordDispatch(binding.workId,{id,route,model,role:'跨廠審查',state:'completed',reason:verdict.verdict,startedAt,finishedAt:Date.now()});
         return {state:verdict.verdict,requestId:id,route,model,feedback:verdict.feedback};
       }catch(error){
-        const recorded=recordedReview(entry,id);
-        if(recorded)return recorded;
         const reason=String((error as Error)?.message??error).slice(0,300);
         liveStreamHub.recordDispatch(binding.workId,{id,route,model,role:'跨廠審查',state:'failed',reason,startedAt,finishedAt:Date.now()});
         return {state:'unavailable',route,model,reason};
@@ -1198,26 +1192,25 @@ export async function openMain(options: MainOptions) {
       // The task is the owner's current message. Earlier messages are context only: a reviewer that took them as the task
       // rejected an English list for not being the Chinese list of the turn before (real run 2026-11-30).
       const recent=ownerTurns().slice(-3);
-      const reviewTask=(prepare:(text:string)=>string)=>({currentRequest:prepare(recent.at(-1)?.message??''),
-        ...(recent.length>1?{earlierMessagesForContextOnly:recent.slice(0,-1).map(t=>prepare(t.message))}:{})});
-      // Keep existing receipt and retry hashes readable across the egress change.
-      const task=reviewTask(text=>text.split('\n').map(line=>looksLikeCredential(line)?WITHHELD_CREDENTIAL:line).join('\n'));
+      const rawCurrent=recent.at(-1)?.message??'';
+      const rawEarlier=recent.slice(0,-1).map(t=>t.message);
+      const rawTask={currentRequest:rawCurrent,...(recent.length>1?{earlierMessagesForContextOnly:rawEarlier}:{})};
+      const task={currentRequest:scrubCredentials(rawCurrent),...(recent.length>1?{earlierMessagesForContextOnly:rawEarlier.map(scrubCredentials)}:{})};
       const unseen=[...binary];
       // Source files are read by the host now (never taken from Main's text), so a reviewer can check a derived document
       // against its inputs; a missing or non-UTF-8 source fails the call before any reviewer runs.
       const sourceFiles=(input.sources??[]).map(path=>{const s=workspace!.workerSource(path);return {path:s.path,content:s.content};});
       const changes=input.changes.map(c=>({path:c.path,created:c.beforeHash===null,...(c.before!==undefined&&c.before!==null?{before:c.before}:{}),
         ...(c.after!==undefined?{after:c.after}:{}),...(c.omitted?{omitted:c.omitted}:{})}));
-      const body={task:reviewTask(text=>text),mainNote:input.note??null,hostChecks:input.checks.map(id=>({id,result:'passed'})),changes,
+      const body={task:rawTask,mainNote:input.note??null,hostChecks:input.checks.map(id=>({id,result:'passed'})),changes,
         ...(sourceFiles.length?{sourceFiles}:{}),
         ...(unseen.length?{unseenByReviewer:{paths:unseen,note:'Binary content is not shown. Judge only what you can see and name these files as unreviewed in your feedback.'}}:{})};
       const content=digest({after,task,note:input.note??'',sources:sourceFiles.map(s=>[s.path,digest(s.content)])});
       // A new attempt for the same content only after every earlier one ended with no reviewer available; a reviewer whose
       // earlier attempt for it may still be running or has an unknown outcome is not asked again.
       const retry=journal.entries<{content?:string}>(key+':unavailable:').filter(r=>r.content===content).length;
-      const legacySeed=(n:number)=>({main:'write',revision:binding.revision,content,retry:n});
-      const seed=(n:number)=>({...legacySeed(n),workId:binding.workId});
-      const history=Array.from({length:retry+1},(_,n)=>n===retry?[legacySeed(n)]:[legacySeed(n),seed(n)]).flat();
+      const seed=(n:number)=>({main:'write',workId:binding.workId,revision:binding.revision,content,retry:n});
+      const history=Array.from({length:retry},(_,n)=>seed(n));
       const chain=await reviewPacket(body,seed(retry),reviewerPool(),
         {drafters:drafterFamilies(),order:reviewPolicy.order,signal:input.signal},history);
       settleReview(key,chain,{taskHash:digest(task),kind:'write',files:after,drafter:input.drafter,unseen,content});
@@ -1507,8 +1500,6 @@ export async function openMain(options: MainOptions) {
               assertNotPaidFallback(model);
               await reserveChecked(agentQuotaRoute(a.config.kind,model));
               signal?.throwIfAborted();
-              const afterReserve=storedReply(key,pin);
-              if(afterReserve)return afterReserve;
               const result=await withPrivacySnapshot(id,{on:privacy},()=>a.worker.dispatch({id,binding,model,prompt,role:'discussant'},signal));
               // A tool-less seat whose process has stopped has no effect left but its usage. Record that as sent-unknown (usage
               // stays unknown, never free) so one failed seat does not hold this vendor or Main's continuation for the owner.
@@ -1522,8 +1513,6 @@ export async function openMain(options: MainOptions) {
                 return {state:'answered' as const,text:result.response,route:a.config.route,model,...(tried.length?{tried}:{})};
               lastReason=result.state==='completed'?'empty-answer':(result.reason??result.state);
             }catch(error){
-              const recorded=storedReply(key,pin);
-              if(recorded)return recorded;
               lastReason=String((error as Error)?.message??error).slice(0,300);
             }
             if(signal?.aborted)return {state:'unavailable' as const,reason:lastReason,...(tried.length?{tried}:{})};

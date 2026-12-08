@@ -76,10 +76,7 @@ export async function agyCatalog(executable:string,cacheFile:string,timeoutMs=15
   const cached=readCache();
   const save=(ids:string[])=>{
     const hasClaude=ids.some(id=>id.startsWith('claude-'));
-    if(!hasClaude){
-      const current=readCache();
-      if((cached?.v===2&&cached.hasClaude)||(current?.v===2&&current.hasClaude))return;
-    }
+    if(!hasClaude&&cached?.v===2&&cached.hasClaude)return;
     const tmp=`${cacheFile}.${process.pid}.${randomUUID()}.tmp`;
     try{mkdirSync(dirname(cacheFile),{recursive:true});writeFileSync(tmp,JSON.stringify({v:2,at:new Date().toISOString(),ids,hasClaude}));renameSync(tmp,cacheFile);}
     catch{try{unlinkSync(tmp);}catch{/* optional */}}

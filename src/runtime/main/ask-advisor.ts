@@ -2,7 +2,7 @@
  * model of another vendor one self-contained question and decides itself what to take from the answer. It reuses the
  * discussion seats, so the quota reserve, privacy masking, the credential scan and "never resend an unknown outcome"
  * all come from the same worker path. Pure: seats and storage are injected. */
-import type {Discussant} from './discussion.ts';
+import type {Discussant,DiscussionReply} from './discussion.ts';
 import type {Family} from './review-chain.ts';
 
 export const ADVISOR_ORDER:readonly Family[]=['anthropic','openai','google'];
@@ -33,15 +33,23 @@ export async function askAdvisor(o:{question:string;why:string;seats:readonly Di
   if(!why)throw Error('advisor-why-required');
   const record:AdviceRecord={schema:'mira-advice-1',question,why,at:o.now,tried:[]};
   o.signal?.throwIfAborted();
-  const stored=await Promise.all(o.seats.map(async seat=>({seat,reply:await seat.existing?.(o.key+':'+seat.family)})));
-  o.signal?.throwIfAborted();
-  const previous=stored.find(({reply})=>reply?.state==='answered'&&reply.text.trim())
-    ??stored.find(({reply})=>reply?.state==='unavailable');
-  if(previous?.reply){
-    const {seat,reply}=previous;
-    if(reply.tried?.length)record.tried.push(...reply.tried);
-    if(reply.state==='answered')record.answer={vendor:seat.family,model:reply.model??seat.model,text:reply.text};
-    else if(!reply.tried?.length)record.tried.push({vendor:seat.family,model:seat.model,reason:reply.reason});
+  let blocked:{seat:Discussant;reply:DiscussionReply}|undefined;
+  for(const seat of o.seats){
+    const reply=await seat.existing?.(o.key+':'+seat.family);
+    o.signal?.throwIfAborted();
+    if(reply?.state==='answered'&&reply.text.trim()){
+      if(reply.tried?.length)record.tried.push(...reply.tried);
+      record.answer={vendor:seat.family,model:reply.model??seat.model,text:reply.text};
+      return record;
+    }
+    if(!blocked&&reply?.state==='unavailable')blocked={seat,reply};
+  }
+  if(blocked){
+    const {seat,reply}=blocked;
+    if(reply.state==='unavailable'){
+      if(reply.tried?.length)record.tried.push(...reply.tried);
+      else record.tried.push({vendor:seat.family,model:seat.model,reason:reply.reason});
+    }
     return record;
   }
   const prompt=advisorPrompt(question,why);
