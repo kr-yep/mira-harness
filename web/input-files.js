@@ -64,7 +64,7 @@ export function createInputFiles({document,api,context,storage,uuid,onError,onCh
  }
  async function choose(){if(locked||mutating)return;const owner=token(),files=Array.from($('input-file-picker').files??[]);$('input-file-picker').value='';
   const imgFiles=onImageFiles?files.filter(isImageFile):[],docFiles=onImageFiles?files.filter(f=>!isImageFile(f)):files;
-  if(imgFiles.length)await onImageFiles(imgFiles);
+  if(imgFiles.length){mutating=true;render();try{await onImageFiles(imgFiles);}finally{if(owner===token()){mutating=false;render();}}}
   for(const file of docFiles){if(owner!==token())return;const ext='.'+file.name.split('.').pop().toLowerCase(),format=filePolicy(file.name);if(!policy.enabled||!extensions().includes(ext)||!format||file.size>format.maxBytes){onError('請選取此對話允許的檔案格式與大小。');continue;}
    let upload=uploads.find(item=>!item.file&&item.name===file.name&&item.size===file.size);
    if(!upload){upload={clientUploadId:uuid(),name:file.name,size:file.size};uploads.push(upload);}upload.file=file;if(!save()){uploads=uploads.filter(item=>item!==upload);render();return;}await uploadOne(upload);}

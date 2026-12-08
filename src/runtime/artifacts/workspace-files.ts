@@ -25,7 +25,7 @@ export type WriteReview=(input:WriteReviewInput)=>Promise<WriteReviewOutcome>;
  * hash per path (null: the file must not exist), as for files an agent produced from its own copy. */
 export type WriteBase='read'|Readonly<Record<string,string|null>>;
 type WriteRecord={binding:Binding;at:number;drafter:string;requestId?:string;
-  files:{path:string;sha256:string;byteLength:number;created:boolean;backup:string|null;binary?:true}[];review:Record<string,unknown>|null};
+  files:{path:string;sha256:string;byteLength:number;created:boolean;backup:string|null;backupSha256?:string|null;backupByteLength?:number;binary?:true}[];review:Record<string,unknown>|null};
 type OldPublication={id:string;root:string;binding:Binding;state:string;changes:{path:string;content?:string;binary?:{sha256:string;byteLength:number}}[]};
 
 const json=(value:unknown)=>({output:[{type:'text' as const,text:JSON.stringify(value)}]});
@@ -365,7 +365,8 @@ export class WorkspaceFiles {
             mkdirSync(dirname(copy),{recursive:true});writeFileSync(copy,c.current,{flag:'wx'});backup=copy;
           }else ensureParentDirectories(this.scope.root,c.path);
           writeArtifactFile(this.scope.root,c.path,c.bytes,c.currentHash);
-          written.push({path:c.path,sha256:c.afterHash,byteLength:c.bytes.length,created:c.current===null,backup,...(c.binary?{binary:true as const}:{})});
+          written.push({path:c.path,sha256:c.afterHash,byteLength:c.bytes.length,created:c.current===null,backup,
+            ...(backup&&c.current!==null?{backupSha256:c.currentHash,backupByteLength:c.current.length}:{}),...(c.binary?{binary:true as const}:{})});
         }catch(error){failure=error;break;}
       }
     });
@@ -454,6 +455,22 @@ export class WorkspaceFiles {
     return {bytes,sha256:String(item.sha256),publicationId:recordId,fileId,revision:Number(item.revision),name:String(item.name),byteLength:bytes.length,
       ...(item.mimeType?{mimeType:'image/png' as const}:{})};
   }
+  private readVerifiedBackup(file:WriteRecord['files'][number]):Buffer|null{
+    if(!file.backup)return null;
+    try{
+      const backupRoot=realpathSync(resolve(this.backupDirectory));
+      const target=resolve(file.backup);
+      const stat=lstatSync(target);
+      if(!stat.isFile()||stat.isSymbolicLink()||stat.nlink!==1||stat.size>MAX_TEXT_BYTES)return null;
+      const real=realpathSync(target);
+      const rootKey=(v:string)=>process.platform==='win32'?v.toLowerCase():v;
+      if(!rootKey(real).startsWith(rootKey(backupRoot)+sep))return null;
+      const bytes=readFileSync(real);
+      if(file.backupByteLength!==undefined&&bytes.length!==file.backupByteLength)return null;
+      if(file.backupSha256&&artifactBytesHash(bytes)!==file.backupSha256)return null;
+      return bytes;
+    }catch{return null;}
+  }
   /** Recent text diffs with backup restore metadata for the web UI. */
   recentDiffs(limit=20){
     this.authority.assertCurrent(this.binding);
@@ -467,17 +484,10 @@ export class WorkspaceFiles {
         if(currentBytes===null||currentBytes.length>131072)continue;
         let beforeText:string|null=null;
         let restorable=false;
-        if(file.backup){
-          const resolvedBackup=resolve(file.backup);
-          const rootKey=(v:string)=>process.platform==='win32'?v.toLowerCase():v;
-          const insideBackup=rootKey(resolvedBackup).startsWith(rootKey(resolve(this.backupDirectory))+sep);
-          if(insideBackup){
-            try{
-              const b=readFileSync(resolvedBackup);
-              restorable=true;
-              beforeText=b.length<=131072?b.toString('utf8'):null;
-            }catch{}
-          }
+        const verified=this.readVerifiedBackup(file);
+        if(verified!==null){
+          restorable=true;
+          beforeText=verified.length<=131072?verified.toString('utf8'):null;
         }
         items.push({writeId:id,at:record.at,drafter:record.drafter,path:file.path,created:file.created,restorable,
           diff:buildLineDiff(file.created?null:beforeText,currentBytes.toString('utf8'))});
@@ -493,10 +503,8 @@ export class WorkspaceFiles {
     const entry=this.writeRecords().find(r=>r.id===writeId);
     const file=entry?.record.files.find(f=>f.path===filePath);
     if(!file?.backup)throw Error('workspace-backup-unavailable');
-    const resolvedBackup=resolve(file.backup);
-    const rootKey=(v:string)=>process.platform==='win32'?v.toLowerCase():v;
-    if(!rootKey(resolvedBackup).startsWith(rootKey(resolve(this.backupDirectory))+sep))throw Error('workspace-backup-unavailable');
-    const backupBytes=readFileSync(resolvedBackup);
+    const backupBytes=this.readVerifiedBackup(file);
+    if(!backupBytes)throw Error('workspace-backup-unavailable');
     const current=this.bytesAt(filePath);
     const currentHash=current===null?null:artifactBytesHash(current);
     const at=Date.now(),stamp=new Date(at).toISOString().replace(/[:.]/g,'-')+'-'+(++this.seq);
@@ -510,7 +518,8 @@ export class WorkspaceFiles {
       writeArtifactFile(this.scope.root,filePath,backupBytes,currentHash);
     });
     const record:WriteRecord={binding:{...this.binding},at,drafter:'owner-restore',
-      files:[{path:filePath,sha256:afterHash,byteLength:backupBytes.length,created:false,backup:priorCopy}],review:null};
+      files:[{path:filePath,sha256:afterHash,byteLength:backupBytes.length,created:false,backup:priorCopy,
+        ...(priorCopy&&current!==null?{backupSha256:currentHash,backupByteLength:current.length}:{})}],review:null};
     this.journal.put('workspace-write:'+this.binding.workId+':'+stamp,record);
     this.remember(filePath,afterHash);
     return {ok:true,path:filePath,sha256:afterHash,byteLength:backupBytes.length};

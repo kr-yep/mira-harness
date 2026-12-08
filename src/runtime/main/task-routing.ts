@@ -80,10 +80,20 @@ export class TaskPreferenceTracker {
     };
   }
 
+  private reload(): TaskPreferenceState {
+    const saved = this.store.load();
+    this.state = {
+      learned: { ...(saved?.learned ?? {}) },
+      lastManual: { ...(saved?.lastManual ?? {}) },
+    };
+    return this.state;
+  }
+
   recordSelection(taskType: string, route: string, now = Date.now()): { promoted: boolean; streak: number; learned?: LearnedTaskPreference } {
     if (!/^[a-z0-9-]{1,40}$/.test(taskType) || !/^[a-z0-9_-]{1,40}$/.test(route)) {
       throw Error('invalid-task-preference');
     }
+    this.reload();
     const prev = this.state.lastManual[taskType];
     const streak = prev && prev.route === route ? prev.streak + 1 : 1;
     this.state.lastManual[taskType] = { route, streak, at: now };
@@ -97,6 +107,7 @@ export class TaskPreferenceTracker {
   }
 
   clear(taskType?: string): void {
+    this.reload();
     if (taskType) {
       delete this.state.learned[taskType];
       delete this.state.lastManual[taskType];
@@ -107,7 +118,7 @@ export class TaskPreferenceTracker {
   }
 
   snapshot(): Readonly<TaskPreferenceState> {
-    return structuredClone(this.state);
+    return structuredClone(this.reload());
   }
 }
 
@@ -121,7 +132,9 @@ export function resolveTaskRoutingView(
     const preferred = learned?.route ?? task.primary;
     const preferredTier = routeTiers[preferred];
     const ecoTier = routeTiers[task.ecoFallback];
-    const useEco = !learned && preferredTier === 'conserve' && task.ecoFallback !== preferred && ecoTier === 'abundant';
+    // Never automatically shift a subscription route to paid OpenRouter via eco-conserve fallback (protection 2: no silent paid fallback).
+    const allowEcoFallback = task.ecoFallback !== 'openrouter';
+    const useEco = !learned && allowEcoFallback && preferredTier === 'conserve' && task.ecoFallback !== preferred && ecoTier === 'abundant';
     const recommended = useEco ? task.ecoFallback : preferred;
     return {
       id: task.id,

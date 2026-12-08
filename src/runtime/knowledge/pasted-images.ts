@@ -79,6 +79,28 @@ export class PastedImageStore {
     });
   }
 
+  private clientMetaPath(conversationId: string, clientRequestId: string): string {
+    const key = createHash('sha256').update(conversationId + '\0' + clientRequestId).digest('hex');
+    return join(this.dir, `client-${key}.json`);
+  }
+
+  bindClient(conversationId: string, clientRequestId: string, refs: readonly PastedImageRef[]): void {
+    if (!refs.length) return;
+    mkdirSync(this.dir, { recursive: true });
+    writeFileSync(this.clientMetaPath(conversationId, clientRequestId), JSON.stringify(refs));
+  }
+
+  refsForClient(conversationId: string, clientRequestId: string): PastedImageRef[] {
+    const meta = this.clientMetaPath(conversationId, clientRequestId);
+    if (!existsSync(meta)) return [];
+    return validateImageRefs(JSON.parse(readFileSync(meta, 'utf8')));
+  }
+
+  forClient(conversationId: string, clientRequestId: string): ImageContentBlock[] {
+    const refs = this.refsForClient(conversationId, clientRequestId);
+    return refs.length ? this.load(refs) : [];
+  }
+
   bindRequest(requestId: string, refs: readonly PastedImageRef[]): void {
     if (!refs.length) return;
     mkdirSync(this.dir, { recursive: true });

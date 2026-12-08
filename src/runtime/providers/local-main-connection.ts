@@ -1,13 +1,14 @@
 import {request} from 'node:http';
 import {readFileSync} from 'node:fs';
-import {createHash} from 'node:crypto';
+import {createHash,randomUUID} from 'node:crypto';
+import {StringDecoder} from 'node:string_decoder';
 import {createModels, createProvider, createAssistantMessageEventStream, collapseSystemMessages,normalizeContext,
   getCurrentTools, getSystemMessageText, type Model, type Api, type TranscriptContext,type Context,
   type SimpleStreamOptions, type AssistantMessage, type Usage} from '@earendil-works/pi-ai';
 import {REQUEST_NOT_SENT,type MainAuth} from '../main/main-journal.ts';
 import {localContextBudget,localGenerationSelection,type LocalContextCounter,type AdaptiveGenerationPolicy} from './local-context-budget.ts';
 import {localThinkingSelection,validateLocalThinkingBudget,type LocalThinkingBudgetPolicy} from './local-thinking-budget.ts';
-import {liveStreamHub} from '../host/live-stream.ts';
+import {liveStreamHub,currentLiveWorkId} from '../host/live-stream.ts';
 
 export const LOCAL_MAIN_PROVIDER = 'local-openai';
 const LOCAL_AUTH = 'local-no-secret';
@@ -239,7 +240,7 @@ async function post(config:LocalMainConfig, body:unknown, options:SimpleStreamOp
 function postStreamOnce(config:LocalMainConfig, body:unknown, options:SimpleStreamOptions,path:string):Promise<unknown> {
   return new Promise((resolve,reject)=>{
     let connected=false,settled=false;
-    const done=(fn:(v:any)=>void,v:any)=>{if(settled)return;settled=true;liveStreamHub.emit({kind:'delta-done'});fn(v);};
+    const done=(fn:(v:any)=>void,v:any)=>{if(settled)return;settled=true;fn(v);};
     const encoded=JSON.stringify(body),url=new URL(config.baseUrl);url.pathname=path;
     const authorization=config.server?{authorization:'Bearer '+readFileSync(config.server.apiKeyFile,'utf8').trim()}:{};
     const timeoutMs=config.requestTimeoutMs===undefined?options.timeoutMs??(config.reasoning!=='none'?600000:120000):
@@ -261,6 +262,11 @@ function postStreamOnce(config:LocalMainConfig, body:unknown, options:SimpleStre
       }
       let buffer='',bytes=0,id:string|undefined,model:string|undefined,finishReason:string|null=null,usage:unknown=undefined,sawDone=false;
       let content='',reasoning='';
+      const decoder=new StringDecoder('utf8');
+      const liveWorkId=currentLiveWorkId();
+      const generationId=randomUUID();
+      let emittedDelta=false;
+      const emitDeltaDone=()=>{if(liveWorkId&&emittedDelta){emittedDelta=false;liveStreamHub.emit({kind:'delta-done',workId:liveWorkId,generationId});}};
       const toolCalls=new Map<number,{id:string;type:string;function:{name:string;arguments:string}}>();
       const consume=(line:string)=>{
         const trimmed=line.trim();
@@ -269,6 +275,7 @@ function postStreamOnce(config:LocalMainConfig, body:unknown, options:SimpleStre
         const payload=trimmed.slice(5).trim();
         if(payload==='[DONE]'){sawDone=true;return;}
         const chunk=JSON.parse(payload) as Record<string,unknown>;
+        if(!chunk||typeof chunk!=='object'||Array.isArray(chunk))throw Error('local-main-invalid-chunk');
         if(typeof chunk.id==='string')id=chunk.id;
         if(typeof chunk.model==='string')model=chunk.model;
         if(chunk.usage&&typeof chunk.usage==='object')usage=chunk.usage;
@@ -279,8 +286,14 @@ function postStreamOnce(config:LocalMainConfig, body:unknown, options:SimpleStre
         const delta=first.delta as Record<string,unknown>|undefined;
         if(!delta)return;
         const rText=typeof delta.reasoning_content==='string'?delta.reasoning_content:typeof delta.reasoning==='string'?delta.reasoning:'';
-        if(rText){reasoning+=rText;liveStreamHub.emit({kind:'delta',channel:'thinking',text:rText});}
-        if(typeof delta.content==='string'&&delta.content){content+=delta.content;liveStreamHub.emit({kind:'delta',channel:'text',text:delta.content});}
+        if(rText){
+          reasoning+=rText;
+          if(liveWorkId){emittedDelta=true;liveStreamHub.emit({kind:'delta',channel:'thinking',text:rText,workId:liveWorkId,generationId});}
+        }
+        if(typeof delta.content==='string'&&delta.content){
+          content+=delta.content;
+          if(liveWorkId){emittedDelta=true;liveStreamHub.emit({kind:'delta',channel:'text',text:delta.content,workId:liveWorkId,generationId});}
+        }
         if(Array.isArray(delta.tool_calls)){
           for(const tc of delta.tool_calls as Array<Record<string,unknown>>){
             const idx=typeof tc.index==='number'?tc.index:0;
@@ -297,17 +310,19 @@ function postStreamOnce(config:LocalMainConfig, body:unknown, options:SimpleStre
         }
       };
       res.on('data',(chunk:Buffer)=>{
-        bytes+=chunk.length;if(bytes>16*1024*1024){req.destroy(Error('local-main-response-too-large'));return;}
-        buffer+=chunk.toString('utf8');
+        bytes+=chunk.length;if(bytes>16*1024*1024){emitDeltaDone();req.destroy(Error('local-main-response-too-large'));return;}
+        buffer+=decoder.write(chunk);
         let nl=buffer.indexOf('\n');
         while(nl>=0){
           const line=buffer.slice(0,nl);buffer=buffer.slice(nl+1);
-          try{consume(line);}catch(error){req.destroy(Error('local-main-invalid-json',{cause:error}));return;}
+          try{consume(line);}catch(error){emitDeltaDone();req.destroy(Error('local-main-invalid-json',{cause:error}));return;}
           nl=buffer.indexOf('\n');
         }
       });
-      res.on('error',failed);
+      res.on('error',err=>{emitDeltaDone();failed(err);});
       res.on('end',()=>{
+        buffer+=decoder.end();
+        emitDeltaDone();
         try{if(buffer.trim())consume(buffer);}catch(error){done(reject,Error('local-main-invalid-json',{cause:error}));return;}
         if(!sawDone&&!finishReason){done(reject,Error('local-main-stream-incomplete'));return;}
         const calls=[...toolCalls.entries()].sort((a,b)=>a[0]-b[0]).map(([,v])=>v);

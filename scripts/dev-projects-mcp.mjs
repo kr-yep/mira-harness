@@ -28,7 +28,10 @@ function isInside(file, root) {
 }
 
 function isSafeSegment(name) {
-  return Boolean(name) && !name.startsWith('.') && !SKIP_DIRS.has(name) && !SECRET_NAME.test(name);
+  if (!name || name.startsWith('.') || SKIP_DIRS.has(name) || SECRET_NAME.test(name)) return false;
+  // Reject Windows 8.3 short-name aliases (e.g. CREDEN~1.JSO) that could bypass blacklist checks
+  if (/~\d+(?:\.|$)/.test(name)) return false;
+  return true;
 }
 
 function resolveAllowedFile(relPath, rootIndex = 0) {
@@ -37,12 +40,20 @@ function resolveAllowedFile(relPath, rootIndex = 0) {
   if (!root) throw Error('root-not-configured');
   const parts = relPath.replace(/\\/g, '/').split('/').filter(Boolean);
   if (!parts.length || parts.some(p => p === '.' || p === '..' || !isSafeSegment(p))) throw Error('path-not-allowed');
-  const target = resolve(root, ...parts);
-  if (!existsSync(target)) throw Error('file-not-found');
-  const stat = lstatSync(target);
+  // Walk every segment to reject intermediate symlinks / junctions before reading
+  let cur = root;
+  for (const seg of parts) {
+    cur = join(cur, seg);
+    if (!existsSync(cur)) throw Error('file-not-found');
+    if (lstatSync(cur).isSymbolicLink()) throw Error('path-not-allowed');
+  }
+  const stat = lstatSync(cur);
   if (!stat.isFile() || stat.isSymbolicLink() || stat.size > MAX_FILE_BYTES) throw Error('file-not-readable');
-  const real = realpathSync(target);
+  const real = realpathSync(cur);
   if (!isInside(real, root)) throw Error('path-outside-root');
+  // Re-check every resolved canonical segment against secret/hidden/alias rules
+  const realParts = relative(root, real).replace(/\\/g, '/').split('/').filter(Boolean);
+  if (!realParts.length || realParts.some(p => p === '.' || p === '..' || !isSafeSegment(p))) throw Error('path-not-allowed');
   return real;
 }
 

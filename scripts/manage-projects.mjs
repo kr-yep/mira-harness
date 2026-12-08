@@ -14,7 +14,9 @@ function parseArgs(argv) {
   const cmd = argv[2];
   const flags = {};
   for (let i = 3; i < argv.length; i++) {
-    if (argv[i].startsWith('--') && argv[i + 1] !== undefined) {
+    if (argv[i] === '--replace' || argv[i] === '--force') {
+      flags[argv[i].slice(2)] = true;
+    } else if (argv[i].startsWith('--') && argv[i + 1] !== undefined) {
       flags[argv[i].slice(2)] = argv[++i];
     }
   }
@@ -67,6 +69,9 @@ if (!files.length) {
 }
 const checkScript = fileURLToPath(new URL('./check-web-workspace.mjs', import.meta.url)).replace(/\\/g, '/');
 
+const writableUnderRoot = file => writableRoots.some(r => r === '.' || file === r || file.startsWith(r + '/'));
+const writablePaths = files.filter(writableUnderRoot);
+
 const projectEntry = {
   id,
   title,
@@ -74,7 +79,7 @@ const projectEntry = {
   workspace: {
     root: root.replace(/\\/g, '/'),
     files,
-    writablePaths: writableRoots.includes('.') ? [files[0]] : [],
+    writablePaths,
     execution: 'trusted-local',
     filePolicy: {
       readableRoots,
@@ -96,9 +101,18 @@ const projectEntry = {
 
 for (const cfgPath of configs) {
   const cfg = JSON.parse(readFileSync(cfgPath, 'utf8'));
+  const existing = Array.isArray(cfg.projects) ? cfg.projects.find(p => p.id === id) : undefined;
+  if (existing && !flags.replace) {
+    console.error(`Project "${id}" already exists in ${cfgPath}; pass --replace to update it.`);
+    process.exit(1);
+  }
+  if (existing?.documents === true && !flags.force) {
+    console.error(`Refusing to overwrite documents project "${id}" in ${cfgPath} without --force.`);
+    process.exit(1);
+  }
   const projects = Array.isArray(cfg.projects) ? cfg.projects.filter(p => p.id !== id) : [];
   projects.push(projectEntry);
   cfg.projects = projects;
   writeFileSync(cfgPath, JSON.stringify(cfg, null, 2) + '\n', 'utf8');
-  console.log(`Updated ${cfgPath}: added project ${id} -> ${projectEntry.workspace.root}`);
+  console.log(`Updated ${cfgPath}: ${existing ? 'replaced' : 'added'} project ${id} (${writablePaths.length} writable seed files) -> ${projectEntry.workspace.root}`);
 }

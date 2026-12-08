@@ -131,7 +131,7 @@ async function api(path,data,quietAuth=false,isCurrent=()=>true){
   const value=await response.json();if(epoch!==sessionEpoch||!isCurrent())throw Error('登入狀態已改變。');
   if(!response.ok){if(response.status===401&&path!=='login'&&!quietAuth)showLogin(value.error);const failure=Error(errors[value.error]??'操作未完成，請稍後查看狀態。');failure.code=value.error;if(value.error==='conversation-title-changed'&&typeof value.currentTitle==='string')failure.currentTitle=value.currentTitle;throw failure;}return value;
 }
-function showLogin(reason='login-required'){presentation.resetNavigation();sessionEpoch++;closeBranchPreview();rerunOf=undefined;inputFiles.clear();csrf='';current=undefined;events?.close();$('resource-status').replaceChildren();clearOutputs(true);renderRoutedContext();renderExecutionStatus();clearMemory();items.clear();render();$('message').value='';notice('');
+function showLogin(reason='login-required'){presentation.resetNavigation();sessionEpoch++;closeBranchPreview();rerunOf=undefined;clearPastedImages();clearLiveDelta();inputFiles.clear();csrf='';current=undefined;events?.close();$('resource-status').replaceChildren();clearOutputs(true);renderRoutedContext();renderExecutionStatus();clearMemory();items.clear();render();$('message').value='';notice('');
   conversations.clear();catalogRequest++;nextConversationPage=null;
   clearTimeout(conversationSearchTimer);
   searchSourceCursor=undefined;searchMatchRequest++;searchUnavailable=0;
@@ -240,8 +240,8 @@ function accept(item){
   const old=items.get(item.id),rank={queued:0,running:1,answered:2,blocked:2,routed:2};
   if(!old||rank[item.state]>=rank[old.state])items.set(item.id,item);
 }
-let liveDelta={thinking:'',text:''};
-function clearLiveDelta(){liveDelta={thinking:'',text:''};const el=document.getElementById('live-stream-preview');el?.remove?.();}
+let liveDelta={generationId:'',thinking:'',text:''};
+function clearLiveDelta(){liveDelta={generationId:'',thinking:'',text:''};const el=document.getElementById('live-stream-preview');el?.remove?.();}
 function renderLiveDelta(){
   const running=[...items.values()].sort((a,b)=>b.sequence-a.sequence).find(i=>i.state==='running');
   if(!running||(!liveDelta.thinking&&!liveDelta.text)){document.getElementById('live-stream-preview')?.remove?.();return;}
@@ -961,9 +961,16 @@ async function connected(){
     if(epoch!==sessionEpoch||sourceConversation!==selectedConversation)return;
     try{
       const d=JSON.parse(event.data);
-      if(d.kind==='delta-done'){return;}
-      if(d.kind==='delta'&&d.channel==='thinking'&&typeof d.text==='string'){liveDelta.thinking+=d.text;renderLiveDelta();}
-      else if(d.kind==='delta'&&d.channel==='text'&&typeof d.text==='string'){liveDelta.text+=d.text;renderLiveDelta();}
+      if(d.kind==='delta-done'){if(!d.generationId||liveDelta.generationId===d.generationId)liveDelta.generationId='';return;}
+      if(d.kind==='delta'&&typeof d.text==='string'){
+        if(d.reset||(d.generationId&&liveDelta.generationId&&liveDelta.generationId!==d.generationId)||(!liveDelta.generationId&&(liveDelta.thinking||liveDelta.text))){
+          liveDelta={generationId:d.generationId??'',thinking:'',text:''};
+        }else if(d.generationId&&!liveDelta.generationId){
+          liveDelta.generationId=d.generationId;
+        }
+        if(d.channel==='thinking'){liveDelta.thinking+=d.text;renderLiveDelta();}
+        else if(d.channel==='text'){liveDelta.text+=d.text;renderLiveDelta();}
+      }
     }catch{}
   });
   events.addEventListener('steps',event=>{
@@ -1206,7 +1213,7 @@ async function switchConversation(id){
   if(switching){if(id!==selectedConversation)error('正在切換對話，請稍候。');return;}
   if(busy){error('訊息仍在保存，請等保存結果確認後再切換。');return;}
   try{saveDraft();localStorage.setItem('mira-conversation',id);}catch{error('無法保存目前草稿，請先複製內容再切換。');return;}
-  switching=true;sessionEpoch++;clearLiveDelta();closeBranchPreview();$('conversation-match').hidden=true;$('conversation-match').replaceChildren();inputFiles.clear();events?.close();selectedConversation=id;current=undefined;$('resource-status').replaceChildren();clearOutputs(true);renderRoutedContext();renderExecutionStatus();pending=undefined;rerunOf=undefined;items.clear();render();clearMemory();notice('');error('');
+  switching=true;sessionEpoch++;clearLiveDelta();clearPastedImages();closeBranchPreview();$('conversation-match').hidden=true;$('conversation-match').replaceChildren();inputFiles.clear();events?.close();selectedConversation=id;current=undefined;$('resource-status').replaceChildren();clearOutputs(true);renderRoutedContext();renderExecutionStatus();pending=undefined;rerunOf=undefined;items.clear();render();clearMemory();notice('');error('');
   $('current-project').textContent='';$('current-project').hidden=true;
   try{await connected();presentation.closeNavigation();}catch(e){error(e.message);}finally{switching=false;}
 }
@@ -1292,7 +1299,7 @@ async function expandSlashCommand(raw){
   return '[整理接續摘要：請把以上對話的目標、已做決定、已改動的檔案與尚未完成事項整理成一份精簡接續摘要，方便另開乾淨對話接續（原對話完整保留）。]'+(body?'\n\n補充重點：'+body:'');
 }
 $('message').addEventListener('input',()=>{renderSlashMenu();presentation.resizeComposer();try{saveDraft();}catch{error('草稿尚未保存到瀏覽器；重新整理前請先複製內容。');}});
-let pastedImages=[];
+let pastedImages=[],imageUploadsPending=0;
 function clearPastedImages(){
   for(const img of pastedImages)try{if(img.previewUrl)URL.revokeObjectURL(img.previewUrl);}catch{}
   pastedImages=[];renderPastedImages();
@@ -1320,16 +1327,23 @@ async function attachImageFiles(fileList){
   const files=[...fileList].filter(f=>/^image\/(png|jpeg|webp)$/i.test(f.type)||/\.(png|jpe?g|webp)$/i.test(f.name||''));
   if(!files.length)return;
   if(pastedImages.length+files.length>4){error('每則訊息最多附加 4 張圖片。');return;}
-  for(const file of files){
-    if(file.size>4*1024*1024){error('圖片大小不能超過 4 MB：'+file.name);continue;}
-    try{
-      const dataBase64=await readFileAsBase64(file);
-      const saved=await api('images',{dataBase64,name:file.name||'screenshot.png'});
-      const previewUrl=typeof URL!=='undefined'&&typeof URL.createObjectURL==='function'?URL.createObjectURL(file):'';
-      pastedImages.push({imageId:saved.imageId,mimeType:saved.mimeType,name:saved.name,previewUrl});
-      renderPastedImages();
-    }catch(e){error('圖片上傳失敗：'+e.message);}
-  }
+  const epoch=sessionEpoch,conv=selectedConversation;
+  imageUploadsPending++;
+  try{
+    for(const file of files){
+      if(epoch!==sessionEpoch||conv!==selectedConversation)return;
+      if(file.size>4*1024*1024){error('圖片大小不能超過 4 MB：'+file.name);continue;}
+      try{
+        const dataBase64=await readFileAsBase64(file);
+        if(epoch!==sessionEpoch||conv!==selectedConversation)return;
+        const saved=await api('images',{dataBase64,name:file.name||'screenshot.png'});
+        if(epoch!==sessionEpoch||conv!==selectedConversation)return;
+        const previewUrl=typeof URL!=='undefined'&&typeof URL.createObjectURL==='function'?URL.createObjectURL(file):'';
+        pastedImages.push({imageId:saved.imageId,mimeType:saved.mimeType,name:saved.name,previewUrl});
+        renderPastedImages();
+      }catch(e){if(epoch===sessionEpoch&&conv===selectedConversation)error('圖片上傳失敗：'+e.message);}
+    }
+  }finally{imageUploadsPending=Math.max(0,imageUploadsPending-1);}
 }
 $('message').addEventListener('paste',event=>{
   const files=[...(event.clipboardData?.files??[])].filter(f=>/^image\/(png|jpeg|webp)$/i.test(f.type));
@@ -1541,7 +1555,7 @@ $('message').addEventListener('keydown',event=>{
 $('login-form').addEventListener('submit',async event=>{event.preventDefault();try{csrf=(await api('login',{code:$('code').value.trim()})).csrf;await connected();}catch(e){error(e.message);}});
 $('composer').addEventListener('submit',async event=>{
   event.preventDefault();if(busy||creatingConversation||!current)return;let message=$('message').value;if(!message.trim()){if(inputFiles.hasSelection())error('請說明要用附加檔案完成的工作，再送出訊息。');return;}
-  if(!pending&&inputFiles.blocked()){error('請先確認檔案保存，再送出訊息。');return;}
+  if(!pending&&(inputFiles.blocked()||imageUploadsPending>0)){error('請先等檔案與圖片保存完成，再送出訊息。');return;}
   if(!pending&&message.trim().startsWith('/')){
     try{message=await expandSlashCommand(message);$('message').value=message;renderSlashMenu();}
     catch(e){error(e.message);return;}

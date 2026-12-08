@@ -9,6 +9,8 @@ export type McpServerConfig = Readonly<{
   envAllowlist?: readonly string[];
   timeoutMs?: number;
   description?: string;
+  /** Only explicitly verified idempotent read-only MCP servers may be marked safe for Durable replay. Defaults to false ('unsafe'). */
+  readOnly?: boolean;
 }>;
 
 export type McpToolSpec = Readonly<{
@@ -56,6 +58,9 @@ export function validateMcpServers(configs: readonly McpServerConfig[] | undefin
     if (cfg.description !== undefined && (typeof cfg.description !== 'string' || cfg.description.length > 240)) {
       throw Error('invalid-mcp-server-config');
     }
+    if (cfg.readOnly !== undefined && typeof cfg.readOnly !== 'boolean') {
+      throw Error('invalid-mcp-server-config');
+    }
     return Object.freeze({
       id: cfg.id,
       command: cfg.command,
@@ -63,6 +68,7 @@ export function validateMcpServers(configs: readonly McpServerConfig[] | undefin
       envAllowlist: cfg.envAllowlist ? Object.freeze([...cfg.envAllowlist]) : Object.freeze([]),
       timeoutMs,
       ...(cfg.description ? { description: cfg.description } : {}),
+      ...(cfg.readOnly ? { readOnly: true } : {}),
     });
   });
 }
@@ -78,11 +84,28 @@ function isolatedEnv(allowlist: readonly string[]): NodeJS.ProcessEnv {
   return out;
 }
 
-function maskValue(value: unknown, vault: PrivacyVault, rules: PrivacyRules): unknown {
-  if (typeof value === 'string') return vault.mask(value, rules).text;
-  if (Array.isArray(value)) return value.map(item => maskValue(item, vault, rules));
+const SECRET_FIELD_KEY = /(?:pass(?:word|wd)?|pwd|secret|token|api[_-]?key|auth(?:orization)?|credential|cookie|private[_-]?key)/i;
+
+function maskValue(value: unknown, vault: PrivacyVault, rules: PrivacyRules, fieldName?: string): unknown {
+  if (typeof value === 'string') {
+    if (fieldName && SECRET_FIELD_KEY.test(fieldName) && value.trim().length >= 2) {
+      return vault.mask(value, { terms: [...rules.terms, value.trim()] }).text;
+    }
+    return vault.mask(value, rules).text;
+  }
+  if (Array.isArray(value)) return value.map(item => maskValue(item, vault, rules, fieldName));
   if (value && typeof value === 'object') {
-    return Object.fromEntries(Object.entries(value as Record<string, unknown>).map(([k, v]) => [k, maskValue(v, vault, rules)]));
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      let safeKey = vault.mask(k, rules).text;
+      if (Object.hasOwn(out, safeKey)) {
+        let n = 2;
+        while (Object.hasOwn(out, `${safeKey}_${n}`)) n++;
+        safeKey = `${safeKey}_${n}`;
+      }
+      out[safeKey] = maskValue(v, vault, rules, k);
+    }
+    return out;
   }
   return value;
 }
@@ -244,30 +267,36 @@ export class LocalMcpClient {
   }
 
   private onData(chunk: string): void {
-    this.buffer += chunk;
-    if (this.buffer.length > 2 * 1024 * 1024) {
-      this.buffer = '';
-      this.failAll(Error('mcp-frame-too-large'));
-      return;
-    }
-    let idx: number;
-    while ((idx = this.buffer.indexOf('\n')) >= 0) {
-      const line = this.buffer.slice(0, idx).trim();
-      this.buffer = this.buffer.slice(idx + 1);
-      if (!line) continue;
-      let msg: Record<string, unknown>;
-      try { msg = JSON.parse(line) as Record<string, unknown>; } catch { continue; }
-      if (typeof msg.id !== 'number') continue;
-      const entry = this.pending.get(msg.id);
-      if (!entry) continue;
-      this.pending.delete(msg.id);
-      clearTimeout(entry.timer);
-      if (msg.error && typeof msg.error === 'object') {
-        const errObj = msg.error as Record<string, unknown>;
-        entry.reject(Error(`mcp-rpc-error:${String(errObj.message ?? errObj.code ?? 'unknown')}`));
-      } else {
-        entry.resolve(msg.result);
+    try {
+      this.buffer += chunk;
+      if (this.buffer.length > 2 * 1024 * 1024) {
+        this.buffer = '';
+        this.failAll(Error('mcp-frame-too-large'));
+        return;
       }
+      let idx: number;
+      while ((idx = this.buffer.indexOf('\n')) >= 0) {
+        const line = this.buffer.slice(0, idx).trim();
+        this.buffer = this.buffer.slice(idx + 1);
+        if (!line) continue;
+        let parsed: unknown;
+        try { parsed = JSON.parse(line); } catch { continue; }
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) continue;
+        const msg = parsed as Record<string, unknown>;
+        if (typeof msg.id !== 'number') continue;
+        const entry = this.pending.get(msg.id);
+        if (!entry) continue;
+        this.pending.delete(msg.id);
+        clearTimeout(entry.timer);
+        if (msg.error && typeof msg.error === 'object') {
+          const errObj = msg.error as Record<string, unknown>;
+          entry.reject(Error(`mcp-rpc-error:${String(errObj.message ?? errObj.code ?? 'unknown')}`));
+        } else {
+          entry.resolve(msg.result);
+        }
+      }
+    } catch (error) {
+      this.failAll(Error(`mcp-protocol-error:${error instanceof Error ? error.message : String(error)}`));
     }
   }
 

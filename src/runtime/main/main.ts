@@ -24,7 +24,7 @@ import type {ReviewVerdict} from './checked-session.ts';
 import {FAMILIES,isFamily,modelFamily,runReviewChain,type ChainVerdict,type Family} from './review-chain.ts';
 import {LocalWorker,type LocalWorkerGrant,type LocalWorkerConnection} from '../delegation/local-worker.ts';
 import {isLocalMainModel} from '../providers/local-main-connection.ts';
-import {liveStreamHub} from '../host/live-stream.ts';
+import {liveStreamHub,withLiveWorkContext} from '../host/live-stream.ts';
 import {LocalMcpClient,validateMcpServers,type McpServerConfig} from '../mcp/mcp-client.ts';
 import {localWorkerTools} from '../delegation/local-worker-tools.ts';
 import type { WorkerAttempt, SubscriptionWorker } from '../delegation/subscription-worker.ts';
@@ -692,13 +692,18 @@ export async function openMain(options: MainOptions) {
       if(options.workerGrant)ecoTiers.agy=tierFor('agy');
       if(agentWorkers.has('pi-agent'))ecoTiers['pi-agent']=tierFor('openai');
       if(agentWorkers.has('claude-agent'))ecoTiers['claude-agent']=tierFor('claude');
-      if(openRouterBudget)ecoTiers.openrouter=(openRouterBudget.resources().availableUsd??1)>0?'abundant':'reserved';
+      // Only mark OpenRouter abundant when actually connected AND remaining USD is freshly observed > 0 (never assume availableUsd:null is abundant).
+      if(routerWorker||options.grant.provider==='openrouter'){
+        const avail=openRouterBudget?.resources().availableUsd;
+        ecoTiers.openrouter=typeof avail==='number'&&avail>0?'abundant':'reserved';
+      }
       return {...result,ecoTiers,taskRouting:resolveTaskRoutingView(taskRoutingSheet,taskPrefs.snapshot(),ecoTiers),modelGuidance:modelSelectionGuide(result.workers,observedAt)};
     };
     const assertProjectRouteSafe=(request:string)=>{
       if(inputFiles?.hasInput(continuations.input(request)?.rootRequestId??request))throw Error('input-file-project-route-unsupported');
       authority.assertCurrent(binding);assertPolicy();
       const root=continuations.input(request)?.rootRequestId??request;
+      if(journal.get('request-has-images:'+conversationKey+':'+root))throw Error('pasted-image-project-route-unsupported');
       if(!options.projectRouting?.canRoute(root))throw Error('project-routing-unavailable-for-input');
       if(workers().some(w=>w.attempts().some(a=>a.workId===binding.workId&&['running','pending','unconfirmed'].includes(a.state)))||
         authority.unresolvedRequests(binding.workId).length)
@@ -1463,14 +1468,21 @@ export async function openMain(options: MainOptions) {
         scope.onDispose('resource','mcp:'+cfg.id,()=>client.close());
         const discovered=await client.connect();
         if(discovered.length){
+          const sanitizeSchema=(raw:Record<string,unknown>)=>{
+            const out:Record<string,unknown>={type:'object',properties:{},additionalProperties:true};
+            if(raw.properties&&typeof raw.properties==='object'&&!Array.isArray(raw.properties))out.properties=structuredClone(raw.properties);
+            if(Array.isArray(raw.required)&&raw.required.every(r=>typeof r==='string'))out.required=[...raw.required];
+            if(typeof raw.additionalProperties==='boolean')out.additionalProperties=raw.additionalProperties;
+            return out as unknown as ReturnType<typeof Type.Object>;
+          };
           registry.install(defineExtension({
             name:'mcp:'+cfg.id,
             tools:discovered.map(spec=>defineTool({
               name:`mcp_${cfg.id}_${spec.name.replace(/[^A-Za-z0-9_]/g,'_')}`.slice(0,64),
               description:`[MCP ${cfg.id}] ${spec.description}`,
-              replay:'safe',
+              replay:cfg.readOnly===true?'safe':'unsafe',
               executionMode:'sequential',
-              parameters:Type.Object({},{additionalProperties:true}),
+              parameters:sanitizeSchema(spec.inputSchema),
               async execute(args){
                 authority.assertCurrent(binding);assertPolicy();
                 const privacy=modes().privacy?{vault,rules:privacyRules}:undefined;
@@ -1489,7 +1501,7 @@ export async function openMain(options: MainOptions) {
     scope.onDispose('session','harness',()=>harness?.close(ctx));
     harness = await Harness.open(await openNodeSqliteStorage(join(durableDirectory,'durable.sqlite')), {
       models:options.grant.provider==='openai-codex'?withCodexWebSocketRecovery(options.models):options.models, registry:modelBoundaryRegistry(registry,runtimeId,authority,
-        (models, id, next) => journal.guard(models,authority,id,next,Object.assign(async(signal?:AbortSignal,request?:Parameters<MainAuth>[1])=>{
+        (models, id, next) => withLiveWorkContext(binding.workId,()=>journal.guard(models,authority,id,next,Object.assign(async(signal?:AbortSignal,request?:Parameters<MainAuth>[1])=>{
           // Owner reserve (2026-11-07): Main's own subscription window is checked before each send as well.
           await options.quotaReserve?.assert(quotaRouteFor(options.grant.provider));
           // The request goes along: a paid route (OpenRouter) reserves its worst-case cost from it, and settles it afterwards.
@@ -1522,7 +1534,7 @@ export async function openMain(options: MainOptions) {
             return {...prepared,supplied:{...prepared.supplied,maxTokens:generationSelection.selectedOutputTokens}};
           }
           return prepared;
-        }),assertPolicy,name=>{
+        })),assertPolicy,name=>{
           historyRecovery?.assertTool(name);
           const request=journal.get<string>(activeKey);
           if(request&&journal.get('context-change:'+conversationKey+':'+request))throw Error('context-handoff-requested');
@@ -1854,6 +1866,7 @@ export async function openMain(options: MainOptions) {
             note=parts.join('\n');journal.fixed(noteKey,{text:note});
           }
           const userContent=images?.length?[{type:'text' as const,text:message+'\n\n'+note},...images]:message+'\n\n'+note;
+          if(images?.length)journal.put('request-has-images:'+conversationKey+':'+requestId,true);
           const submission = await conversation.submit({type:'input',content:userContent,requestId},ctx);
           if (signal?.aborted) abort();
           const settled = await Promise.race([submission.wait(ctx),handoffFailure,...(capacityFailure?[capacityFailure]:[])]);

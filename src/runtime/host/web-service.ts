@@ -430,7 +430,7 @@ export async function serveMainWeb(options:Options){
       const unsubscribe=service.subscribe(send);
       const unsubscribeLive=liveStreamHub.subscribe(ev=>{
         if(res.writableEnded||res.destroyed||!sessions.has(id)||session.expires<=Date.now())return;
-        if(ev.workId&&ev.workId!==workId)return;
+        if(!ev.workId||ev.workId!==workId)return;
         if(ev.kind==='delta'||ev.kind==='delta-done'){
           if(!res.write(`event: delta\ndata: ${JSON.stringify(ev)}\n\n`))res.end();
         }else if(ev.kind==='steps'){

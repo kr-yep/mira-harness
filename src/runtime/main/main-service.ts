@@ -389,6 +389,8 @@ export class MainService {
     const old=this.inbox.find(conversationId,clientRequestId);
     if(old){
       if(old.attachmentManifest&&!this.options.inputFiles)throw Error('input-files-not-enabled');
+      const priorImages=this.imageStore.refsForClient(conversationId,clientRequestId);
+      if(digest(priorImages)!==digest(validImages))throw Error('inbox-request-conflict');
       if(old.binding.workId!==workId||old.message!==message||(expectedRevision!==undefined&&old.binding.revision!==expectedRevision))throw Error('inbox-request-conflict');
       // The Inbox owns canonical selection validation, order, and exact retry identity.
       this.inbox.submit({conversationId,clientRequestId,binding:old.binding,message,attachments,rerunOf});
@@ -420,9 +422,10 @@ export class MainService {
     if(this.stopping||this.transitions.has(workId))throw Error('service-state-changed');
     if(expectedRevision!==undefined&&main.binding.revision!==expectedRevision)throw Error('stale-service-revision');
     const input={conversationId,clientRequestId,binding:main.binding,message,attachments,rerunOf};
+    // Bind pasted images durably BEFORE inbox submit/wake so submitWithLineage cannot race ahead of image availability.
+    if(validImages.length)this.imageStore.bindClient(conversationId,clientRequestId,validImages);
     const branch=this.inbox.branch(conversationId);
     const item=rerunOf||branch&&!branch.activatedRequestId?await this.submitWithLineage(input):this.inbox.submit(input);
-    if(validImages.length)this.imageStore.bindRequest(item.id,validImages);
     this.changed();this.wake();return item;
   }
   /** Start only unsent queued input. Previously claimed input requires recovery inspection. */
@@ -468,7 +471,8 @@ export class MainService {
           const status=main.status();
           main.assertContinuationSafe();
           if(status.active&&!status.active.finished)throw Error('main-needs-reconciliation-or-amendment');
-          const images=this.imageStore.forRequest(item.id);
+          const clientImages=this.imageStore.forClient(item.conversationId,item.clientRequestId);
+          const images=clientImages.length?clientImages:this.imageStore.forRequest(item.id);
           outcome=await main.run(phase.requestId,phase.message,signal,images.length?images:undefined);
         }
         signal.throwIfAborted();

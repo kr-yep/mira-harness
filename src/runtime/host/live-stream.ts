@@ -1,4 +1,6 @@
-/** Ephemeral, in-memory live UI updates (streaming token deltas and task steps).
+import { AsyncLocalStorage } from 'node:async_hooks';
+
+/** Ephemeral, in-memory live UI updates (streaming token deltas, task steps, and dispatch jobs).
  * Never persisted to SQLite and never substitutes for durable usage or settlement receipts. */
 
 export type LiveStep = Readonly<{
@@ -19,10 +21,18 @@ export type LiveDispatchJob = Readonly<{
 }>;
 
 export type LiveEvent =
-  | Readonly<{ kind: 'delta'; channel: 'text' | 'thinking'; text: string; workId?: string; reset?: boolean }>
-  | Readonly<{ kind: 'delta-done'; workId?: string }>
+  | Readonly<{ kind: 'delta'; channel: 'text' | 'thinking'; text: string; workId: string; generationId: string; reset?: boolean }>
+  | Readonly<{ kind: 'delta-done'; workId: string; generationId: string }>
   | Readonly<{ kind: 'steps'; workId: string; steps: readonly LiveStep[] }>
   | Readonly<{ kind: 'dispatch'; workId: string; jobs: readonly LiveDispatchJob[] }>;
+
+const workContext = new AsyncLocalStorage<string>();
+export function withLiveWorkContext<T>(workId: string, fn: () => T): T {
+  return workContext.run(workId, fn);
+}
+export function currentLiveWorkId(): string | undefined {
+  return workContext.getStore();
+}
 
 type Listener = (event: LiveEvent) => void;
 

@@ -497,7 +497,7 @@ test('Cyber-Frost-35B behind a llama-cpp proxy uses llama.cpp field names, beare
 });
 
 test('Cyber-Frost-35B streaming mode parses SSE deltas, emits live events, and requires final usage',async t=>{
-  const {liveStreamHub}=await import('../src/runtime/host/live-stream.ts');
+  const {liveStreamHub,withLiveWorkContext}=await import('../src/runtime/host/live-stream.ts');
   const dir=mkdtempSync(join(tmpdir(),'mira-stream-'));t.after(()=>rmSync(dir,{recursive:true,force:true}));
   const apiKeyFile=join(dir,'key.txt');writeFileSync(apiKeyFile,vllmKey+'\n');
   const seen=[];const unsub=liveStreamHub.subscribe(e=>seen.push(e));t.after(unsub);
@@ -511,11 +511,11 @@ test('Cyber-Frost-35B streaming mode parses SSE deltas, emits live events, and r
     res.end('data: [DONE]\n\n');
   },'high',{model:'Cyber-Frost-35B',contextWindow:98304,maxTokens:32768,sampling:'qwen4-official-v1',streaming:true,
     server:{kind:'llama-cpp',servedModel:'cyber-frost-35b',apiKeyFile}});
-  const message=await infer({...f,model:f.connection.models.getModel(LOCAL_MAIN_PROVIDER,'Cyber-Frost-35B')},context,{reasoning:'high'});
+  const message=await withLiveWorkContext('stream-work',()=>infer({...f,model:f.connection.models.getModel(LOCAL_MAIN_PROVIDER,'Cyber-Frost-35B')},context,{reasoning:'high'}));
   assert.equal(message.stopReason,'stop');
   assert.deepEqual(message.content,[{type:'thinking',thinking:'plan '},{type:'text',text:'你好！'}]);
   assert.equal(message.usage.totalTokens,8);
-  assert.ok(seen.some(e=>e.kind==='delta'&&e.channel==='thinking'&&e.text==='plan '));
-  assert.ok(seen.some(e=>e.kind==='delta'&&e.channel==='text'&&e.text==='你好'));
-  assert.ok(seen.some(e=>e.kind==='delta-done'));
+  assert.ok(seen.some(e=>e.kind==='delta'&&e.workId==='stream-work'&&e.channel==='thinking'&&e.text==='plan '));
+  assert.ok(seen.some(e=>e.kind==='delta'&&e.workId==='stream-work'&&e.channel==='text'&&e.text==='你好'));
+  assert.ok(seen.some(e=>e.kind==='delta-done'&&e.workId==='stream-work'));
 });
