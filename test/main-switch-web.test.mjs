@@ -61,7 +61,7 @@ test('if the new Main does not start, the old profile is put back and started',a
 
 test('the page lists usable routes and refuses a switch while Mira is working, to the current Main, or to a blocked route',async t=>{
   const p=profile(t);let busy=true;const launched=[];
-  const rows=[{id:'local',label:'本機 Qwen',state:'current',reason:'目前使用中。'},{id:'claude',label:'Claude',state:'available',reason:'額度還夠。'},
+  const rows=[{id:'local',label:'本機模型',state:'current',reason:'目前使用中。'},{id:'claude',label:'Claude',state:'available',reason:'額度還夠。'},
     {id:'agy',label:'Gemini',state:'blocked',reason:'每週額度已用 85%，碰到保留給你的 20%。'},{id:'openai',label:'OpenAI',state:'unconfigured',reason:''}];
   const routes=webMainRoutes(p.path,{mode:'remote',directory:p.root,busy:()=>busy,observe:async()=>rows,launch:async(...args)=>launched.push(args),now:()=>Date.parse('2026-12-02T12:00:00Z')});
   assert.deepEqual((await routes.status()).map(row=>[row.id,row.state]),[['local','current'],['claude','available'],['agy','blocked']]);
@@ -81,7 +81,7 @@ test('the page lists usable routes and refuses a switch while Mira is working, t
 
 test('the page offers each route its model choices and passes a picked model and effort to the switch',async t=>{
   const p=profile(t);const launched=[];
-  const rows=[{id:'local',label:'本機 Qwen',state:'current',reason:'目前使用中。'},{id:'agy',label:'Gemini',state:'available',reason:'額度還夠。'}];
+  const rows=[{id:'local',label:'本機模型',state:'current',reason:'目前使用中。'},{id:'agy',label:'Gemini',state:'available',reason:'額度還夠。'}];
   write(p.config,{grant:{provider:'local-openai',model:'Qwen'},thinking:'medium'});
   const agyConfig=write(join(p.root,'agy.json'),{grant:{provider:'agy-cli',model:'gemini-4-argon-medium'},agyCliMain:{model:'gemini-4-argon-medium',effort:'medium'},thinking:'medium'});
   write(p.path,{...read(p.path),mainRoutes:{agy:{config:agyConfig}}});

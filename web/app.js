@@ -320,7 +320,7 @@ function renderExecutionStatus(resources,active,paused=false,running=0){
 // The resource panel shows four things (owner 2026-12-02: 「這那麼多那麼雜 看了不舒服」): the main model, quota per
 // vendor as bars, this conversation's usage, and what needs the owner, only when something does.
 const VENDORS=[['openai','OpenAI'],['claudeCli','Claude'],['claude','Claude'],['agy','Gemini']];
-const MAIN_NAMES={'local-openai':'本機 Qwen','openai-codex':'OpenAI','anthropic':'Claude','claude-cli':'Claude','agy-cli':'Gemini','openrouter':'OpenRouter'};
+const MAIN_NAMES={'local-openai':'本機模型','openai-codex':'OpenAI','anthropic':'Claude','claude-cli':'Claude','agy-cli':'Gemini','openrouter':'OpenRouter'};
 const finiteNumber=value=>typeof value==='number'&&Number.isFinite(value);
 function untilText(iso,now=Date.now()){
   const at=typeof iso==='string'?Date.parse(iso):NaN;if(!Number.isFinite(at))return '';
@@ -377,11 +377,49 @@ function usageSplit(usage){
   for(const group of usage?.groups??[]){
     const total=group.tokenUsage?.total?.knownTotal;
     if(!finiteNumber(total)){unknown++;continue;}
-    if(/local|qwen/i.test(String(group.route)+' '+String(group.model)))local+=total;else cloud+=total;
+    if(/local|qwen|cyber-frost/i.test(String(group.route)+' '+String(group.model)))local+=total;else cloud+=total;
   }
   return {local,cloud,unknown};
 }
 const tokens=n=>n>=10000?(n/10000).toFixed(n>=100000?0:1)+' 萬':String(Math.round(n));
+function fmtUsd(value){
+  if(!finiteNumber(value))return '';
+  const rounded=Math.round(value*100)/100;
+  return Number.isInteger(rounded)?'$'+rounded:'$'+rounded.toFixed(2);
+}
+function openRouterQuotaRow(quota,openRouter){
+  const route=quota?.routes?.openrouter;
+  const activeRoute=route&&route.state!=='unconfigured'?route:null;
+  const observed=activeRoute?(activeRoute.state==='observed'?activeRoute:activeRoute.lastKnown):null;
+  const credits=observed?.credits;
+  const hostCap=finiteNumber(openRouter?.monthlyLimitUsd)?openRouter.monthlyLimitUsd:null;
+  const keyCap=finiteNumber(credits?.keyLimitUsd)?credits.keyLimitUsd:null;
+  const cap=hostCap!==null&&keyCap!==null?Math.min(hostCap,keyCap):(hostCap??keyCap);
+  const monthly=finiteNumber(credits?.usageMonthlyUsd)?credits.usageMonthlyUsd:null;
+  const spent=monthly!==null?monthly:
+    finiteNumber(openRouter?.committedUsd)?openRouter.committedUsd:
+    finiteNumber(openRouter?.spentUsd)?openRouter.spentUsd:
+    finiteNumber(credits?.usageUsd)?credits.usageUsd:null;
+  const remaining=finiteNumber(credits?.keyLimitRemainingUsd)?credits.keyLimitRemainingUsd:null;
+  const effectiveCap=cap??(remaining!==null&&spent!==null?remaining+spent:null);
+  if(!activeRoute&&effectiveCap===null&&spent===null&&remaining===null)return null;
+  const usedPct=effectiveCap&&effectiveCap>0&&spent!==null?Math.max(0,Math.min(100,spent/effectiveCap*100)):
+    effectiveCap&&effectiveCap>0&&remaining!==null?Math.max(0,Math.min(100,(effectiveCap-remaining)/effectiveCap*100)):null;
+  const valueText=monthly!==null&&effectiveCap!==null?'本月已用 '+fmtUsd(monthly)+' / '+fmtUsd(effectiveCap):
+    remaining!==null&&effectiveCap!==null?'剩 '+fmtUsd(remaining)+' / '+fmtUsd(effectiveCap):
+    spent!==null&&effectiveCap!==null?'已用 '+fmtUsd(spent)+' / '+fmtUsd(effectiveCap):
+    remaining!==null?'剩 '+fmtUsd(remaining):
+    spent!==null?'已用 '+fmtUsd(spent):
+    effectiveCap!==null?'月上限 '+fmtUsd(effectiveCap)+'（尚未查詢）':'讀不到';
+  const stale=Boolean(activeRoute&&(!observed||activeRoute.state!=='observed'||observed.stale===true));
+  return {label:'OpenRouter',valueText,usedPct,stale,observedAt:observed?.observedAt??null};
+}
+function capBar(usedPct,stale){
+  const outer=node('div','','quota-bar'+(stale?' stale':''));
+  const fill=node('div','','quota-fill'+(usedPct!==null&&usedPct>=90?' over':''));
+  fill.style.width=(usedPct??0)+'%';outer.append(fill);
+  return outer;
+}
 function renderResources(resources,state){
   renderExecutionStatus(resources,state?.active,state?.paused,state?.running);
   const region=$('resource-status'),focus=rememberFocus(region);try{region.replaceChildren();
@@ -407,6 +445,14 @@ function renderResources(resources,state){
       part.append(line);
     }
     part.append(node('p','直線右邊是保留給你的 '+reserve+'%，Mira 不會用到。','subtle'));
+    const orRow=openRouterQuotaRow(quota,resources?.openRouter);
+    if(orRow){
+      const line=node('div','','quota-row');
+      const head=node('p','','quota-head');head.append(node('span',orRow.label,'quota-name'),node('span',orRow.valueText,'quota-value'));
+      line.append(head,capBar(orRow.usedPct,orRow.stale));
+      if(orRow.stale&&orRow.observedAt)line.append(node('p',agoText(orRow.observedAt)+'的資料','subtle'));
+      part.append(line);
+    }
     region.append(part);
   }
   const usage=resources?.workUsage,split=usageSplit(usage),total=split.local+split.cloud;
@@ -508,7 +554,7 @@ $('provider-usage-refresh').onclick=async()=>{
 };
 function renderDiscussionRecords(region,state){
   if(!Array.isArray(state?.discussions)||!state.discussions.length)return;
-  const vendor=f=>f==='anthropic'?'Claude':f==='openai'?'OpenAI':f==='google'?'Gemini':f==='local'?'本機 Qwen':f==='other'?'其他廠商':'不確定';
+  const vendor=f=>f==='anthropic'?'Claude':f==='openai'?'OpenAI':f==='google'?'Gemini':f==='local'?'本機模型':f==='other'?'其他廠商':'不確定';
   const part=node('details','','resource-group');part.append(node('summary','討論紀錄（'+state.discussions.length+'）'));
   for(const d of [...state.discussions].reverse()){
     const box=node('details','','discussion-record');
@@ -661,7 +707,7 @@ $('main-apply').addEventListener('click',async()=>{
   const select=$('main-route-select'),{item,choice}=selectedRoute(),route=item?.id,effort=choice?$('main-effort-select').value:undefined;
   if(!item)return;
   const name=item.label+(choice?' '+choice.label+'（'+(EFFORT_NAMES[effort]??effort)+'）':'');
-  if(!confirm('切換到 '+name+'？Mira 會重新啟動，'+(item.id==='local'?'要叫醒本機 Qwen，大約一分鐘':'大約半分鐘')+'，頁面會自己接回來。'+(item.id==='openrouter'?' OpenRouter 每次呼叫都照用量收費，Mira 每月有花費上限。':''))){renderMainRoutes();return;}
+  if(!confirm('切換到 '+name+'？Mira 會重新啟動，'+(item.id==='local'?'要叫醒本機模型，大約十幾秒':'大約半分鐘')+'，頁面會自己接回來。'+(item.id==='openrouter'?' OpenRouter 每次呼叫都照用量收費，Mira 每月有花費上限。':''))){renderMainRoutes();return;}
   select.disabled=true;$('main-apply').disabled=true;
   try{
     const result=await api('main-route',choice?{route,model:choice.model,effort}:{route});
@@ -1050,7 +1096,7 @@ async function browseTopics(){
     const order=[...groups.keys()].sort((a,b)=>Number(a===other)-Number(b===other)||groups.get(b).length-groups.get(a).length);
     const named=groups.size-(groups.has(other)?1:0);
     $('topics-status').textContent=!all.length?'還沒有對話。':!shown.length?'沒有符合的對話。':!named?
-      '對話還沒分類。本機 Qwen 開著時，每段對話回覆後會自動分類。':named+' 個主題，'+shown.length+' 段對話';
+      '對話還沒分類。本機模型開著時，每段對話回覆後會自動分類。':named+' 個主題，'+shown.length+' 段對話';
     for(const key of order){
       const section=node('section','','topic-group');section.append(node('h3',key+'（'+groups.get(key).length+'）'));
       for(const chat of groups.get(key)){const card=button(chat.title,()=>void switchConversation(chat.id));card.className='memory-card';section.append(card);}

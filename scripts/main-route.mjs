@@ -26,7 +26,7 @@ export function syncCandidate(fromPath,toPath,now=Date.now){
  * host configuration listed in the launcher profile; this module never edits grants, budgets or credentials itself.
  * Switching only repoints the launcher profile at the candidate configuration: both name the same state folder and conversation, and nothing stored is rewritten. */
 export const MAIN_ROUTES=Object.freeze({
-  local:{provider:'local-openai',label:'本機 Qwen'},
+  local:{provider:'local-openai',label:'本機模型'},
   openai:{provider:'openai-codex',label:'OpenAI'},
   claude:{provider:'claude-cli',label:'Claude'},
   agy:{provider:'agy-cli',label:'Gemini'},
@@ -152,7 +152,7 @@ async function defaultObserve(id,config,{modelService}){
   if(id==='local'){
     // Starting the host with Qwen as Main starts Qwen too (switchHost), so a stopped Qwen is no reason to refuse (2026-12-02).
     const state=await modelService?.();
-    return {ok:true,reason:state?.state==='running'?'本機 Qwen 已經開著。':'切換時會叫醒本機 Qwen，大約要一分鐘。'};
+    return {ok:true,reason:state?.state==='running'?'本機模型已經開著。':'切換時會叫醒本機模型，大約十幾秒。'};
   }
   const usage=await import('../src/usage/provider-usage.mjs');
   if(id==='openrouter'){

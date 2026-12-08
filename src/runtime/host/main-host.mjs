@@ -148,7 +148,8 @@ export async function loadMainHost(path){
   const agyUsageSource=config.workerGrant?{executable:relative(config.workerGrant.executable),cwd:relative(config.workerGrant.cwd)}
     :agyReview?{executable:agyReview.executable,cwd:join(agyReview.stateDir,'usage-cwd')}:null;
   // The review route's grant cwd is never used by an agy reviewer, so the usage read runs in its own empty directory.
-  const quotaScope=digest({telemetryVersion:2,openrouter:!!config.openRouterWorker,piCli:config.piCli?relative(config.piCli):null,...(codexUsageCli?{codexUsageCli}:{}),openai:quotaOpenAI,anthropic:!!quotaAnthropic,
+  const quotaOpenRouter=Boolean(config.piCli&&(config.openRouterWorker||usesOpenRouter(config)));
+  const quotaScope=digest({telemetryVersion:2,openrouter:quotaOpenRouter,piCli:config.piCli?relative(config.piCli):null,...(codexUsageCli?{codexUsageCli}:{}),openai:quotaOpenAI,anthropic:!!quotaAnthropic,
     ...(nativeClaudeLaunches.length?{nativeClaudeLaunches}:{}),
     agy:agyUsageSource});
   const missing=route=>({schema:'mira-provider-usage-v1',route,state:'unconfigured',windows:[],inferenceCalls:0,admission:'observation-only'});
@@ -160,7 +161,7 @@ export async function loadMainHost(path){
         ...nativeClaudeLaunches.map((launch,i)=>readClaudeCliUsage({...launch,signal}).then(observation=>({id:'native-'+i,observation})))
       ]):[],
       agyUsageSource?(!config.workerGrant&&mkdirSync(agyUsageSource.cwd,{recursive:true}),readAgyUsage({...agyUsageSource,signal})):missing('agy'),
-      config.openRouterWorker?readOpenRouterUsage({authorize:signal=>readPiOpenRouterCredential(relative(config.piCli),signal),signal}):missing('openrouter')]);
+      quotaOpenRouter?readOpenRouterUsage({authorize:signal=>readPiOpenRouterCredential(relative(config.piCli),signal),signal}):missing('openrouter')]);
     return {openai,claude:anthropicRows.length?combineAnthropicUsage(anthropicRows):missing('pi-anthropic'),
       claudeCli:nativeClaudeLaunches.length?combineAnthropicUsage(anthropicRows.filter(row=>row.id.startsWith('native-'))):missing('pi-anthropic'),
       agy,openrouter,googleAIStudio:missing('google-ai-studio')};
@@ -169,7 +170,7 @@ export async function loadMainHost(path){
     ...(nativeClaudeLaunches.length?[{key:'claudeCli',label:'Claude CLI'}]:[]),
     ...(quotaAnthropic?[{key:'claude',label:nativeClaudeLaunches.length?'Claude（Pi 與 CLI 合併准入）':'Pi Claude'}]:[]),
     ...(agyUsageSource?[{key:'agy',label:'Antigravity CLI'}]:[]),
-    ...(config.openRouterWorker?[{key:'openrouter',label:'OpenRouter'}]:[])]):undefined;
+    ...(quotaOpenRouter?[{key:'openrouter',label:'OpenRouter'}]:[])]):undefined;
   // Owner reserve (2026-11-07): keep 20% of every subscription window. Subscription child routes need fresh observations.
   if(agentModels.some(m=>m.quota)&&!providerUsage)throw Error('agent-subscription-routes-require-provider-usage');
   // Hosts opt in (child-agent routes, or quotaReserve:true) so an existing host is not stopped by an unreadable usage source.

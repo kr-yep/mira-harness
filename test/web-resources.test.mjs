@@ -112,23 +112,25 @@ function quota(now=Date.now()){
   openai:{state:'observed',stale:false,observedAt:iso(now),windows:[{id:'primary',usedPercent:30,resetsAt:iso(now+3*3600000)},{id:'secondary',usedPercent:55,resetsAt:iso(now+4*86400000)}]},
   claudeCli:{state:'unavailable',attemptedAt:iso(now),lastKnown:{state:'observed',stale:true,observedAt:iso(now-5*3600000),windows:[{id:'five_hour',remainingPercent:90,resetsAt:null},{id:'seven_day',remainingPercent:12,resetsAt:iso(now+2*86400000)}]}},
   agy:{state:'observed',stale:false,observedAt:iso(now),windows:[{id:'g',group:'Gemini Models',remainingPercent:100,disabled:true},{id:'w',remainingPercent:70,resetsAt:iso(now+6*86400000)}]},
-  openrouter:{state:'observed',observedAt:iso(now),windows:[],credits:{keyLimitRemainingUsd:50}},
+  openrouter:{state:'observed',observedAt:iso(now),windows:[],credits:{usageMonthlyUsd:1.25,keyLimitRemainingUsd:48.75}},
   googleAIStudio:{state:'unconfigured'}}};
 }
 const node=(root,match)=>{const visit=n=>{if(match(n))return n;for(const c of n.children??[]){const found=visit(c);if(found)return found;}};return visit(root);};
 
 test('the panel shows the main model, one bar per vendor, the usage split, and nothing else',async()=>{
  const r=base();r.providerUsage=quota();
+ r.openRouter={monthlyLimitUsd:50};
  r.workUsage={requestCount:3,tokenUsage:{total:{knownTotal:130000}},groups:[
-  {route:'local-openai',model:'Qwen3.8-27B',tokenUsage:{total:{knownTotal:100000}}},{route:'claude-cli',model:'claude-opus-5-5',tokenUsage:{total:{knownTotal:30000}}}]};
+  {route:'local-openai',model:'Cyber-Frost-35B',tokenUsage:{total:{knownTotal:100000}}},{route:'claude-cli',model:'claude-opus-5-5',tokenUsage:{total:{knownTotal:30000}}}]};
  const f=await client(r,{reservePercent:25}),text=f.text();
  assert.match(text,/主模型OpenAI（gpt-6-astra）/);
  assert.match(text,/OpenAI剩 45%，4 天後重置/,'the tightest window decides');
  assert.match(text,/Claude剩 12%，2 天後重置/);assert.match(text,/5 小時前的資料/);
  assert.match(text,/Gemini剩 70%/);assert.doesNotMatch(text,/剩 0%|剩 100%/,'a disabled window is ignored');
  assert.match(text,/保留給你的 25%/);
+ assert.match(text,/OpenRouter本月已用 \$1\.25 \/ \$50/);
  assert.match(text,/本機 10 萬 tokens/);assert.match(text,/雲端 3.0 萬 tokens/);
- for(const gone of ['OpenRouter','資源池','使用期限','剩餘可用次數','agy ·','幫手 AI 身分','審查紀錄','子工作進度','推理強度','US$','需要你處理的事','Google AI Studio'])
+ for(const gone of ['資源池','使用期限','剩餘可用次數','agy ·','幫手 AI 身分','審查紀錄','子工作進度','推理強度','US$','需要你處理的事','Google AI Studio'])
   assert.ok(!text.includes(gone),gone);
  const fill=node(f.elements.get('resource-status'),n=>n.className==='quota-fill over');
  assert.ok(fill,'a vendor past the reserve line is drawn as over');
