@@ -1,0 +1,23 @@
+# Retrieval isolation only; these files remain tracked and explicitly readable.
+# Current status: README.md. Historical entry: docs/history/INDEX.md.
+/docs/history/
+/docs/audits/
+/README-HISTORY.md
+/examples/results/
+/experiments/
+/docs/guides/MAIN-REFERENCE.md
+/docs/specs/ARCHITECTURE.md
+/docs/specs/FULL-MIRA-DELIVERY.md
+/docs/plans/*.md
+!/docs/plans/README.md
+/docs/AA-EFFORT-OBSERVATIONS.md
+/docs/ACCEPTANCE-UPDATES.md
+/docs/CONVERGENCE.md
+/docs/MILESTONES.md
+/docs/MVP.md
+/docs/PI-CONTEXT-LIGHTENING.md
+/docs/PI-CONTEXT-RELOAD.md
+/docs/PI-INSTRUCTION-AUDIT.md
+/docs/PLAN.md
+/docs/PUBLIC-TRIAL.md
+/docs/REVIEW-20-PRINCIPLES.md

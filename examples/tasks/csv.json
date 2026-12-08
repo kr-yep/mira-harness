@@ -1,0 +1,19 @@
+{
+  "schemaVersion": 1,
+  "dataClass": "public",
+  "prompt": "Implement parseCsv(text). Return an array of rows, each an array of strings. Support comma delimiters, LF and CRLF row endings, quoted fields containing commas/newlines, and escaped quotes written as two double quotes. Preserve empty fields. An empty input returns []. A single final row ending must not add an extra empty row. Return null for an unclosed quoted field or a quote in the middle of an unquoted field. No imports or dependencies.",
+  "entry": "src/csv.mjs",
+  "exportName": "parseCsv",
+  "files": {"src/csv.mjs": "export function parseCsv(text) { return text.split('\\n').map(row => row.split(',')); }\n"},
+  "tests": [
+    {"args": [""], "expected": []},
+    {"args": ["a,b\nc,d"], "expected": [["a","b"],["c","d"]]},
+    {"args": ["a,b\r\nc,d\r\n"], "expected": [["a","b"],["c","d"]]},
+    {"args": ["\"a,b\",c"], "expected": [["a,b","c"]]},
+    {"args": ["\"a\"\"b\",\"c\nd\""], "expected": [["a\"b","c\nd"]]},
+    {"args": [",,"], "expected": [["","",""]]},
+    {"args": ["\"\",x\n"], "expected": [["","x"]]},
+    {"args": ["\"unterminated"], "expected": null},
+    {"args": ["ab\"c,d"], "expected": null}
+  ]
+}

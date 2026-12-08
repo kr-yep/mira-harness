@@ -1,0 +1,5 @@
+* text=auto eol=lf
+
+# Retained entry sources include exact-byte provenance; do not normalize their line endings.
+README-HISTORY.md -text whitespace=cr-at-eol
+docs/guides/MAIN-REFERENCE.md -text whitespace=cr-at-eol

@@ -1,0 +1,61 @@
+{
+  "provenance": {
+    "cliVersion": "0.164.0",
+    "capture": "work/mira-token-diet-20261028/daily-routing-20261113/codex-cli-usage.json",
+    "allowFlagCapture": "work/mira-token-diet-20261028/daily-routing-20261113/collector-live-after.json",
+    "redaction": "Account ID/email replaced; only captured response structure is reused."
+  },
+  "account": {
+    "account": {
+      "type": "chatgpt",
+      "planType": "prolite",
+      "email": "fixture@example.invalid"
+    }
+  },
+  "usage": {
+    "accountId": "private-native-id",
+    "ordinaryUsageAllowed": true,
+    "rateLimits": {
+      "limitId": "codex",
+      "limitName": null,
+      "normalModelSlug": null,
+      "primary": {
+        "usedPercent": 84,
+        "windowDurationMins": 10080,
+        "resetsAt": 1795034261
+      },
+      "secondary": null,
+      "credits": {
+        "hasCredits": false,
+        "unlimited": false,
+        "balance": "0"
+      },
+      "individualLimit": null,
+      "spendControlReached": false,
+      "planType": "prolite",
+      "rateLimitReachedType": null
+    },
+    "rateLimitsByLimitId": {
+      "codex": {
+        "limitId": "codex",
+        "limitName": null,
+        "normalModelSlug": null,
+        "primary": {
+          "usedPercent": 84,
+          "windowDurationMins": 10080,
+          "resetsAt": 1795034261
+        },
+        "secondary": null,
+        "credits": {
+          "hasCredits": false,
+          "unlimited": false,
+          "balance": "0"
+        },
+        "individualLimit": null,
+        "spendControlReached": false,
+        "planType": "prolite",
+        "rateLimitReachedType": null
+      }
+    }
+  }
+}

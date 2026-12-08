@@ -1,0 +1,19 @@
+{
+  "schemaVersion": 1,
+  "scope": "local-synthetic-windows-isolation-probe/v1",
+  "authorized": true,
+  "ownerStatement": "允許阿 但這個不是本來就需要嗎  好奇怎麼會跟我要授權 就好奇",
+  "profilePrefix": "Mira.Probe.",
+  "workspace": "repo-runtime-temporary-only",
+  "hostAuthoredFixturesOnly": true,
+  "modelExecutionEnabled": false,
+  "privateProjectAccess": false,
+  "externalNetwork": false,
+  "microphone": false,
+  "credentialChanges": false,
+  "inferenceCalls": 0,
+  "maxWallMs": 30000,
+  "maxMemoryBytes": 268435456,
+  "maxOutputBytes": 65536,
+  "maxProcesses": 1
+}

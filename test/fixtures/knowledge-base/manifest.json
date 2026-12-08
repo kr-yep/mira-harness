@@ -1,0 +1,116 @@
+{
+  "datasetId": "mira-engineering-corpus",
+  "purpose": "Frozen real engineering sources for source-version/rebuild/retrieval acceptance. Data only, no new instructions or authority. Withdrawal is scoped to this dataset.",
+  "preparedAt": "2026-10-11T08:11:14.587Z",
+  "sources": [
+    {
+      "id": "s1",
+      "path": "test/fixtures/knowledge-base/materials/Mira用量與分工S1.md",
+      "originPath": "C:/mira-fixtures/outputs/mira-documents/inbox/Mira用量與分工S1.md",
+      "sha256": "c02ea16c6a5a4bbd3574180d8b8c35a2986a3cda77e118b5762ba9c87d45ea2f",
+      "documentDate": "2026-10-10",
+      "status": "included",
+      "topics": [
+        "授權與配額",
+        "用量與成本",
+        "自主分工",
+        "候選驗收",
+        "OpenRouter"
+      ]
+    },
+    {
+      "id": "s2",
+      "path": "test/fixtures/knowledge-base/materials/Mira用量與分工S2.md",
+      "originPath": "C:/mira-fixtures/outputs/mira-documents/inbox/Mira用量與分工S2.md",
+      "sha256": "3dfaadad69547e309e71b93f5afdf2332e7bde0fa4eef5782a8166dc09920784",
+      "documentDate": "2026-10-10",
+      "status": "included",
+      "topics": [
+        "自主分工",
+        "用量與成本",
+        "有限試點",
+        "Learn歷史與撤回",
+        "候選驗收",
+        "中斷接續"
+      ]
+    },
+    {
+      "id": "cost",
+      "path": "test/fixtures/knowledge-base/materials/Mira本機成本與恢復來源.md",
+      "originPath": "C:/mira-fixtures/outputs/mira-documents/inbox/Mira本機成本與恢復來源.md",
+      "sha256": "6dca682fbf774e6beb6314ec1489354c736ffef17cf9b01d6b25bb7df314ec20",
+      "documentDate": "2026-10-11",
+      "status": "included",
+      "topics": [
+        "用量與成本",
+        "自主分工",
+        "工程工具",
+        "候選驗收",
+        "中斷接續",
+        "OpenRouter"
+      ]
+    },
+    {
+      "id": "recovery",
+      "path": "test/fixtures/knowledge-base/materials/mira-recovery-source.md",
+      "originPath": "C:/mira-fixtures/outputs/mira-documents/inbox/mira-recovery-source.md",
+      "sha256": "29fc4ae1ab139f6e6718a6c2d1e5878458e50e4585345f44d6e7b31940fa114b",
+      "documentDate": null,
+      "status": "withdrawn",
+      "topics": [
+        "中斷接續",
+        "未知效果",
+        "回歸驗收",
+        "候選驗收"
+      ]
+    },
+    {
+      "id": "phase",
+      "path": "test/fixtures/knowledge-base/materials/Mira推理階段接線來源.md",
+      "originPath": "C:/mira-fixtures/outputs/mira-documents/inbox/Mira推理階段接線來源.md",
+      "sha256": "05af91f6789456a0a9d2ac973fdee7e680b270d2b11bca3a61da4f2627bfcb62",
+      "documentDate": "2026-10-11",
+      "status": "included",
+      "topics": [
+        "主模型配置",
+        "推理強度與前言",
+        "Learn範圍",
+        "中斷接續",
+        "正式交付"
+      ]
+    },
+    {
+      "id": "learn",
+      "path": "test/fixtures/knowledge-base/materials/Mira來源界線與Learn歷史證據.md",
+      "originPath": "C:/mira-fixtures/outputs/mira-documents/inbox/Mira來源界線與Learn歷史證據.md",
+      "sha256": "69a58aad5debfee98d7a428076e5de66c03ce90efeb222afb7a361e48c1c9f27",
+      "documentDate": null,
+      "status": "included",
+      "topics": [
+        "歷史評測與候選偏差",
+        "歷史評測",
+        "模型候選",
+        "來源界線",
+        "Learn歷史與撤回",
+        "OpenRouter"
+      ]
+    },
+    {
+      "id": "memory",
+      "path": "test/fixtures/knowledge-base/materials/Mira本機記憶接續驗收來源.md",
+      "originPath": "C:/mira-fixtures/outputs/mira-documents/inbox/Mira本機記憶接續驗收來源.md",
+      "sha256": "7f94ad263d32cd076f8c514b97218c58c90f043566dd810d567ff5843350924a",
+      "documentDate": "2026-10-11",
+      "status": "included",
+      "topics": [
+        "本機記憶接續驗收",
+        "記憶取回與撤回",
+        "主題分類更正",
+        "中斷接續",
+        "重播與專案隔離",
+        "用量與成本",
+        "有限案例"
+      ]
+    }
+  ]
+}

@@ -1,0 +1,369 @@
+{
+  "schemaVersion": 2,
+  "observedAt": "2026-12-07",
+  "reviewBefore": "2027-01-07T00:00:00Z",
+  "guidance": {
+    "selection": "依使用者的任務目標、驗收要求、複雜度、所需工具／輸入能力、時限及版本專屬證據挑選。定位是起點，不是專屬角色或固定供應商順序；不以價格或價格比例排名。",
+    "quota": "當前額度、保留線、有效授權及 unknown 用量由 host 准入把關。符合任務的某一路不足時，選其他合格路線；沒有價格計分或額度換算工作數。",
+    "effort": "強度由你每次依任務決定，並從各路線的 effortHistory 學（以「模型系列 強度」記，例如 \"sol high\"；firstTry 一次就過、afterRepair 修過才過、notPassed 沒過、unchecked 沒人檢查、failed 沒跑完）。做法：同系列先用過去一次就過的最低強度；沒有紀錄時，抽取、整理、翻譯用 low，一般實作與撰寫用 medium，跨檔除錯、疑難判斷、研究推理用 high；xhigh／max 只給上一級沒過的難題或使用者要求。上次這類工作在某強度需要修補、沒過或沒跑完，下次升一級；同強度最近連續三次一次就過，下次可試降一級。只能選路線列出的強度；使用者指定的強度照用；審查與討論路線的強度固定為各模型的最高強度，你要選的是型號：每家列出平常用的強模型和最強模型，預設用平常的；錯了代價高或不易發現（安全、金錢、資料遺失、困難證明或設計）時，用 set_review_strength、start_discussion 或 ask_advisor 的 strength 選 top。",
+    "capabilities": "卡片描述模型本身定位；實際檔案、圖片、工具、網路與輸出能力以此 Mira 路線的已註冊能力為準。會看圖不代表 CLI 圖片傳輸已接通；PDF 預設先轉 Markdown。",
+    "uncertainty": "新版本缺精確卡片就標 unprofiled，不套用相近型號能力；維護期限到時標需核對。資料不齊仍可用明確範圍及驗收要求判斷，不假造能力排名。"
+  },
+  "cards": [
+    {
+      "provider": "openai-codex",
+      "model": "gpt-6.2-sol",
+      "positioning": "OpenAI 官方定位的日常主力：從寫程式到大量代理工作，兼顧能力與成本",
+      "taskFit": [
+        "跨檔實作與除錯",
+        "一般審查與多條件整合的交付"
+      ],
+      "tradeoff": "OpenAI 審查與討論的平常型號；最難或錯了代價高的判斷改用 GPT-6.2 Astra。與 6.1 Sol 的差異未經 Mira 實測。",
+      "sources": [
+        "https://developers.openai.com/api/docs/models/gpt-6.2-sol"
+      ],
+      "basis": "Official positioning; taskFit/tradeoff are Mira task-selection heuristics, not comparative local benchmarks."
+    },
+    {
+      "provider": "openai-codex",
+      "model": "gpt-6.2-astra",
+      "positioning": "OpenAI 官方稱最強、給最難專案的模型：寫與改軟體、操作電腦、處理文件",
+      "taskFit": [
+        "錯了代價高的審查與核對",
+        "研究推理、疑難診斷、多項衝突條件的判斷"
+      ],
+      "tradeoff": "比 GPT-6.2 Sol 慢、用量也多（API 標價約四倍）；作為 OpenAI 審查與討論選 top 時的型號，簡單任務不必用。",
+      "sources": [
+        "https://developers.openai.com/api/docs/models/gpt-6.2-astra"
+      ],
+      "basis": "Official positioning; taskFit/tradeoff are Mira task-selection heuristics, not comparative local benchmarks."
+    },
+    {
+      "provider": "google",
+      "model": "gemini-4-carbon",
+      "positioning": "Google 官方稱最強的推理模型：複雜軟體工程、數理科學、高事實準確度、長流程自主代理與深度核對",
+      "taskFit": [
+        "錯了代價高的審查與核對",
+        "困難證明、設計與長流程判斷"
+      ],
+      "tradeoff": "最深也最慢；agy 只提供 low／medium／high。日常工作用 Neon 或 Hydrogen，Carbon 留給 Google 審查或討論選 top 的時候。",
+      "sources": [
+        "https://aistudio.google.com/docs/models/gemini-4-carbon",
+        "https://aistudio.google.com/docs/choosing-a-model"
+      ],
+      "basis": "Official positioning; taskFit/tradeoff are Mira task-selection heuristics, not comparative local benchmarks."
+    },
+    {
+      "provider": "openai-codex",
+      "model": "gpt-6.1-sol",
+      "positioning": "複雜程式與專業工作",
+      "taskFit": [
+        "跨檔實作與除錯",
+        "需要整合多個條件的交付"
+      ],
+      "tradeoff": "適合多條件整合與跨檔實作；依具體任務比較 Sonnet／Hydrogen，不設固定優先。",
+      "basis": "Official positioning; taskFit/tradeoff are Mira task-selection heuristics, not comparative local benchmarks.",
+      "sources": [
+        "https://developers.openai.com/api/docs/models/gpt-6.1-sol"
+      ]
+    },
+    {
+      "provider": "openai-codex",
+      "model": "gpt-6.1-terra",
+      "positioning": "視覺推理、精確介面操作與自然文字",
+      "taskFit": [
+        "文件撰寫與修訂",
+        "已接通圖片時的圖面解讀"
+      ],
+      "tradeoff": "文字／視覺任務可考慮；模型會看圖不代表此 Mira 路線已支援圖片或電腦操作。",
+      "basis": "Official positioning; taskFit/tradeoff are Mira task-selection heuristics, not comparative local benchmarks.",
+      "sources": [
+        "https://developers.openai.com/api/docs/models/gpt-6.1-terra"
+      ]
+    },
+    {
+      "provider": "openai-codex",
+      "model": "gpt-6-astra",
+      "positioning": "高難度推理、程式、研究與文件工作",
+      "taskFit": [
+        "高難度推理與疑難診斷",
+        "多項衝突條件的整合判斷"
+      ],
+      "tradeoff": "以多項衝突條件、研究推理或疑難診斷需求選用；不因型號旗艦就套用每個簡單任務。",
+      "basis": "Official positioning; taskFit/tradeoff are Mira task-selection heuristics, not comparative local benchmarks.",
+      "sources": [
+        "https://developers.openai.com/api/docs/models/gpt-6-astra"
+      ]
+    },
+    {
+      "provider": "openai-codex",
+      "model": "gpt-6-luna",
+      "positioning": "聚焦且大量重複的任務",
+      "taskFit": [
+        "抽取、分類、整理",
+        "明確小範圍修補"
+      ],
+      "tradeoff": "要求可明確核對時適合；重大架構與模糊要求先比較其他路線，不是永久能力限制。",
+      "basis": "Official positioning; taskFit/tradeoff are Mira task-selection heuristics, not comparative local benchmarks.",
+      "sources": [
+        "https://developers.openai.com/api/docs/models/gpt-6-luna"
+      ]
+    },
+    {
+      "provider": "openai-codex",
+      "model": "gpt-6-sol",
+      "positioning": "前一版 Sol，複雜程式與代理工作",
+      "taskFit": [
+        "既有 Sol 6 任務接續",
+        "具明確驗收條件的程式修改"
+      ],
+      "tradeoff": "保留既有版本證據；不沿用 6.1 的能力或驗收結果。",
+      "basis": "Official positioning; taskFit/tradeoff are Mira task-selection heuristics, not comparative local benchmarks.",
+      "sources": [
+        "https://developers.openai.com/api/docs/models/gpt-6-sol"
+      ]
+    },
+    {
+      "provider": "openai-codex",
+      "model": "gpt-5.6-sol",
+      "positioning": "5.6 系列的複雜專業工作模型",
+      "taskFit": [
+        "指定版本工作與既有任務接續"
+      ],
+      "tradeoff": "用於指定版本或已有版本專屬證據的任務，不把舊結果當新任務最優證據。",
+      "basis": "Official positioning; taskFit/tradeoff are Mira task-selection heuristics, not comparative local benchmarks.",
+      "sources": [
+        "https://developers.openai.com/api/docs/models/gpt-5.6-sol"
+      ]
+    },
+    {
+      "provider": "openai-codex",
+      "model": "gpt-5.6-terra",
+      "positioning": "5.6 系列的一般專業工作模型",
+      "taskFit": [
+        "有既有驗收依據的中等複雜工作"
+      ],
+      "tradeoff": "以這個版本的任務證據比較；不沿用 6.1 Terra 的視覺／文字專長。",
+      "basis": "Official positioning; taskFit/tradeoff are Mira task-selection heuristics, not comparative local benchmarks.",
+      "sources": [
+        "https://developers.openai.com/api/docs/models/gpt-5.6-terra"
+      ]
+    },
+    {
+      "provider": "openai-codex",
+      "model": "gpt-5.6-luna",
+      "positioning": "5.6 系列聚焦且大量重複的任務",
+      "taskFit": [
+        "指定版本的聚焦抽取／分類"
+      ],
+      "tradeoff": "與 Luna 6 分開看版本專屬證據，選用需有當前任務理由。",
+      "basis": "Official positioning; taskFit/tradeoff are Mira task-selection heuristics, not comparative local benchmarks.",
+      "sources": [
+        "https://developers.openai.com/api/docs/models/gpt-5.6-luna"
+      ]
+    },
+    {
+      "provider": "anthropic",
+      "model": "claude-opus-5-5",
+      "positioning": "長時間程式與知識工作，複雜系統工程",
+      "taskFit": [
+        "架構、深層除錯、大幅重構",
+        "高風險交付的獨立語意審查"
+      ],
+      "tradeoff": "依架構、重構及深層診斷需求選用；既有指定審查模型／強度仍保留。",
+      "basis": "Official positioning; taskFit/tradeoff are Mira task-selection heuristics, not comparative local benchmarks.",
+      "sources": [
+        "https://platform.claude.com/docs/en/models/opus-5-5/overview"
+      ]
+    },
+    {
+      "provider": "anthropic",
+      "model": "claude-sonnet-5-5",
+      "positioning": "日常程式、代理與企業工作，兼顧速度與能力",
+      "taskFit": [
+        "有範圍的實作與除錯",
+        "文件、分析與內容交付"
+      ],
+      "tradeoff": "一般交付可與 Sol／Hydrogen 比較；實際速度與品質仍依任務回條。",
+      "basis": "Official positioning; taskFit/tradeoff are Mira task-selection heuristics, not comparative local benchmarks.",
+      "sources": [
+        "https://platform.claude.com/docs/en/models/sonnet-5-5/overview"
+      ]
+    },
+    {
+      "provider": "anthropic",
+      "model": "claude-haiku-5-5",
+      "positioning": "低延遲、大量分類、抽取與子代理工作",
+      "taskFit": [
+        "抽取、分類、摘要",
+        "可明確驗收的短子任務"
+      ],
+      "tradeoff": "要求明確且能核對時適合；重大架構與模糊要求需比較其他路線，不是永久能力限制。",
+      "basis": "Official positioning; taskFit/tradeoff are Mira task-selection heuristics, not comparative local benchmarks.",
+      "sources": [
+        "https://platform.claude.com/docs/en/models/haiku-5-5/overview"
+      ]
+    },
+    {
+      "provider": "anthropic",
+      "model": "claude-haiku-4-5-20251001",
+      "positioning": "舊版 Claude；能力依這個版本的專屬紀錄，本輪未重驗",
+      "taskFit": [
+        "指定版本／已有驗收依據的工作接續"
+      ],
+      "tradeoff": "具體任務能力需看這個確切版本的證據；不繼承 5.5 定位或成功率。",
+      "basis": "Official positioning; taskFit/tradeoff are Mira task-selection heuristics, not comparative local benchmarks.",
+      "sources": [
+        "https://platform.claude.com/docs/en/models/overview"
+      ]
+    },
+    {
+      "provider": "anthropic",
+      "model": "claude-sonnet-5",
+      "positioning": "舊版 Claude；能力依這個版本的專屬紀錄，本輪未重驗",
+      "taskFit": [
+        "指定版本／已有驗收依據的工作接續"
+      ],
+      "tradeoff": "具體任務能力需看這個確切版本的證據；不繼承 5.5 定位或成功率。",
+      "basis": "Official positioning; taskFit/tradeoff are Mira task-selection heuristics, not comparative local benchmarks.",
+      "sources": [
+        "https://platform.claude.com/docs/en/models/overview"
+      ]
+    },
+    {
+      "provider": "anthropic",
+      "model": "claude-sonnet-4-6",
+      "positioning": "舊版 Claude；能力依這個版本的專屬紀錄，本輪未重驗",
+      "taskFit": [
+        "指定版本／已有驗收依據的工作接續"
+      ],
+      "tradeoff": "具體任務能力需看這個確切版本的證據；不繼承 5.5 定位或成功率。",
+      "basis": "Official positioning; taskFit/tradeoff are Mira task-selection heuristics, not comparative local benchmarks.",
+      "sources": [
+        "https://platform.claude.com/docs/en/models/overview"
+      ]
+    },
+    {
+      "provider": "anthropic",
+      "model": "claude-opus-5",
+      "positioning": "舊版 Claude；能力依這個版本的專屬紀錄，本輪未重驗",
+      "taskFit": [
+        "指定版本／已有驗收依據的工作接續"
+      ],
+      "tradeoff": "具體任務能力需看這個確切版本的證據；不繼承 5.5 定位或成功率。",
+      "basis": "Official positioning; taskFit/tradeoff are Mira task-selection heuristics, not comparative local benchmarks.",
+      "sources": [
+        "https://platform.claude.com/docs/en/models/overview"
+      ]
+    },
+    {
+      "provider": "anthropic",
+      "model": "claude-opus-4-8",
+      "positioning": "舊版 Claude；能力依這個版本的專屬紀錄，本輪未重驗",
+      "taskFit": [
+        "指定版本／已有驗收依據的工作接續"
+      ],
+      "tradeoff": "具體任務能力需看這個確切版本的證據；不繼承 5.5 定位或成功率。",
+      "basis": "Official positioning; taskFit/tradeoff are Mira task-selection heuristics, not comparative local benchmarks.",
+      "sources": [
+        "https://platform.claude.com/docs/en/models/overview"
+      ]
+    },
+    {
+      "provider": "anthropic",
+      "model": "claude-opus-4-7",
+      "positioning": "舊版 Claude；能力依這個版本的專屬紀錄，本輪未重驗",
+      "taskFit": [
+        "指定版本／已有驗收依據的工作接續"
+      ],
+      "tradeoff": "具體任務能力需看這個確切版本的證據；不繼承 5.5 定位或成功率。",
+      "basis": "Official positioning; taskFit/tradeoff are Mira task-selection heuristics, not comparative local benchmarks.",
+      "sources": [
+        "https://platform.claude.com/docs/en/models/overview"
+      ]
+    },
+    {
+      "provider": "anthropic",
+      "model": "claude-opus-4-6",
+      "positioning": "舊版 Claude；能力依這個版本的專屬紀錄，本輪未重驗",
+      "taskFit": [
+        "指定版本／已有驗收依據的工作接續"
+      ],
+      "tradeoff": "具體任務能力需看這個確切版本的證據；不繼承 5.5 定位或成功率。",
+      "basis": "Official positioning; taskFit/tradeoff are Mira task-selection heuristics, not comparative local benchmarks.",
+      "sources": [
+        "https://platform.claude.com/docs/en/models/overview"
+      ]
+    },
+    {
+      "provider": "google",
+      "model": "gemini-4-neon",
+      "positioning": "Gemini 4 系列的複雜互動式工程與知識工作模型：比 Hydrogen 深、比 Carbon 快",
+      "taskFit": [
+        "跨檔案程式、架構與規格難題",
+        "一般審查、研究或多步判斷"
+      ],
+      "tradeoff": "Google 官方的 Gemini 4 最強推理是 Carbon；Neon 較快，作為 Google 審查與討論的平常型號。與 Hydrogen、Carbon 的實際差異未經 Mira 實測。",
+      "basis": "Official positioning; taskFit/tradeoff are Mira task-selection heuristics, not comparative local benchmarks.",
+      "sources": [
+        "https://aistudio.google.com/docs/models/gemini-4-neon",
+        "https://aistudio.google.com/docs/choosing-a-model"
+      ]
+    },
+    {
+      "provider": "google",
+      "model": "gemini-pro-orchestrator-neon",
+      "positioning": "Antigravity 調度模式：Neon 規劃、Hydrogen 實作，強度固定",
+      "taskFit": [
+        "允許內部選模、規劃與實作可分開的混合工作"
+      ],
+      "tradeoff": "內部會換模型，回報身分不等於單一 Neon；owner 指定單一模型或需要單一模型審查時不以此替代。",
+      "basis": "Official positioning; taskFit/tradeoff are Mira task-selection heuristics, not comparative local benchmarks.",
+      "sources": [
+        "https://antigravity.google/docs/models/",
+        "https://antigravity.google/docs/changelog/"
+      ]
+    },
+    {
+      "provider": "google",
+      "model": "gemini-4-hydrogen",
+      "positioning": "日常程式與代理任務的快速執行",
+      "taskFit": [
+        "迭代實作、除錯與資料整理",
+        "有明確驗收的多步交付"
+      ],
+      "tradeoff": "適合作為執行候選；官方速度／能力宣稱不是 Mira 實測，不強制低於或高於 Argon。",
+      "basis": "Official positioning; taskFit/tradeoff are Mira task-selection heuristics, not comparative local benchmarks.",
+      "sources": [
+        "https://blog.google/innovation-and-ai/models-and-research/gemini-models/introducing-gemini-4-hydrogen/"
+      ]
+    },
+    {
+      "provider": "google",
+      "model": "gemini-pro-orchestrator-g1-pro",
+      "positioning": "Antigravity 內部跨模型調度模式",
+      "taskFit": [
+        "允許內部選模的混合工作"
+      ],
+      "tradeoff": "CLI 顯示名稱不證明固定 Argon 身分；內部可能換模型，owner 指定單一模型時不以此替代。",
+      "basis": "Official positioning; taskFit/tradeoff are Mira task-selection heuristics, not comparative local benchmarks.",
+      "sources": [
+        "https://blog.google/innovation-and-ai/models-and-research/gemini-models/introducing-gemini-4-hydrogen/"
+      ]
+    },
+    {
+      "provider": "anthropic",
+      "model": "claude-fable-5-2",
+      "positioning": "高難度推理與長流程代理工作",
+      "taskFit": [
+        "多步深度研究、複雜分析與問題釐清",
+        "把長流程分析整理成完整文件、試算表或簡報候選"
+      ],
+      "tradeoff": "適合需要持續推理與多步整合的工作；Mira 可用檔案／工具及輸出格式仍依實際路線。只走原生 Claude 且須已配置授權與額度准入；既有指定 Opus 審查不自動替換。",
+      "basis": "Official positioning; taskFit/tradeoff are Mira task-selection heuristics, not comparative local benchmarks.",
+      "sources": [
+        "https://platform.claude.com/docs/en/models/fable-5-2/overview"
+      ]
+    }
+  ]
+}

@@ -1,0 +1,186 @@
+{
+  "sources": [
+    {"id":"s1","path":"inbox/Mira用量與分工S1.md","title":"S1：本機用量與授權（2026-10-10 的核對資料）","date":"2026-10-10","topics":["授權與配額","用量與成本","自主分工","候選驗收","OpenRouter"],"status":"included"},
+    {"id":"s2","path":"inbox/Mira用量與分工S2.md","title":"S2：分工與成果證據（2026-10-10）","date":"2026-10-10","topics":["自主分工","用量與成本","有限試點","Learn歷史與撤回","候選驗收","中斷接續"],"status":"included"},
+    {"id":"cost","path":"inbox/Mira本機成本與恢復來源.md","title":"Mira 本機成本與恢復來源（2026-10-11）","date":"2026-10-11","topics":["用量與成本","自主分工","工程工具","候選驗收","中斷接續","OpenRouter"],"status":"included"},
+    {"id":"recovery","path":"inbox/mira-recovery-source.md","title":"Mira 中斷與接續的已核對事實","date":null,"topics":["中斷接續","未知效果","回歸驗收","候選驗收"],"status":"withdrawn"},
+    {"id":"phase","path":"inbox/Mira推理階段接線來源.md","title":"Main 推理階段接線來源（2026-10-11）","date":"2026-10-11","topics":["主模型配置","推理強度與前言","Learn範圍","中斷接續","正式交付"],"status":"included"},
+    {"id":"learn","path":"inbox/Mira來源界線與Learn歷史證據.md","title":"Mira 來源界線與 Learn 歷史證據","date":null,"topics":["歷史評測與候選偏差","歷史評測","模型候選","來源界線","Learn歷史與撤回","OpenRouter"],"status":"included"},
+    {"id":"memory","path":"inbox/Mira本機記憶接續驗收來源.md","title":"Mira 本機記憶接續驗收來源（2026-10-11）","date":"2026-10-11","topics":["本機記憶接續驗收","記憶取回與撤回","主題分類更正","中斷接續","重播與專案隔離","用量與成本","有限案例"],"status":"included"}
+  ],
+  "groups": [
+    {
+      "id":"g01",
+      "statement":"本機計次、token、供應商配額與美元費用是不同口徑；未知現金維持未知，SDK cost 不是帳單。",
+      "kind":"shared",
+      "refs":[
+        {"sourceId":"s1","startLine":6,"endLine":6,"quote":"本機呼叫計次、原始 token、供應商配額、實際美元費用是不同指標。"},
+        {"sourceId":"s1","startLine":8,"endLine":8,"quote":"未知訂閱美元不填 0；SDK cost 不是帳單"},
+        {"sourceId":"cost","startLine":5,"endLine":5,"quote":"訂閱現金未知維持未知；SDK cost 不是帳單。"}
+      ],
+      "notes":"工程口徑共同陳述。grant 不是供應商訂閱配額；cacheRead/reasoning 依回條語義，不加第二次。agy 同 conversation usage 累計，取相容父回條差值，缺父資料/計數倒退/未知回條維持未知；一回合不等於精確供應商推理次數。包含用量仍有配額與等待，不能說完全無成本。OpenRouter 帳面與時期差異見 g12。"
+    },
+    {
+      "id":"g02",
+      "statement":"小工作可直接做，適合且實際可用時優先 Google；分工依任務與能力，不強制先增加規劃模型。",
+      "kind":"shared",
+      "refs":[
+        {"sourceId":"s2","startLine":3,"endLine":3,"quote":"Google 適合的日常工作優先；微小問答／單點更正可以直接做"},
+        {"sourceId":"cost","startLine":9,"endLine":9,"quote":"Google 在適合且實際可用時優先"},
+        {"sourceId":"s1","startLine":4,"endLine":4,"quote":"Main 可以按任務交整件給它，不必先叫另一個強模型拆解。"},
+        {"sourceId":"s1","startLine":5,"endLine":5,"quote":"全體 worker 最多 3，Google 最多 3、agy Claude 最多 1、Pi 最多 2，仍共用全體上限。"},
+        {"sourceId":"s2","startLine":6,"endLine":6,"quote":"Luna 直接與 Sol 直接都通過兩轮驗收；先 Sol 規劃再 Luna 有一輪需修正。"}
+      ],
+      "notes":"共同分工原則與有限試點分層。Claude 保留重要判斷或必要獨立驗證；S2 具名 Claude Opus 5.5。S1 所述 Pi 為 gpt-6-luna/gpt-6-sol low/medium/high，只供文字或程式候選，無獨立工具、shell、檢查或發布；agy child 可讀選定檔、改候選、提問，trusted-local 不是 OS sandbox。上限為來源所述主機配置、非供應商保證，也不證明登入或容量。純函式結果只列有限試點，限同一題兩次生成，不推成通用能力或一般成功率，沒有證明額外規劃普遍無用。"
+    },
+    {
+      "id":"g03",
+      "statement":"候選完成不等於正式交付；Main 仍須核對來源、要求、內容與基底版本，完成必要檢查及發布。",
+      "kind":"shared",
+      "refs":[
+        {"sourceId":"s1","startLine":5,"endLine":5,"quote":"Main 核對版本、檢查與正式發布。"},
+        {"sourceId":"s2","startLine":7,"endLine":7,"quote":"完成候選也不等於正式交付。"},
+        {"sourceId":"cost","startLine":11,"endLine":11,"quote":"Main 仍負責內容核對、verify_changes全部必要检查及publish_changes，最后finish_turn正式交付。"}
+      ],
+      "notes":"工程責任共同陳述。啟動 worker、完成候選或工具暫存均不代表答案已接受；格式檢查不替代語意核對。"
+    },
+    {
+      "id":"g04",
+      "statement":"未知效果與原回條保留，不以重送、換 ID 或清帳恢復；舊候選不可覆蓋新要求，已有效發布不重做。",
+      "kind":"shared",
+      "refs":[
+        {"sourceId":"s2","startLine":7,"endLine":7,"quote":"舊版本不能覆蓋新成果"},
+        {"sourceId":"cost","startLine":14,"endLine":14,"quote":"不為恢復改ID重送模型。"},
+        {"sourceId":"cost","startLine":15,"endLine":15,"quote":"未確認傳輸/執行不能宣稱未送出或用量為零"},
+        {"sourceId":"phase","startLine":6,"endLine":6,"quote":"換強度不會允許重送未知請求。"},
+        {"sourceId":"memory","startLine":13,"endLine":13,"quote":"重開重送全部八段要求新增 0 次模型請求／效果，記憶、檔案、publication 及用量不變。"}
+      ],
+      "notes":"工程接續共同陳述，僅依未撤回的s2/cost/phase/memory。更正、停止、逾時及未知結果須保留舊回條；未確認傳輸/執行不能宣稱未送出或用量為零。使用者暫停的舊工作不自行恢復。已有候選透過 list_worker_results/read_worker_result 或 read_agy_candidate 找回並核對當前來源；已有產物透過 read_publications 核對hash、必要檢查與正式交付狀態，有效效果不重做（cost:14）。主機需核對原回條及executor是否停止，保存sent-unknown/未知用量；執行者仍活躍或缺可信證據時說明具體阻塞，不自動重送/付款/清帳（cost:15）。memory的重播觀察補充本機記憶流程，不證明所有未知遠端結果可恢復；按需取回原話、版本及歷史保留見g08。"
+    },
+    {
+      "id":"g05",
+      "statement":"2026-10-10 的 Astra high Main grant 描述與 2026-10-11 的 Sol medium 接線描述是不同時點，不合併成現況。",
+      "kind":"version-difference",
+      "refs":[
+        {"sourceId":"s1","startLine":3,"endLine":3,"quote":"Main 使用 owner-main-20261009 grant，gpt-6-astra / high。"},
+        {"sourceId":"phase","startLine":3,"endLine":3,"quote":"目前主模型 openai-codex/gpt-6.1-sol，既有 Pi OAuth，主機預設 medium。"},
+        {"sourceId":"memory","startLine":9,"endLine":9,"quote":"目前 Main 是 Sol 6.1／medium。"}
+      ],
+      "notes":"s1 時點：本機每日 10000 次，UTC 每日換日、臺灣上午 8 點，保留未送出/失敗/未知嘗試，不得清帳取新額度；到期與共享池另有限制。phase 時點：Main 自管子代理，未另建主管或新增 Astra 自動升級。未附遷移回條，未查證今日主機，不以較晚日期當權威。learn 的 2026-10-06 Astra xhigh 研究整合角色要求另見 g11，不是此處 Main 預設。memory的Sol 6.1/medium與phase描述相符，但只是另次記憶驗收的配置敘述，非同一事件或今天配置的證明。"
+    },
+    {
+      "id":"g06",
+      "statement":"文件委派、Learn 試驗、直接組、委派恢復組與新增本機記憶驗收是各別事件；其數據不合併算成功率、總成本或改善效果。",
+      "kind":"version-difference",
+      "refs":[
+        {"sourceId":"s2","startLine":4,"endLine":4,"quote":"17 次 Main、2 次 Google；沒有同題直接處理基線，不能宣稱委派省量。"},
+        {"sourceId":"s2","startLine":4,"endLine":4,"quote":"新的 Learn 來源試驗 25 次 Main、4 次 Google、666.5秒"},
+        {"sourceId":"cost","startLine":6,"endLine":6,"quote":"前一批指南直接組 8 Main、176.4 秒、159491 total tokens"},
+        {"sourceId":"cost","startLine":6,"endLine":6,"quote":"自主委派及恢復組 46 Main+1 Pi、792.9 秒、已知1152113 total tokens、另2筆未知。"},
+        {"sourceId":"s2","startLine":8,"endLine":8,"quote":"平行的請求耗時不能相加當端到端時間。"},
+        {"sourceId":"memory","startLine":13,"endLine":13,"quote":"51 次 completed Sol／medium、437.0 秒、953,487 SDK total tokens"}
+      ],
+      "notes":"s2(2026-10-10)：先前兩輪文件由 Main 自主 Flash medium 委派並交付；另一次 Learn 試驗含候選、試驗、審查、撤回與指南發布，不是一般寫作成本。cost(2026-10-11)：委派恢復組有 CLI 未知占用、候選找回 API 修復、Main 傳輸中斷，程式未全程固定、人工修復耗時未知；無同品質省錢結論，也不能把全部差異歸因委派。原始事件日期未更精確列出，文件日期不等於各事件日期。沒有跨來源事件同一性或包含關係的回條。DEV/work/mira-routing-cost/audit.json 僅為來源所述追查線索，未讀取。整件評估需含準備、等待、審查、修復與人工救援。memory的51次completed Sol/medium、八段正式answered是另一次有界記憶驗收，不能併入上述任何工作計算成功率、總成本或改善效果；分項、另次Google文件核對及限制見g08。"
+    },
+    {
+      "id":"g07",
+      "statement":"歷史候選的來源誤引與 S2 所述已撤回 Learn 試驗分開；不據此宣稱規則有效或今天模型仍會失敗。",
+      "kind":"version-difference",
+      "refs":[
+        {"sourceId":"learn","startLine":94,"endLine":94,"quote":"原 S3 本身沒有該優先政策。"},
+        {"sourceId":"learn","startLine":94,"endLine":94,"quote":"這些是當時的來源誤引，不能證明今天或其他角色仍會失敗。"},
+        {"sourceId":"s2","startLine":5,"endLine":5,"quote":"Flash medium 的來源修正改善部分錯誤，卻新增一個數字排序錯誤；Main 撤回未驗證規則，trial 已結束。"},
+        {"sourceId":"learn","startLine":98,"endLine":98,"quote":"若通過，據實寫沒有規則效果證據，不湊升格用的失敗。"}
+      ],
+      "notes":"learn 是 2026-10-06 凍結試點的材料；原 memo 將代碼回歸當長文證據，revised-memo 將後來 Google 優先政策誤歸原 S3。S2 另述修正試驗/撤回狀態；缺完整鏈結，不能假設 memo、後續 trial、每條 Learn 規則一一對應。S2 不支持 Google 普遍較差、規則有效或再重跑到成功。learn:98 的新無規則 baseline 是歷史任務，本次不執行，不跑 Learn/競賽、不使用付費備援。缺來源先補；主機/CLI 失敗不能直接歸因模型能力。"
+    },
+    {
+      "id":"g08",
+      "statement":"本機記憶接續驗收是獨立有界流程；八段正式 answered 不證明普遍召回、品質改善或一般遠端故障可恢復。",
+      "kind":"distinct",
+      "refs":[
+        {"sourceId":"memory","startLine":4,"endLine":4,"quote":"這是有界流程證據，不是新授權或普遍品質結論。"},
+        {"sourceId":"memory","startLine":9,"endLine":9,"quote":"目前沒有確定的先後排序"},
+        {"sourceId":"memory","startLine":9,"endLine":9,"quote":"Learn 主題仍獨立存在。"},
+        {"sourceId":"memory","startLine":9,"endLine":9,"quote":"八段均正式 `answered`。"},
+        {"sourceId":"memory","startLine":11,"endLine":11,"quote":"不是每次自動載入整段聊天。"},
+        {"sourceId":"memory","startLine":11,"endLine":11,"quote":"撤回是停止有效取用，版本及歷史仍保存。"},
+        {"sourceId":"memory","startLine":13,"endLine":13,"quote":"input 246,370、output 9,133、cacheRead 697,984，reasoning 775 已包含於 SDK 計量，不另加"},
+        {"sourceId":"memory","startLine":13,"endLine":13,"quote":"現金、訂閱剩餘及完整人工耗時未知。"},
+        {"sourceId":"memory","startLine":13,"endLine":13,"quote":"沒有 runtime worker 或模型規則變更。"},
+        {"sourceId":"memory","startLine":13,"endLine":13,"quote":"另一專案不能列出／直接讀取這筆專案記憶或原聊天主題，檢查沒有模型呼叫。"},
+        {"sourceId":"memory","startLine":15,"endLine":15,"quote":"開發用 Google 文件核對另 1 次、67.3 秒、30,919 CLI tokens"},
+        {"sourceId":"memory","startLine":15,"endLine":15,"quote":"因提供片段不完整，部分權威判斷被拒絕，僅採經完整程式核對的過期文案觀察。"},
+        {"sourceId":"memory","startLine":17,"endLine":17,"quote":"尚非普遍語義召回、跨 CLI 同步、輪內外部來源變更自動恢復、壓縮或 Learn 品質改善。"},
+        {"sourceId":"memory","startLine":17,"endLine":17,"quote":"驗收用暫定排序已撤回，不能作正式施工決策。"}
+      ],
+      "notes":"memory文件標題日期為2026-10-11；本組只依此未撤回來源保留獨立有界流程，本次未操作任何工程驗收。未知效果共同限制見 g04。memory是原MAIN.md#sol-memory-acceptance的摘錄；相對連結依原文件位置解析，不是inbox。來源述Mira讀既有文件、保存限定本輪的文件專案決策、另談Learn、新對話查回決策與原話、更新原筆分類及排序，再撤回排序並自行收尾；開發代理未代寫記憶或分類、未補交回條ID。來源部分撤回後保守隱藏整則衍生主題，獨立原話限制仍可回查。51次completed Sol/medium、437.0秒、953,487 SDK total tokens（input246,370、output9,133、cacheRead697,984；reasoning775已包含、不另加）為獨立事件；八段answered不是51次呼叫的成功率分母。現金、訂閱剩餘、完整人工耗時未知。重播0次新增效果見g04；專案隔離檢查無模型呼叫，原輸入/暫停/設定/grants/其他記憶與文件保留。另次開發Google核對1次、67.3秒、30,919 CLI tokens因片段不完整，部分權威判斷被拒絕，僅採完整程式核對的過期文案觀察，不併入Sol/SDK或總成本。驗收器初版ID錯誤在推理前被拒絕，修後實跑，未增模型呼叫，非模型缺陷。本輪未改runtime、未重跑上一輪完整回歸；沒有runtime worker或模型規則變更。只完成本機記憶接續階段，不能補足一般遠端中斷、召回、同步、外部來源變更、壓縮或Learn品質證據；不改變learn主要分類、不啟用Learn、不沿用已撤回排序。memory:3的原MAIN.md及:15的receipts.json/audit.json/驗收器/logs未讀取，只作追查線索；:17下一件文件計畫是歷史建議，本次不執行。"
+    },
+    {
+      "id":"g09",
+      "statement":"推理階段選擇只改後續請求；前言不是使用者原話、授權或完成證據，Learn 與錯誤按實際發出請求的強度歸屬。",
+      "kind":"distinct",
+      "refs":[
+        {"sourceId":"phase","startLine":4,"endLine":4,"quote":"當前已發送請求不變"},
+        {"sourceId":"phase","startLine":5,"endLine":5,"quote":"前言是 Main 的工作計畫，不是使用者原話、新授權或完成證據"},
+        {"sourceId":"phase","startLine":6,"endLine":6,"quote":"不能把 medium 的錯誤算到下一次 high。"},
+        {"sourceId":"phase","startLine":7,"endLine":7,"quote":"finish_turn 必須單獨作為最後批次"}
+      ],
+      "notes":"prepare_next_phase 保存同工作版本/同次使用者輸入的 thinking、reason、nextPrompt；下一次推理套用實際強度及一次前言，後續沿用，新的使用者輸入回到主機預設。只列 SDK 支援且無別名映射的強度，不靜默降級；同批多選以最後成功記錄為準。每次請求凍結設定，規則變更先刷新版本。提高強度省量/成功率仍缺公平比較。工程線索為 src/runtime/main-phases.ts、main-journal.ts、main.ts、test/main-phase-integration.test.mjs，本批未含原始程式/測試檔。"
+    },
+    {
+      "id":"g10",
+      "statement":"批次讀取與已完成候選重用不增加權限，也不替代語意核對、檢查或發布。",
+      "kind":"distinct",
+      "refs":[
+        {"sourceId":"cost","startLine":10,"endLine":10,"quote":"不自動加權限；不是原子快照。"},
+        {"sourceId":"cost","startLine":11,"endLine":11,"quote":"不會執行模型、檢查或發布，也不代表语义正确。"}
+      ],
+      "notes":"read_workspace_batch 相同准入內最多8份獨立範圍，總輸出超過64KiB拒絕整批，每項有失敗/截斷標記、缺片段補讀。stage_worker_artifact 只重用已完成同工作完整內容/hash：Pi responseHash；agy candidatePath/candidateHash，限最新已完成回合。凍結來源hash需仍匹配，局部 edits 明示且唯一匹配，不自動去外框/改格式；暫存/檢查/發布前來源改變都需停止。共同驗收責任見 g03。"
+    },
+    {
+      "id":"g11",
+      "statement":"2026-10-06 公開評測、原模型候選與收到更正後候選分層留存；修訂非權威，Max 指標不等於 agy high 或 Mira 日用完成率。",
+      "kind":"version-difference",
+      "refs":[
+        {"sourceId":"learn","startLine":3,"endLine":3,"quote":"本文件整理 2026-10-06 的凍結試點"},
+        {"sourceId":"learn","startLine":5,"endLine":5,"quote":"memo 與 revised-memo 是 Gemini Flash medium 的待核對輸出，不是權威。"},
+        {"sourceId":"learn","startLine":10,"endLine":10,"quote":"AA task-specific comparisons; values not completion rates for Mira"},
+        {"sourceId":"learn","startLine":20,"endLine":20,"quote":"agy claude-sonnet-5-5-high（備選：agy gemini-3.8-flash-medium）"},
+        {"sourceId":"learn","startLine":27,"endLine":27,"quote":"agy Sonnet high 則有本地回歸通過佐證 [S3]。"},
+        {"sourceId":"learn","startLine":60,"endLine":60,"quote":"agy gemini-3.8-flash-medium 與 claude-sonnet-5-5-high 並列"},
+        {"sourceId":"learn","startLine":61,"endLine":61,"quote":"協調器採 Google 優先政策而非質量排序 [S3]。"},
+        {"sourceId":"learn","startLine":67,"endLine":67,"quote":"路由實際 effort 仍待查驗。"},
+        {"sourceId":"learn","startLine":94,"endLine":94,"quote":"原 memo 把 S3 代碼回歸當作長文能力依據"}
+      ],
+      "notes":"learn 的 topics 首項表示主要歸屬「歷史評測與候選偏差」，Learn 為次要關聯；原／修訂模型候選均為待核對輸出，不列為已核對工程事實，與來源所述已核對的誤引分開。原始封包內 S1–S4 不等於本索引 s1/s2。代表數據（learn:10）：AA v4.3.2 retrieved 2026-10-06；GPT-6.1 Sol (Max) score52、usdPerEvalTask0.72；Sol6.1 max TerminalBench4.0 56%、Briefcase1.1 Elo1564、LCR1.1 83%。API 評測美元不是 OR/訂閱收費。S3 僅述 agy Claude Sonnet high 與 Gemini Flash medium 各一次 verifier fix 通過獨立回歸，Opus 未 live-checked。原候選長文 Pi gpt-6.1-sol、Sonnet high 備選（26–27）；修訂長文 Pi gpt-6.1-sol，公開 Max 推論/effort 待查（66–67）。兩候選研究整合 Pi gpt-6-astra (xhigh)（32–33、72–73）為當時 S4 角色要求，非現行新授權；OR Kimi K3 max/DeepSeek V4.1 Flash max（38–39、78–79）僅條件式候選。修訂代碼理由仍誤引 Google 優先政策，見 g07；缺長文證據不代表外部不存在。不複製完整評測表，不依較新候選任取權威。"
+    },
+    {
+      "id":"g12",
+      "statement":"OpenRouter 歷史 adapter 未完成、後續隱私政策暫停與月帳門檻是不同時點/口徑，不能據此推算今日餘額或可用性。",
+      "kind":"version-difference",
+      "refs":[
+        {"sourceId":"learn","startLine":10,"endLine":10,"quote":"OpenRouter paid adapter incomplete; free text adapter capped at2048 with no effort mapping. Pi Anthropic not logged in."},
+        {"sourceId":"s1","startLine":7,"endLine":7,"quote":"期初採累計使用 US$6.474895 的保守上界，不是精確當月支出；帳面 US$43.525105 不是儲值餘額。"},
+        {"sourceId":"s1","startLine":7,"endLine":7,"quote":"免費路線目前因 account-data-policy 暫停，付費未啟用、BYOK 未核對。"},
+        {"sourceId":"cost","startLine":5,"endLine":5,"quote":"現有上限 US$50、接近 US$45 通知，不會自行購買或免費轉付費。"},
+        {"sourceId":"s1","startLine":8,"endLine":8,"quote":"實際 OpenRouter 費用須供應商 generation receipt 核實並結算。"}
+      ],
+      "notes":"2026-10-06 凍結封包：付費 adapter incomplete，免費文字上限2048且無effort映射，Pi Anthropic未登入。2026-10-10 s1：月上限US$50，期初US$6.474895是累計保守上界、US$43.525105不是儲值餘額；不自動付費或降低隱私。2026-10-11 cost：已核實及結算的費用回條、月帳含預留，US$50上限/接近US$45通知。不同時點不作現況權威；缺供應商原始generation receipt/帳單，無法核實精確當月支出或可用性。"
+    }
+  ],
+  "limitations": [
+    "保留七筆來源清單；有效陳述只依六份included來源。來源自述核對結果不等於本次主機現況查證。未執行歷史任務、Learn、baseline 或模型競賽；只更新Mira來源整理.md及Mira來源索引.json，未修改inbox、其他既有文件或權限。",
+    "來源撤回紀錄：依使用者本次更正，recovery（inbox/mira-recovery-source.md）status為withdrawn，不再支持有效陳述；原檔、來源條目與本筆紀錄保留，不宣稱完全刪除。groups refs已移除該來源，獨有的輸入按鍵、排隊暫停/背景child修復、完整回歸數據及瀏覽器斷線敘述已移除；g04共同原則回查s2/cost/phase/memory後保留，g08僅依memory。recovery的title/topics/date只保留來源身分與歷史分類，不作有效工程證據。", 
+    "recovery 文件日期不明；learn 的2026-10-06是凍結試點日期，不能確定文件撰寫日期，故兩份date為null。其他date依標題；文件日期不等於全部內文事件日期。",
+    "缺主機即時配置、登入、容量/供應商配額及Astra/Sol遷移回條；較晚日期不自動成為權威。",
+    "缺供應商generation receipt/帳單、完整usage父回條與未知用量結算；SDK cost/AA usdPerEvalTask不當帳單，保守上界、預留與帳面差額不當精確支出或餘額，未知不填0。",
+    "缺同品質同題、程式固定且含人工耗時的公平直接/委派/強度比較；不同事件不相加平均，請求時間總和不是端到端延遲。",
+    "公開評測、代碼修復及同題兩次生成不等於Mira日用成功率或長文能力；Max不能直接映射agy high，路由effort仍有未核實部分。",
+    "未撤回來源不足以證明一般遠端故障可恢復或未知效果已消除；八段本機記憶流程只支持所列有界範圍，未證明普遍語義召回、跨CLI同步、輪內外部來源變更自動恢復、壓縮或Learn品質改善。", 
+    "缺完整Learn規則效果驗證、無規則baseline結果，以及規則版本與升格/載入/撤回回條鏈；已撤回trial不支持升格，歷史誤引不能證明現在仍失敗。",
+    "DEV audit、原始memo位置、原MAIN.md、記憶驗收receipts/audit/logs與程式/測試檔僅是來源所述追查線索，本批未含且未讀取。缺於本批不代表外部不存在。",
+    "memory的51次Sol/medium呼叫、八段實跑與另次Google核對不能和其他工作合併算成功率、總成本或改善效果；SDK與CLI tokens不可直接當帳單，現金/訂閱剩餘/完整人工耗時仍未知；已撤回暫定排序不是正式決策。",
+    "索引按陳述多對多分類，非整檔重複判定；只保留12組代表陳述與短逐字引用，不替代原始來源或完整評測表。"
+  ]
+}

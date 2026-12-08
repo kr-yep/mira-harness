@@ -1,0 +1,176 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+import {runBrowserApp} from './browser-app-loader.mjs';
+class Element{
+ children=[];attributes={};dataset={};style={};listeners={};value='';hidden=false;checked=false;text='';scrollHeight=0;scrollTop=0;clientHeight=0;
+ classList={add(){},remove(){}};
+ set textContent(v){this.text=String(v);this.children=[];}get textContent(){return this.text+this.children.map(c=>c.textContent).join('');}
+ set innerHTML(_){throw Error('Unsafe HTML rendering');}append(...v){this.children.push(...v);}replaceChildren(...v){this.text='';this.children=v;}
+ setAttribute(k,v){this.attributes[k]=v;}addEventListener(k,v){this.listeners[k]=v;}focus(){this.ownerDocument.activeElement=this;}contains(e){return this===e||this.children.some(c=>c.contains?.(e));}querySelectorAll(){const found=[];const visit=n=>{for(const c of n.children){if(c.dataset?.focusKey)found.push(c);visit(c);}};visit(this);return found;}
+}
+const base=()=>({observedAt:Date.now(),main:{provider:'openai-codex',model:'gpt-6-astra',thinking:'high',counted:3,maxCalls:10,remainingCalls:7,expired:false,unresolved:0,accountQuota:'not-observed'},
+ workers:{agy:{remainingCalls:2,expired:false,models:{'gemini-3.8-flash-low':'gemini'},pools:{gemini:{held:0,needsReconciliation:false,quotaExhausted:false,rateLimited:false}}},pi:null},
+ openRouter:{connected:false,ledgerConfigured:false,spentUsd:null,monthlyLimitUsd:50,accountUsageObserved:false}});
+async function client(resources,extra={},responses={}){
+ const html=readFileSync(new URL('../web/index.html',import.meta.url),'utf8'),elements=new Map([...html.matchAll(/id="([^"]+)"/g)].map(([,id])=>[id,new Element()]));
+ assert.ok(elements.has('resource-status'),'Provide an accessible resource-status region inside work details');
+ const calls=[],ticks=[],storage={getItem(){return null;},setItem(){},removeItem(){}};
+ const state={workId:'resource-test',revision:1,inputs:[],calls:[],workers:[],paused:false,running:0,resources,...extra};
+ const sandbox={document:{getElementById:id=>elements.get(id),createElement:()=>new Element()},URLSearchParams,console,crypto:{randomUUID:()=>Math.random().toString()},
+ EventSource:class{addEventListener(){}close(){}},setInterval(fn){ticks.push(fn);},localStorage:storage,sessionStorage:storage,confirm:()=>false,
+ fetch:async(path,options)=>{calls.push({path,method:options.method,body:options.body});const route=path.split('?')[0];const value=path==='/api/session'?{csrf:'test'}:path.startsWith('/api/state')?state:path==='/api/logout'||route==='/api/reconcile'?{}:responses[route]??{error:'not-configured'};
+ return {ok:!value.error,status:value.error?404:200,json:async()=>value};}};
+ sandbox.document.createElement=()=>{const e=new Element();e.ownerDocument=sandbox.document;return e;};for(const e of elements.values())e.ownerDocument=sandbox.document;
+ await runBrowserApp(sandbox);
+ return {elements,calls,ticks,state,text:()=>elements.get('resource-status').textContent};
+}
+test('Enter submits, Shift+Enter preserves newline, and IME confirmation or held keys never resend',async()=>{
+ const f=await client(base());let submitted=0;
+ f.elements.get('composer').requestSubmit=()=>submitted++;
+ const key=extra=>{let prevented=false;f.elements.get('message').listeners.keydown({key:'Enter',preventDefault(){prevented=true;},...extra});return prevented;};
+ assert.equal(key({}),true);assert.equal(submitted,1);
+ for(const extra of [{shiftKey:true},{isComposing:true},{keyCode:229},{altKey:true},{key:'a'}])assert.equal(key(extra),false);
+ assert.equal(submitted,1);assert.equal(key({repeat:true}),true);assert.equal(submitted,1);
+ assert.equal(key({ctrlKey:true}),true);assert.equal(key({metaKey:true}),true);assert.equal(submitted,3);
+ assert.match(f.elements.get('draft-state').textContent,/Enter 送出，Shift \+ Enter 換行/);
+});
+test('composer explains Main admission holds without treating worker limits as a Main outage',async()=>{
+ const r=base();r.main.expired=true;r.main.unresolved=1;r.main.remainingCalls=0;
+ const f=await client(r),status=f.elements.get('execution-status');
+ assert.equal(status.hidden,false);assert.match(status.textContent,/使用期限已到/);assert.match(status.textContent,/不確定模型有沒有收到/);
+ assert.equal(f.elements.get('progress').textContent,'請先處理使用上的限制');
+ assert.match(status.textContent,/你仍可查看紀錄或先寫草稿/);assert.doesNotMatch(status.textContent,/次數已用完/);
+ assert.ok(f.calls.every(c=>c.method==='GET'));
+ // A reply in progress holds its own call open; that is not an interrupted call (seen live 2026-12-05).
+ const busy=base();busy.main.unresolved=1;
+ const inFlight=(await client(busy,{running:1})).elements.get('execution-status');
+ assert.equal(inFlight.hidden,true,'no false "call broke midway" while Mira is replying');
+ assert.match((await client(busy,{running:0})).elements.get('execution-status').textContent,/不確定模型有沒有收到/);
+ const daily=base();daily.main.remainingCalls=0;daily.main.window='utc-day';
+ assert.match((await client(daily)).elements.get('execution-status').textContent,/今天的可用次數已用完/);
+ daily.main.clockRegressed=true;
+ const clock=(await client(daily)).elements.get('execution-status');assert.match(clock.textContent,/確認電腦時間/);assert.doesNotMatch(clock.textContent,/今天/);
+ const worker=base();worker.workers.agy.remainingCalls=0;worker.workers.agy.expired=true;
+ assert.equal((await client(worker)).elements.get('execution-status').hidden,true);
+ const unknown=base();unknown.main.remainingCalls=null;
+ assert.equal((await client(unknown)).elements.get('execution-status').hidden,true);
+ assert.equal((await client(undefined)).elements.get('execution-status').hidden,true);
+});
+
+test('stopped paused work explains resume first and distinguishes host totals from this work',async()=>{
+ const f=await client(base(),{paused:true,active:{requestId:'stopped',stopped:{reason:'not-sent',nextAction:'follow-up'}},
+   calls:[{state:'completed'},{state:'not-started'}],workers:[{id:'worker',state:'completed'}]});
+ assert.match(f.elements.get('execution-status').textContent,/先按「繼續工作」解除暫停/);
+ assert.equal(f.elements.get('resume').hidden,false);
+ assert.doesNotMatch(f.elements.get('runtime-info').textContent,/累計呼叫/);
+ assert.ok(f.calls.every(call=>call.method==='GET'));
+});
+
+test('composer admission notice clears after a fresh state and on logout',async()=>{
+ const r=base();r.main.expired=true;
+ const f=await client(r),status=f.elements.get('execution-status');assert.equal(status.hidden,false);
+ f.state.resources=base();for(const tick of f.ticks)await tick();
+ await new Promise(resolve=>setImmediate(resolve));assert.equal(status.hidden,true);assert.equal(status.textContent,'');
+ f.state.resources=r;for(const tick of f.ticks)await tick();await new Promise(resolve=>setImmediate(resolve));
+ assert.equal(status.hidden,false);await f.elements.get('logout').onclick();assert.equal(status.hidden,true);assert.equal(status.textContent,'');
+});
+test('untrusted identifiers stay text; logout removes resource data',async()=>{
+ const r=base();r.main.model='<img src=x onerror=alert(1)>';
+ const f=await client(r);assert.ok(f.text().includes(r.main.model));await f.elements.get('logout').onclick();assert.equal(f.text(),'');
+});
+test('older hosts without resources show unavailable data rather than throw or invent counters',async()=>{
+ const f=await client(undefined);assert.match(f.text(),/讀不到主模型/);assert.ok(!f.text().includes('gpt-6-astra'));
+});
+
+test('monthly pressure notifies the user without presenting an unrelated Main outage',async()=>{
+ const r=base();r.openRouter.pressure={state:'near-limit'};const f=await client(r);
+ assert.equal(f.elements.get('execution-status').hidden,false);assert.match(f.elements.get('execution-status').textContent,/含尚未結算的預留/);
+ assert.doesNotMatch(f.elements.get('execution-status').textContent,/無法開始新的模型呼叫/);
+ r.openRouter.pressure.state='normal';for(const tick of f.ticks)await tick();await new Promise(setImmediate);
+ assert.equal(f.elements.get('execution-status').hidden,true);
+});
+test('main view shows active children and explains paused queued messages without resubmission',async()=>{
+ const f=await client(base(),{running:1,workers:[{id:'child',state:'running'},{id:'old',state:'completed'},{id:'timed-out',state:'unconfirmed',reason:'timeout'}]});
+ assert.match(f.elements.get('progress').textContent,/1 個幫手 AI 執行中/);
+ assert.match(f.elements.get('progress').textContent,/1 個幫手 AI 的結果待確認（含逾時）/);
+ assert.doesNotMatch(f.text(),/計次單位是模型請求/);
+ const paused=await client(base(),{paused:true,inputs:[{id:'q',sequence:1,state:'queued',message:'test'}]});
+ assert.match(paused.elements.get('messages').textContent,/對話已暫停，等待繼續/);
+ assert.match(paused.elements.get('messages').textContent,/不必重送/);
+ paused.state.paused=false;for(const tick of paused.ticks)await tick();await new Promise(setImmediate);
+ assert.doesNotMatch(paused.elements.get('messages').textContent,/對話已暫停/);
+ assert.match(paused.elements.get('messages').textContent,/排隊中/);
+});
+
+
+// The panel after the 2026-12-02 cleanup (owner: 「這那麼多那麼雜 看了不舒服」): main model, quota bars, usage, and
+// what needs the owner. Everything else that used to be listed stays out.
+const iso=ms=>new Date(ms).toISOString();
+function quota(now=Date.now()){
+ return {state:'settled',refreshAllowedInMs:0,routes:{
+  openai:{state:'observed',stale:false,observedAt:iso(now),windows:[{id:'primary',usedPercent:30,resetsAt:iso(now+3*3600000)},{id:'secondary',usedPercent:55,resetsAt:iso(now+4*86400000)}]},
+  claudeCli:{state:'unavailable',attemptedAt:iso(now),lastKnown:{state:'observed',stale:true,observedAt:iso(now-5*3600000),windows:[{id:'five_hour',remainingPercent:90,resetsAt:null},{id:'seven_day',remainingPercent:12,resetsAt:iso(now+2*86400000)}]}},
+  agy:{state:'observed',stale:false,observedAt:iso(now),windows:[{id:'g',group:'Gemini Models',remainingPercent:100,disabled:true},{id:'w',remainingPercent:70,resetsAt:iso(now+6*86400000)}]},
+  openrouter:{state:'observed',observedAt:iso(now),windows:[],credits:{keyLimitRemainingUsd:50}},
+  googleAIStudio:{state:'unconfigured'}}};
+}
+const node=(root,match)=>{const visit=n=>{if(match(n))return n;for(const c of n.children??[]){const found=visit(c);if(found)return found;}};return visit(root);};
+
+test('the panel shows the main model, one bar per vendor, the usage split, and nothing else',async()=>{
+ const r=base();r.providerUsage=quota();
+ r.workUsage={requestCount:3,tokenUsage:{total:{knownTotal:130000}},groups:[
+  {route:'local-openai',model:'Qwen3.8-27B',tokenUsage:{total:{knownTotal:100000}}},{route:'claude-cli',model:'claude-opus-5-5',tokenUsage:{total:{knownTotal:30000}}}]};
+ const f=await client(r,{reservePercent:25}),text=f.text();
+ assert.match(text,/主模型OpenAI（gpt-6-astra）/);
+ assert.match(text,/OpenAI剩 45%，4 天後重置/,'the tightest window decides');
+ assert.match(text,/Claude剩 12%，2 天後重置/);assert.match(text,/5 小時前的資料/);
+ assert.match(text,/Gemini剩 70%/);assert.doesNotMatch(text,/剩 0%|剩 100%/,'a disabled window is ignored');
+ assert.match(text,/保留給你的 25%/);
+ assert.match(text,/本機 10 萬 tokens/);assert.match(text,/雲端 3.0 萬 tokens/);
+ for(const gone of ['OpenRouter','資源池','使用期限','剩餘可用次數','agy ·','幫手 AI 身分','審查紀錄','子工作進度','推理強度','US$','需要你處理的事','Google AI Studio'])
+  assert.ok(!text.includes(gone),gone);
+ const fill=node(f.elements.get('resource-status'),n=>n.className==='quota-fill over');
+ assert.ok(fill,'a vendor past the reserve line is drawn as over');
+ assert.ok(f.calls.every(call=>call.method==='GET'));
+});
+test('an unanswered call offers 「當作沒完成，繼續」, sends only its id, and never resends anything',async()=>{
+ const f=await client(base(),{recoveryCalls:[{id:'main-call:27:request:1:0',state:'unconfirmed',category:'result-unknown'},{id:'old',state:'not-started',category:'not-sent'}]});
+ assert.match(f.text(),/需要你處理的事/);assert.match(f.text(),/不會自己重送/);assert.ok(!f.text().includes('main-call:27'),'ids are not shown');
+ const control=node(f.elements.get('resource-status'),n=>n.text==='當作沒完成，繼續');
+ await control.onclick();await new Promise(setImmediate);
+ const posts=f.calls.filter(call=>call.method==='POST');
+ assert.deepEqual(posts.map(call=>[call.path.split('?')[0],JSON.parse(call.body)]),[['/api/reconcile',{callId:'main-call:27:request:1:0'}]]);
+ assert.match(f.elements.get('notice').textContent,/沒有重送任何東西/);
+});
+test('opening the panel refreshes quota older than 30 minutes; fresh quota is left alone',async()=>{
+ const stale=base();stale.providerUsage=quota(Date.now()-2*3600000);
+ const f=await client(stale),details=f.elements.get('work-details');details.open=true;details.listeners.toggle();await new Promise(setImmediate);
+ assert.equal(f.calls.filter(call=>call.path.startsWith('/api/provider-usage/refresh')).length,1);
+ const fresh=base();fresh.providerUsage=quota();
+ const g=await client(fresh),again=g.elements.get('work-details');again.open=true;again.listeners.toggle();await new Promise(setImmediate);
+ assert.equal(g.calls.filter(call=>call.path.startsWith('/api/provider-usage/refresh')).length,0);
+});
+test('the runtime line no longer counts calls or reports sleep prevention',async()=>{
+ const f=await client(base(),{calls:[{state:'completed'}],workers:[{id:'w',state:'completed'}],power:{mode:'service',state:'requested'},localModel:'stopped'});
+ const info=f.elements.get('runtime-info').textContent;
+ assert.doesNotMatch(info,/累計呼叫|防休眠/);assert.match(info,/顯示卡已經讓出來/);
+});
+test('the main selector appears only when the host offers routes, and greys out the ones it cannot use',async()=>{
+ const without=await client(base());assert.equal(without.elements.get('main-route').hidden,true);
+ assert.ok(!without.calls.some(call=>call.path.startsWith('/api/main-routes')));
+ const f=await client(base(),{mainRoutesEnabled:true},{'/api/main-routes':{items:[
+  {id:'openai',label:'OpenAI',state:'current',reason:'目前使用中。'},{id:'claude',label:'Claude',state:'available',reason:'額度還夠。'},
+  {id:'agy',label:'Gemini',state:'blocked',reason:'每週額度已用 85%，碰到保留給你的 20%。'}],last:null}});
+ await new Promise(setImmediate);
+ const select=f.elements.get('main-route-select');assert.equal(f.elements.get('main-route').hidden,false);
+ assert.deepEqual(select.children.map(o=>[o.value,o.textContent,o.disabled,o.selected]),
+  [['openai','OpenAI',false,true],['claude','Claude',false,false],['agy','Gemini（不能用）',true,false]]);
+ assert.match(select.title,/Gemini：每週額度已用 85%/);
+});
+test('a helper call whose result never came back uses the same button, without showing its id',async()=>{
+ const f=await client(base(),{workers:[{id:'agy-cd1d9a7277',state:'unconfirmed',category:'result-unknown'},{id:'old',state:'rate-limited',category:'rate-limited'}]});
+ assert.match(f.text(),/需要你處理的事/);assert.ok(!f.text().includes('agy-cd1d9a7277'));assert.ok(!f.text().includes('限速'),'past limits are history');
+ const control=node(f.elements.get('resource-status'),n=>n.text==='當作沒完成，繼續');await control.onclick();await new Promise(setImmediate);
+ assert.deepEqual(f.calls.filter(call=>call.method==='POST').map(call=>JSON.parse(call.body)),[{callId:'agy-cd1d9a7277',target:'worker'}]);
+});

@@ -1,0 +1,16 @@
+node_modules/
+.env
+.env.*
+!.env.example
+.runtime/
+coverage/
+*.sqlite
+*.sqlite-shm
+*.sqlite-wal
+*.log
+auth.json
+target/
+/scripts/document/**/__pycache__/
+/test/fixtures/document/**/__pycache__/
+/experiments/vllm-cache-pilot/__pycache__/
+/qualification/python/**/__pycache__/

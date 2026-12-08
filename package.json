@@ -1,0 +1,47 @@
+{
+  "name": "personal-agent-runtime",
+  "version": "0.2.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.19.0"
+  },
+  "scripts": {
+    "test": "node --experimental-strip-types --test test/*.test.mjs",
+    "test:affected": "node qualification/cli/affected-tests.mjs",
+    "test:local-transport": "node --experimental-strip-types --test test/local-main-connection.test.mjs",
+    "test:pi-context": "node --experimental-strip-types --test test/pi-context.integration.mjs test/pi-source-compaction.integration.mjs test/pi-context-reload.integration.mjs test/pi-recall-noncoding.integration.mjs test/pi-assent-recall.integration.mjs",
+    "pi-context:audit": "node --experimental-strip-types qualification/cli/audit-pi-context.mjs",
+    "pi-context:install": "node scripts/install-pi-context.mjs",
+    "typecheck": "tsc -p tsconfig.runtime.json",
+    "test:runtime": "node --experimental-strip-types --test test/durable-admission.test.mjs test/request-reconciliation.test.mjs test/openrouter-free.test.mjs test/agy-process.test.mjs test/agy-worker.test.mjs test/agent-tools.test.mjs",
+    "test:pi": "bash qualification/cli/pi-smoke.sh",
+    "demo": "node examples/offline-demo.mjs",
+    "catalog:status": "node scripts/catalog.mjs status",
+    "catalog:refresh": "node scripts/catalog.mjs refresh",
+    "catalog:refresh-aa": "node scripts/refresh-aa-efforts.mjs",
+    "catalog:preview": "node scripts/catalog.mjs preview",
+    "trial:codex:preflight": "node qualification/cli/codex-trial-preflight.mjs",
+    "codex:subscription:status": "node scripts/codex-subscription-status.mjs",
+    "test:codex-preflight": "node --test test/codex-trial-preflight.integration.mjs",
+    "main": "node --experimental-strip-types scripts/main.mjs",
+    "test:main": "node --experimental-strip-types --test test/main.test.mjs test/main-2.test.mjs test/main-journal.test.mjs test/pi-main-auth.test.mjs test/workspace-files.test.mjs test/agent-policy.test.mjs",
+    "service": "node --experimental-strip-types scripts/service.mjs",
+    "web": "node --experimental-strip-types scripts/web.mjs",
+    "host": "node --experimental-strip-types scripts/host.mjs",
+    "doctor": "node --experimental-strip-types scripts/doctor.mjs",
+    "budget:openrouter": "node --experimental-strip-types scripts/openrouter-budget.mjs"
+  },
+  "devDependencies": {
+    "@types/node": "22.20.5",
+    "typescript": "5.9.3"
+  },
+  "dependencies": {
+    "@earendil-works/chord": "1.7.0",
+    "@earendil-works/pi-ai": "1.7.0",
+    "@earendil-works/pi-durable": "1.7.0",
+    "marked": "18.1.0",
+    "opencc-js": "1.4.2",
+    "typebox": "1.3.27"
+  }
+}

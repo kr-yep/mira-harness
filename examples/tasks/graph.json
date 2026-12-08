@@ -1,0 +1,18 @@
+{
+  "schemaVersion": 1,
+  "dataClass": "public",
+  "prompt": "Implement orderTasks(nodes, edges). nodes is an array of distinct string identifiers, and edges contains [prerequisite, dependent] pairs. Return a topological ordering, choosing the lexicographically smallest currently available identifier at each step (standard JavaScript string comparison, not localeCompare). Include disconnected nodes. Ignore duplicate identical edges. Return null for a cycle (including self loops) or an edge mentioning an unknown node. Empty graph returns []. No imports/dependencies.",
+  "entry": "src/graph.mjs",
+  "exportName": "orderTasks",
+  "files": {"src/graph.mjs": "export function orderTasks(nodes, edges) { return [...nodes].sort(); }\n"},
+  "tests": [
+    {"args": [[], []], "expected": []},
+    {"args": [["c","a","b"], []], "expected": ["a","b","c"]},
+    {"args": [["a","b","c"], [["c","a"]]], "expected": ["b","c","a"]},
+    {"args": [["a","b","c","d"], [["a","c"],["b","c"],["c","d"]]], "expected": ["a","b","c","d"]},
+    {"args": [["a","b"], [["a","b"],["a","b"]]], "expected": ["a","b"]},
+    {"args": [["a","b"], [["a","b"],["b","a"]]], "expected": null},
+    {"args": [["a"], [["a","a"]]], "expected": null},
+    {"args": [["a"], [["a","missing"]]], "expected": null}
+  ]
+}

@@ -1,0 +1,110 @@
+<!doctype html>
+<html lang="zh-Hant" data-access-mode="paired">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+  <meta name="theme-color" content="#FBFBF8" media="(prefers-color-scheme: light)"><meta name="theme-color" content="#10241F" media="(prefers-color-scheme: dark)"><title>Mira</title>
+  <link rel="icon" href="/logo.png" type="image/png">
+  <link rel="stylesheet" href="/style.css"><script type="module" src="/app.js"></script>
+</head>
+<body>
+<a class="skip-link" href="#main-content">跳到主要內容</a>
+<section id="connecting" class="login-panel" role="status"><div class="brand"><img class="mark" src="/logo.png" alt="" width="34" height="34"><strong>Mira</strong></div><p>正在連接 Mira…</p></section>
+<section id="login" class="login-panel" hidden>
+  <div class="brand"><img class="mark" src="/logo.png" alt="" width="34" height="34"><strong>Mira</strong></div>
+  <h1>回到你的工作。</h1><p class="subtle">連上你的 Mira，接著聊、請它做事，或看看進度。</p>
+  <form id="login-form"><label for="code">配對碼</label><input id="code" name="code" type="password" autocomplete="off" spellcheck="false" required><button type="submit">連接 Mira</button></form>
+  <p class="login-help">配對碼由執行 Mira 的電腦提供。</p>
+</section>
+<section id="workspace" class="app-shell" hidden>
+  <button id="navigation-backdrop" class="navigation-backdrop" type="button" aria-label="關閉導覽選單" tabindex="-1" hidden></button>
+  <aside id="sidebar" class="sidebar" aria-label="Mira 導覽">
+    <div class="sidebar-brand"><div class="brand"><img class="mark" src="/logo.png" alt="" width="34" height="34"><strong>Mira</strong></div><button id="navigation-close" class="icon-button" type="button" aria-label="關閉導覽選單"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button></div>
+    <details id="conversation-navigation" hidden open>
+      <summary>對話列表</summary>
+      <button id="new-chat" class="quiet" type="button">新增對話</button><p id="new-chat-help" class="subtle"></p>
+      <details id="project-selector" hidden><summary>進階：選擇專案</summary><p class="subtle">只影響之後新增的對話。</p><label for="new-chat-project">新對話使用</label><select id="new-chat-project"><option value="">一般對話</option></select></details>
+      <div class="conversation-search">
+        <label for="conversation-query">搜尋對話</label>
+        <div class="conversation-search-controls">
+          <input id="conversation-query" type="search" maxlength="200" autocomplete="off" spellcheck="false" placeholder="搜尋名稱、訊息與回答" aria-describedby="conversation-search-help" aria-controls="conversation-list">
+          <button id="conversation-clear" class="quiet" type="button" aria-label="清除對話搜尋">清除</button>
+        </div>
+        <details class="search-help"><summary aria-label="對話搜尋說明">搜尋說明</summary><p id="conversation-search-help" class="subtle">搜尋對話名稱、你的訊息和 Mira 的回答。多個詞用空白分隔。</p></details>
+        <p id="conversation-search-status" class="subtle" role="status" aria-live="polite" aria-atomic="true"></p>
+      </div>
+      <button id="conversation-trash-toggle" class="quiet" type="button" aria-pressed="false">垃圾桶</button><div id="conversation-list" aria-label="已載入的對話"></div>
+      <button id="more-chats" class="quiet" type="button" hidden>更多對話</button>
+    </details>
+    <nav aria-label="工作頁面">
+      <button id="chat-tab" class="nav-button" aria-pressed="true"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H9l-6 3V6a2 2 0 0 1 2-2Z"/></svg>對話</button>
+      <button id="memory-tab" class="nav-button" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3h13v18H6a3 3 0 0 1 0-6h13M6 3a3 3 0 0 0-3 3v12M8 7h7M8 11h5"/></svg>記憶與日記</button>
+      <button id="topics-tab" class="nav-button" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z"/></svg>主題</button>
+      <button id="settings-tab" class="nav-button" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h10M18 7h2M4 17h4M12 17h8"/><circle cx="16" cy="7" r="2"/><circle cx="10" cy="17" r="2"/></svg>設定</button>
+    </nav>
+    <div class="sidebar-bottom"><span id="connection" role="status">連線中…</span></div>
+  </aside>
+  <div id="stage" class="stage">
+    <header class="toolbar">
+      <button id="navigation-toggle" class="icon-button" type="button" aria-label="開啟導覽選單" aria-controls="sidebar" aria-expanded="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h11M4 18h16"/></svg></button>
+      <div class="work-heading"><h1 id="view-title">工作對話</h1><p id="current-project" class="subtle" hidden></p></div>
+      <div class="work-actions"><button id="stop" class="quiet" hidden>停止工作</button><button id="resume" class="quiet" hidden>繼續工作</button>
+        <details id="work-details"><summary id="work-details-toggle"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 17h16M9 4v6M15 14v6"/></svg><span>這次做了什麼</span></summary><div class="work-popover" tabindex="0" role="group" aria-label="這次做了什麼的內容"><button id="close-work-details" class="quiet" type="button">關閉「這次做了什麼」</button><button id="amend" class="quiet">更正目標</button><p class="subtle">更正會停止目前的工作，之前的要求會保留。</p><button id="provider-usage-refresh" class="quiet" type="button" hidden>更新額度</button><p id="runtime-info" class="subtle"></p><section id="routed-context" role="region" aria-label="轉交時帶入的前文" hidden></section><section id="resource-status" role="region" aria-label="資源摘要"></section></div></details>
+      </div>
+    </header>
+    <div class="activity-bar"><span class="activity-line" aria-hidden="true"></span><p id="progress" role="status">正在讀取紀錄…</p></div>
+    <main id="main-content" tabindex="-1">
+      <section id="chat-panel">
+        <div id="chat-scroll">
+          <section id="conversation-match" class="conversation-match" hidden aria-label="搜尋命中的原文" tabindex="-1"></section>
+          <section id="branch-panel" class="conversation-match branch-panel" hidden aria-label="另開一段或重做的預覽" tabindex="-1"></section>
+          <div id="welcome"><img class="welcome-logo" src="/logo.png" alt="" width="112" height="112"><h2 id="welcome-greeting">今天想處理什麼？</h2><p class="welcome-ways">可以<button id="start-idea" class="link-button" type="button">先聊個想法</button>、<button id="start-files" class="link-button" type="button">加入檔案再交代</button>，或<button id="start-continue" class="link-button" type="button">找回之前的對話</button>。</p><p id="welcome-diary" class="welcome-diary" hidden></p><div id="welcome-reminders" class="welcome-reminders" hidden></div></div>
+          <div id="messages" aria-label="對話紀錄"></div>
+        </div>
+        <div class="composer-wrap">
+          <details id="output-files"><summary>Mira 交付的檔案</summary><div id="output-files-body"><p class="subtle">Mira 在這段對話完成的文件。</p><p id="output-files-status" class="subtle" role="status"></p><div id="output-files-list"></div><button id="output-files-refresh" type="button" class="quiet">重新查看</button></div></details>
+          <p id="execution-status" class="notice" role="status" hidden></p>
+          <p id="notice" class="notice" role="status" hidden></p>
+          <p id="night-note" class="notice" role="status" hidden><span id="night-text"></span> <button id="night-off" type="button" class="quiet">不用再提醒</button></p>
+          <p id="rerun-draft" class="notice" hidden>這是重做的草稿，送出後會開始新的一次執行。<button id="cancel-rerun" type="button" class="quiet">取消重做</button></p>
+          <form id="composer"><details id="input-files"><summary>加入檔案</summary><p id="input-file-policy" class="subtle"></p><button id="start-pdf-chat" type="button" class="quiet" hidden>開啟可上傳 PDF 的新對話</button><label id="input-file-label" for="input-file-picker">選擇檔案</label><input id="input-file-picker" type="file" multiple aria-describedby="input-file-policy"><div id="input-file-list" aria-live="polite"></div><section id="input-file-preview" aria-label="來源檔案預覽" hidden></section></details><label for="message" class="sr-only">交辦或接續工作</label><textarea id="message" name="message" rows="1" placeholder="跟 Mira 說…" required></textarea><div class="send-row"><span id="main-route" class="main-route" role="group" aria-label="主模型" hidden><span>主模型</span><select id="main-route-select" aria-label="主模型"></select><select id="main-effort-select" aria-label="思考強度" hidden></select><button id="main-apply" type="button" class="quiet" hidden>切換</button></span><span id="conversation-modes" class="mode-toggles" role="group" aria-label="對話模式" hidden><label class="mode-toggle" title="開：送到雲端的內容只帶任務需要的部分，私人詞與個資換成代號。關：可以帶完整前因後果。"><input type="checkbox" id="mode-privacy"><span>隱私</span></label><label class="mode-toggle" title="開：Mira 覺得值得時，會請三家最強的模型各自獨立回答，再由 Mira 依證據選一個。"><input type="checkbox" id="mode-discussion"><span>討論</span></label></span><span id="draft-state" class="subtle">Enter 送出，Shift + Enter 換行</span><button id="discard" type="button" class="quiet" hidden>放棄重試</button><button id="send" type="submit">送出</button></div></form>
+          <p class="composer-help">關閉此頁不會停止工作。</p>
+        </div>
+      </section>
+      <section id="memory-panel" hidden aria-label="記憶檢視">
+        <div class="memory-intro"><h2>Mira 記得的事</h2><p class="subtle">Mira 跨對話記住的事，每段對話都看得到。點一則可以修改或刪除；「你說的」是你親口說的，「Mira 記的」是她自己記下的。對話裡附上的 PDF 和文字檔只在那段對話裡用，不會自動變成記憶；要她記住檔案裡的哪件事，直接說「記住…」。</p></div>
+        <div id="memory-layout">
+          <div id="memory-overview">
+            <form id="memory-search"><label for="memory-query" class="sr-only">搜尋記憶</label><div class="search-row"><input id="memory-query" name="query" type="search" maxlength="130" autocomplete="off" placeholder="搜尋語言、研究、偏好…"><button type="submit" class="quiet">搜尋</button></div><label class="checkbox"><input type="checkbox" id="memory-retracted">包含已撤回</label></form>
+            <p id="memory-status" class="subtle" role="status"></p><div id="memory-list"></div>
+            <div class="pagination"><button id="memory-prev" class="quiet" hidden>上一頁</button><button id="memory-next" class="quiet" hidden>下一頁</button></div>
+            <details id="memory-export-note" hidden><summary>攜出記憶</summary><p class="subtle">包含來源、舊版本和已撤回的內容。</p><a id="memory-export-link" download="mira-memory.json">下載記憶 JSON</a></details>
+          </div>
+          <section id="memory-detail" class="memory-detail" hidden aria-label="記憶內容" tabindex="-1"></section>
+        </div>
+        <section id="mira-self" class="mira-self" hidden aria-label="Mira 的日記與變化">
+          <details id="diary-box"><summary>Mira 的日記</summary><p class="subtle">Mira 自己的心情，不是關於你的事；她自己讀不到，也不會拿來回答你。</p><div id="diary-list" class="self-list"></div></details>
+          <details id="style-box"><summary>Mira 的變化</summary><p class="subtle">Mira 從你們的對話裡慢慢養成的說話習慣，每天最多改一次，從下一個對話開始生效。不喜歡就按「還原」。</p><div id="style-notes" class="self-list"></div><h4>修改紀錄</h4><div id="style-changes" class="self-list"></div></details>
+        </section>
+      </section>
+      <section id="settings-panel" hidden aria-label="設定">
+        <div class="settings-list">
+          <fieldset class="setting"><legend>外觀</legend><p class="subtle">只影響這個瀏覽器。</p>
+            <div class="setting-choices"><label><input type="radio" name="theme" id="theme-system" value="system">跟著系統</label><label><input type="radio" name="theme" id="theme-light" value="light">亮色（手帳）</label><label><input type="radio" name="theme" id="theme-dark" value="dark">暗色（夜讀）</label></div></fieldset>
+          <section class="setting" aria-labelledby="night-setting-title"><h3 id="night-setting-title">深夜提醒</h3><p class="subtle">午夜到清晨五點還在用時，每段對話提醒一次早點休息。只影響這個瀏覽器。</p>
+            <label class="checkbox"><input type="checkbox" id="night-reminder">開啟深夜提醒</label></section>
+          <section class="setting" aria-labelledby="reserve-setting-title"><h3 id="reserve-setting-title">雲端額度保留</h3><p id="reserve-setting" class="subtle"></p></section>
+          <section class="setting" aria-labelledby="account-setting-title"><h3 id="account-setting-title">這台裝置</h3><p id="logout-help" class="subtle">登出後，這台裝置要重新輸入配對碼才能使用 Mira。</p><button id="logout" class="quiet" type="button">登出</button></section>
+        </div>
+      </section>
+      <section id="topics-panel" hidden aria-label="依主題找對話">
+        <div class="memory-intro"><h2>主題</h2><p class="subtle">每段對話回覆後，本機 Qwen 會幫它取一句標題、分到一個主題。點一段就回到那段對話。</p></div>
+        <form id="topics-search"><label for="topics-query" class="sr-only">搜尋主題</label><div class="search-row"><input id="topics-query" type="search" maxlength="200" autocomplete="off" placeholder="篩選主題或標題…"><button type="submit" class="quiet">搜尋</button></div></form>
+        <p id="topics-status" class="subtle" role="status"></p><div id="topics-list"></div>
+        <div class="pagination"><button id="topics-prev" class="quiet" hidden>上一頁</button><button id="topics-next" class="quiet" hidden>下一頁</button></div>
+        <section id="topics-detail" class="memory-detail" hidden tabindex="-1" aria-label="主題來源"></section>
+      </section>
+    </main>
+  </div>
+</section>
+<p id="error" role="alert" hidden></p>
+</body></html>

@@ -1,0 +1,14 @@
+{
+  "purpose": "Predeclared public holdout checks. Not included in the model's virtual files or manifest tests.",
+  "probeSource": "\nexport function acceptanceProbe(tasks, today, limit) {\n  const before = JSON.stringify(tasks);\n  const result = planToday(tasks, today, limit);\n  return { result, unchanged: JSON.stringify(tasks) === before };\n}\n",
+  "cases": [
+    {"args": [[{"id":"準備展示","due":"2026-09-07","priority":2},{"id":"補上逾期測試","due":"2026-09-05","priority":1},{"id":"整理說明","priority":3},{"id":"已完成的修正","done":true},{"id":"明天的功能","due":"2026-09-08"},{"id":"檢查帳務","due":"2026-09-07","priority":3}], "2026-09-07", 3], "expected": {"result":{"today":"2026-09-07","selected":["補上逾期測試","檢查帳務","準備展示"],"remaining":["整理說明"],"invalid":[]},"unchanged":true}},
+    {"args": [[{"id":"end","due":"9999-12-31"},{"id":"older","due":"9999-12-30"},{"id":"invalid","due":"10000-01-01"}], "9999-12-31", 20], "expected": {"result":{"today":"9999-12-31","selected":["older","end"],"remaining":[],"invalid":[2]},"unchanged":true}},
+    {"args": [[{"id":"april","due":"2026-04-31"},{"id":"month-zero","due":"2026-00-10"},{"id":"leading","due":" 2026-04-30"},{"id":"ok","due":"2026-04-30"}], "2026-05-01", 1], "expected": {"result":{"today":"2026-05-01","selected":["ok"],"remaining":[],"invalid":[0,1,2]},"unchanged":true}},
+    {"args": [[{"id":"earlier","due":"0004-02-29"},{"id":"today","due":"0004-03-01","priority":3},{"id":"invalid","due":"0003-02-29"}], "0004-03-01"], "expected": {"result":{"today":"0004-03-01","selected":["earlier","today"],"remaining":[],"invalid":[2]},"unchanged":true}},
+    {"args": [[{"id":" 共享 ","done":true},{"id":"共享","priority":3},{"id":"broken","due":"x"},{"id":"broken","priority":3},{"id":"low","priority":0},{"id":"same","priority":3}], "2026-09-07", 2], "expected": {"result":{"today":"2026-09-07","selected":["broken","same"],"remaining":["low"],"invalid":[1,2]},"unchanged":true}},
+    {"args": [[{"id":"later-input","priority":0,"metadata":{"keep":[1,2]}},{"id":" first ","due":"2026-09-01","priority":3}], "2026-09-07"], "expected": {"result":{"today":"2026-09-07","selected":["first","later-input"],"remaining":[],"invalid":[]},"unchanged":true}},
+    {"args": [[], "0000-01-01"], "expected": {"result":{"error":"invalid-today"},"unchanged":true}},
+    {"args": [[{"id":"done","done":true},{"id":"future","due":"2027-01-01"}], "2026-12-31"], "expected": {"result":{"today":"2026-12-31","selected":[],"remaining":[],"invalid":[]},"unchanged":true}}
+  ]
+}

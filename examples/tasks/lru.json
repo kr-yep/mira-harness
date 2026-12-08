@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "dataClass": "public",
+  "prompt": "Implement runCache(capacity, operations). operations are arrays ['set', key, value], ['get', key], or ['delete', key]. Return an array containing one output per get (the stored JSON value or null when absent); set/delete produce no output. The cache evicts the least-recently-used key when exceeding capacity. Successful get and all set operations make that key most-recently-used; updating a key must not evict another. Zero capacity stores nothing. Treat string keys including '__proto__' and 'constructor' as ordinary keys. No imports/dependencies.",
+  "entry": "src/cache.mjs",
+  "exportName": "runCache",
+  "files": {"src/cache.mjs": "export function runCache(capacity, operations) { return []; }\n"},
+  "tests": [
+    {"args": [2, [["set","a",1],["get","a"],["get","b"]]], "expected": [1,null]},
+    {"args": [2, [["set","a",1],["set","b",2],["get","a"],["set","c",3],["get","b"],["get","a"],["get","c"]]], "expected": [1,null,1,3]},
+    {"args": [2, [["set","a",1],["set","b",2],["set","a",9],["set","c",3],["get","b"],["get","a"]]], "expected": [null,9]},
+    {"args": [0, [["set","a",1],["get","a"]]], "expected": [null]},
+    {"args": [1, [["set","a",false],["get","a"],["delete","a"],["get","a"]]], "expected": [false,null]},
+    {"args": [2, [["set","__proto__",{"x":1}],["set","constructor",0],["get","__proto__"],["get","constructor"]]], "expected": [{"x":1},0]},
+    {"args": [3, []], "expected": []}
+  ]
+}

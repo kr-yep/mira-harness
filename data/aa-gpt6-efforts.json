@@ -1,0 +1,48 @@
+{
+  "kind": "aa-effort-observation/v1",
+  "modelId": "gpt-6-astra",
+  "source": "https://artificialanalysis.ai/models/gpt-6-astra",
+  "sourceHash": "bae54a167e713b0fff11379a717d722eeee58ae5a930a76de67d7e2a1023f307",
+  "observedAt": "2026-09-08T21:37:39.711Z",
+  "evaluatedAt": null,
+  "metric": "Artificial Analysis Intelligence Index",
+  "benchmarkVersion": "v4.3",
+  "taskType": "mixed-benchmark",
+  "requestSettings": {
+    "maxOutputTokens": null,
+    "temperature": null
+  },
+  "attribution": "Source: Artificial Analysis (https://artificialanalysis.ai/).",
+  "variants": [
+    {
+      "reasoningEffort": "none",
+      "score": 45.1697751115741,
+      "benchmarkSecondsPerTask": null
+    },
+    {
+      "reasoningEffort": "low",
+      "score": 45.9944993120341,
+      "benchmarkSecondsPerTask": 94.14551336885253
+    },
+    {
+      "reasoningEffort": "medium",
+      "score": 49.6685363034369,
+      "benchmarkSecondsPerTask": 204.0968722819953
+    },
+    {
+      "reasoningEffort": "high",
+      "score": 51.0480721636152,
+      "benchmarkSecondsPerTask": 237.66157426469624
+    },
+    {
+      "reasoningEffort": "xhigh",
+      "score": 52.5059027108782,
+      "benchmarkSecondsPerTask": 325.243072389348
+    },
+    {
+      "reasoningEffort": "max",
+      "score": 52.814069395513,
+      "benchmarkSecondsPerTask": 484.7121185540979
+    }
+  ]
+}

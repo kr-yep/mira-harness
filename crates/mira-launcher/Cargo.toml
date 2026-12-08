@@ -1,0 +1,10 @@
+[package]
+name = "mira-launcher"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Mira.exe: opening it starts Mira and opens the page; closing its window stops Mira and the local Qwen."
+
+[[bin]]
+name = "Mira"
+path = "src/main.rs"
