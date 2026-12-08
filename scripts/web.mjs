@@ -1,7 +1,7 @@
-import {writeFileSync,realpathSync,readFileSync} from 'node:fs';
+import {writeFileSync,realpathSync,readFileSync,renameSync,existsSync} from 'node:fs';
 import {resolve,dirname,sep} from 'node:path';
 import {fileURLToPath} from 'node:url';
-import {randomBytes} from 'node:crypto';
+import {randomBytes,randomUUID} from 'node:crypto';
 import {loadMainHost,readHostJson} from '../src/runtime/host/main-host.mjs';
 import {serveMainWeb,validateExternalOrigin} from '../src/runtime/host/web-service.ts';
 import {openServiceHost} from './service.mjs';
@@ -15,6 +15,25 @@ import {localConversationNamer} from '../src/runtime/main/conversation-namer.ts'
  * With a cloud Main the local model is usually stopped, so titles stay first-sentence until it runs again. */
 export function hostReserve(configPath){
   try{const value=JSON.parse(readFileSync(configPath,'utf8')).quotaReservePercent;return typeof value==='number'?value:20;}catch{return 20;}
+}
+export function saveHostReserve(configPath,profilePath,percent,quotaReserve){
+  if(typeof percent!=='number'||!Number.isInteger(percent)||percent<0||percent>=100)throw Error('invalid-reserve-percent');
+  const targets=new Set([resolve(configPath)]);
+  if(profilePath){
+    try{
+      const routes=JSON.parse(readFileSync(profilePath,'utf8'))?.mainRoutes??{};
+      for(const entry of Object.values(routes))if(typeof entry?.config==='string'&&existsSync(entry.config))targets.add(resolve(entry.config));
+    }catch{}
+  }
+  for(const file of targets){
+    const current=JSON.parse(readFileSync(file,'utf8'));
+    current.quotaReservePercent=percent;
+    const temp=`${file}.${randomUUID()}.tmp`;
+    writeFileSync(temp,JSON.stringify(current,null,2)+'\n');
+    renameSync(temp,file);
+  }
+  quotaReserve?.setMaxUsedPercent(100-percent);
+  return percent;
 }
 export function namerEndpoint(configPath,profilePath){
   const read=path=>{try{return JSON.parse(readFileSync(path,'utf8'));}catch{return undefined;}};
@@ -64,6 +83,7 @@ export async function runWebCli(args=process.argv.slice(2)){
     if(stopping)return;
     web=await serveMainWeb({...session,externalOrigin,localSessionFile:externalOrigin?undefined:path+'.local-sessions.json',
       powerStatus:power.status,accessCode:access.code,accessMode,reservePercent:hostReserve(values.get('--config')),
+      setReservePercent:percent=>saveHostReserve(values.get('--config'),values.get('--model-profile'),percent,session.quotaReserve),
       ...(values.has('--model-profile')?{mainRoutes:webMainRoutes(values.get('--model-profile'),{mode:externalOrigin?'remote':'local',
         directory:host.options.directory,busy:()=>session.service.activeWorkCount>0||session.service.localWorkersRunning>0})}:{}),port:values.has('--port')?Number(values.get('--port')):8787});
     console.log('Mira 網頁：'+web.origin+(accessMode==='private-network'?'；私人網路直接連接，不需配對碼。':externalOrigin?'；遠端首次使用需配對。':'；由 Mira 控制台選 1 自動開啟聊天。')+'Ctrl+C 停止主機。');

@@ -39,7 +39,7 @@ export async function openServiceHost(configPath,control,{loader=loadMainHost}={
     const quotaClose=options.providerUsage?.close();
     try{await close();}finally{try{await quotaClose;}finally{if(!control)await lease.close();}}
   })();}
-  return {service,workId:options.workId,conversationId:'chat-'+options.workId,conversations:true,
+  return {service,workId:options.workId,conversationId:'chat-'+options.workId,conversations:true,quotaReserve:options.quotaReserve,
     loadRecovery:host.recoveryPath?()=>readHostJson(host.recoveryPath,host.workspaceRoots):undefined};
   }catch(error){try{await options.providerUsage?.close();}finally{try{await service?.close();}finally{if(!control)await lease.close();}}throw error;}
 }

@@ -92,7 +92,7 @@
             <div class="setting-choices"><label><input type="radio" name="theme" id="theme-system" value="system">跟著系統</label><label><input type="radio" name="theme" id="theme-light" value="light">亮色（手帳）</label><label><input type="radio" name="theme" id="theme-dark" value="dark">暗色（夜讀）</label></div></fieldset>
           <section class="setting" aria-labelledby="night-setting-title"><h3 id="night-setting-title">深夜提醒</h3><p class="subtle">午夜到清晨五點還在用時，每段對話提醒一次早點休息。只影響這個瀏覽器。</p>
             <label class="checkbox"><input type="checkbox" id="night-reminder">開啟深夜提醒</label></section>
-          <section class="setting" aria-labelledby="reserve-setting-title"><h3 id="reserve-setting-title">雲端額度保留</h3><p id="reserve-setting" class="subtle"></p></section>
+          <section class="setting" aria-labelledby="reserve-setting-title"><h3 id="reserve-setting-title">雲端額度保留</h3><p id="reserve-setting" class="subtle"></p><div id="reserve-editor" class="reserve-control" hidden><input id="reserve-range" type="range" min="0" max="95" step="5" value="20" aria-label="保留給你的雲端額度比例"><span id="reserve-range-value" class="reserve-value">20%</span></div></section>
           <section class="setting" aria-labelledby="account-setting-title"><h3 id="account-setting-title">這台裝置</h3><p id="logout-help" class="subtle">登出後，這台裝置要重新輸入配對碼才能使用 Mira。</p><button id="logout" class="quiet" type="button">登出</button></section>
         </div>
       </section>

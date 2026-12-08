@@ -118,6 +118,10 @@ summary::after{content:"";width:6px;height:6px;border-right:1.5px solid currentC
 .quota-fill{height:100%;border-radius:4px;background:var(--accent);transition:width .3s var(--ease)}
 .quota-fill.over{background:var(--warn)}
 .quota-reserve{position:absolute;top:-3px;bottom:-3px;width:2px;background:var(--muted);border-radius:1px}
+.reserve-control{display:flex;align-items:center;gap:8px;margin:4px 0 10px}
+.reserve-control[hidden]{display:none}
+.reserve-control input[type=range]{flex:1;min-width:0;accent-color:var(--accent);cursor:pointer}
+.reserve-value{min-width:38px;text-align:right;font-size:13px;font-weight:600;color:var(--text);font-variant-numeric:tabular-nums}
 .usage-bar{display:flex;height:10px;border-radius:5px;overflow:hidden;background:var(--sunken);margin:6px 0}
 .usage-local{background:var(--accent)}.usage-cloud{background:var(--warn)}
 .usage-legend{display:flex;gap:14px;flex-wrap:wrap}

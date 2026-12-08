@@ -125,3 +125,18 @@ test('POST /api/main-route accepts OpenRouter vendor/model ids and rejects path 
   const bad=await post({route:'openrouter',model:'../etc/passwd',effort:'off'});
   assert.equal(bad.status,400);
 });
+
+test('POST /api/reserve validates bounds and updates reservePercent live',async t=>{
+  let saved=20;
+  const code='a'.repeat(43);
+  const web=await serveMainWeb({service:{inbox:{}},workId:'w1',conversationId:'c1',accessCode:code,accessMode:'private-network',port:0,
+    reservePercent:saved,setReservePercent:async p=>{saved=p;return p;}});
+  t.after(()=>web.close());
+  const s=await fetch(web.origin+'/api/session',{headers:{Origin:web.origin}});
+  const cookie=s.headers.get('set-cookie').split(';')[0];const {csrf}=await s.json();
+  const post=body=>fetch(web.origin+'/api/reserve',{method:'POST',headers:{Origin:web.origin,Cookie:cookie,'X-Mira-CSRF':csrf,'Content-Type':'application/json'},body:JSON.stringify(body)});
+  const ok=await post({reservePercent:10});assert.equal(ok.status,200);assert.deepEqual(await ok.json(),{reservePercent:10});assert.equal(saved,10);
+  assert.equal((await post({reservePercent:100})).status,400);
+  assert.equal((await post({reservePercent:-5})).status,400);
+  assert.equal((await post({reservePercent:12.5})).status,400);
+});

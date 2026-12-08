@@ -420,6 +420,25 @@ function capBar(usedPct,stale){
   fill.style.width=(usedPct??0)+'%';outer.append(fill);
   return outer;
 }
+async function saveReserve(percent){
+  const value=Math.max(0,Math.min(95,Math.round(Number(percent))));
+  try{
+    const res=await api('reserve',{reservePercent:value});
+    const next=finiteNumber(res?.reservePercent)?res.reservePercent:value;
+    if(current)current={...current,reservePercent:next};
+    renderSettingsReserve();
+    if(current)renderResources(current.resources,current);
+  }catch(e){error(e.message);}
+}
+function renderSettingsReserve(){
+  const reserve=finiteNumber(current?.reservePercent)?current.reservePercent:20;
+  const editable=current?.reserveEditable===true;
+  if($('reserve-setting'))$('reserve-setting').textContent=`用訂閱方案的雲端模型時，每個額度週期會留 ${reserve}% 給你自己用，Mira 不會用到這一段。`+(editable?'直接拉動下方滑桿就會立即生效並寫入設定。':'要改比例，請改主機設定檔裡的 quotaReservePercent。');
+  const editor=$('reserve-editor'),range=$('reserve-range'),val=$('reserve-range-value');
+  if(editor)editor.hidden=!editable;
+  if(range)range.value=String(reserve);
+  if(val)val.textContent=reserve+'%';
+}
 function renderResources(resources,state){
   renderExecutionStatus(resources,state?.active,state?.paused,state?.running);
   const region=$('resource-status'),focus=rememberFocus(region);try{region.replaceChildren();
@@ -436,15 +455,38 @@ function renderResources(resources,state){
     const rows=quotaRows(quota);
     if(quota.state==='refreshing')part.append(node('p','正在更新額度…','subtle'));
     if(!rows.length)part.append(node('p',quota.state==='not-queried'?'還沒查過額度。':'讀不到額度。','subtle'));
+    const reserveNote=node('p','直線右邊是保留給你的 '+reserve+'%，Mira 不會用到。','subtle');
+    const subRows=[];
     for(const row of rows){
       const line=node('div','','quota-row');
       const head=node('p','','quota-head');head.append(node('span',row.label,'quota-name'),
         node('span',row.used===null?'讀不到':'剩 '+Math.round(100-row.used)+'%'+(row.resetsAt?'，'+untilText(row.resetsAt):''),'quota-value'));
-      line.append(head,bar(row.used,reserve,row.stale));
+      const b=bar(row.used,reserve,row.stale);
+      subRows.push({used:row.used,bar:b});
+      line.append(head,b);
       if(row.stale)line.append(node('p',agoText(row.observedAt)+'的資料','subtle'));
       part.append(line);
     }
-    part.append(node('p','直線右邊是保留給你的 '+reserve+'%，Mira 不會用到。','subtle'));
+    part.append(reserveNote);
+    if(state?.reserveEditable===true){
+      const ctrl=node('div','','reserve-control');
+      const slider=node('input','');slider.type='range';slider.min='0';slider.max='95';slider.step='5';slider.value=String(reserve);
+      slider.setAttribute('aria-label','保留給你的雲端額度比例');slider.dataset.focusKey='reserve-slider';
+      const val=node('span',reserve+'%','reserve-value');
+      slider.oninput=()=>{
+        const next=Number(slider.value);
+        val.textContent=next+'%';
+        reserveNote.textContent='直線右邊是保留給你的 '+next+'%，Mira 不會用到。';
+        for(const s of subRows){
+          const fill=s.bar.children?.[0],tick=s.bar.children?.[1];
+          if(fill)fill.className='quota-fill'+(s.used!==null&&s.used>=100-next?' over':'');
+          if(tick){tick.style.left=(100-next)+'%';tick.title='保留給你的 '+next+'% 從這裡開始';}
+        }
+      };
+      slider.onchange=()=>{void saveReserve(Number(slider.value));};
+      ctrl.append(slider,val);
+      part.append(ctrl);
+    }
     const orRow=openRouterQuotaRow(quota,resources?.openRouter);
     if(orRow){
       const line=node('div','','quota-row');
@@ -1115,9 +1157,16 @@ function selectSettings(){selectTab(false);settingsOpen=true;$('chat-panel').hid
   $('settings-tab').setAttribute('aria-pressed','true');$('chat-tab').setAttribute('aria-pressed','false');$('view-title').textContent='設定';markPage();
   const theme=readTheme();for(const value of ['system','light','dark'])$('theme-'+value).checked=value===theme;
   let nightOff=false;try{nightOff=localStorage.getItem('mira-night-off')==='1';}catch{}$('night-reminder').checked=!nightOff;
-  const reserve=finiteNumber(current?.reservePercent)?current.reservePercent:20;
-  $('reserve-setting').textContent=`用訂閱方案的雲端模型時，每個額度週期會留 ${reserve}% 給你自己用，Mira 不會用到這一段。要改比例，請改主機設定檔裡的 quotaReservePercent。`;}
+  renderSettingsReserve();}
 $('settings-tab').onclick=selectSettings;
+if($('reserve-range')){
+  $('reserve-range').oninput=()=>{
+    const next=Number($('reserve-range').value);
+    if($('reserve-range-value'))$('reserve-range-value').textContent=next+'%';
+    if($('reserve-setting'))$('reserve-setting').textContent=`用訂閱方案的雲端模型時，每個額度週期會留 ${next}% 給你自己用，Mira 不會用到這一段。放開滑桿即套用並寫入設定。`;
+  };
+  $('reserve-range').onchange=()=>{void saveReserve(Number($('reserve-range').value));};
+}
 for(const value of ['system','light','dark'])$('theme-'+value).onchange=()=>{try{if(value==='system')localStorage.removeItem(THEME_KEY);else localStorage.setItem(THEME_KEY,value);}catch{}applyTheme(value);};
 $('night-reminder').onchange=()=>{try{if($('night-reminder').checked)localStorage.removeItem('mira-night-off');else localStorage.setItem('mira-night-off','1');}catch{}};
 $('topics-search').onsubmit=event=>{event.preventDefault();void browseTopics();};

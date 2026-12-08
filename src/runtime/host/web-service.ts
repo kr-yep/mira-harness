@@ -8,6 +8,7 @@ type Options={service:MainService;workId:string;conversationId:string;accessCode
   powerStatus?:()=>{mode:string;state:string};
   /** The owner's quota reserve, drawn as a line on the quota bars. */
   reservePercent?:number;
+  setReservePercent?:(percent:number)=>Promise<number>|number;
   mainRoutes?:{status():Promise<unknown[]>;change(route:string,choice?:{model:string;effort:string}):Promise<unknown>;last():unknown}};
 type Session={csrf:string;expires:number};
 class HttpError extends Error {status:number;constructor(status:number,message:string){super(message);this.status=status;}}
@@ -189,6 +190,7 @@ export async function serveMainWeb(options:Options){
       failures++;throw new HttpError(401,'invalid-access-code');
     }
   }
+  let currentReserve=options.reservePercent;
   async function state(workId:string,conversationId:string){
     const status=await service.status(workId);
     const {agents,...directWorkers}=status.main.resources.workers;
@@ -198,7 +200,7 @@ export async function serveMainWeb(options:Options){
       status.main.workers.some(worker=>['running','pending','unconfirmed','quota-exhausted','rate-limited'].includes(worker.state));
     return {workId,conversationId,...(options.conversations?{title:service.inbox.conversation(conversationId).title,sourceCursor:service.inbox.sourceCursor(),
       project:service.projectForWork(workId),projectsEnabled:service.projects().items.length>0}:{}),revision:status.main.binding.revision,paused:status.paused,
-      inputs:await service.inputs(workId,100),routes:await service.routesView(workId),inputFiles:service.files(conversationId),running:status.running.length,power:options.powerStatus?.(),...(options.reservePercent!==undefined?{reservePercent:options.reservePercent}:{}),...(options.mainRoutes?{mainRoutesEnabled:true}:{}),localModel:service.localModelState,reminders:await service.memoryReminders(workId),diary:await service.latestDiary(workId),
+      inputs:await service.inputs(workId,100),routes:await service.routesView(workId),inputFiles:service.files(conversationId),running:status.running.length,power:options.powerStatus?.(),...(currentReserve!==undefined?{reservePercent:currentReserve}:{}),...(options.setReservePercent?{reserveEditable:true}:{}),...(options.mainRoutes?{mainRoutesEnabled:true}:{}),localModel:service.localModelState,reminders:await service.memoryReminders(workId),diary:await service.latestDiary(workId),
       ...(status.main.routedContext?{routedContext:{...status.main.routedContext,
         turns:status.main.routedContext.turns.map(turn=>({...turn,sourceConversationId:service.inbox.conversationForWork(turn.sourceWorkId??status.main.routedContext!.source.workId).id})),
         sourceConversationId:service.inbox.conversationForWork(status.main.routedContext.source.workId).id}}:{}),
@@ -288,6 +290,15 @@ export async function serveMainWeb(options:Options){
         input.model!==undefined&&(typeof input.model!=='string'||!/^~?[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$/.test(input.model)||input.model.includes('..')||
           typeof input.effort!=='string'||!/^[a-z]{1,8}$/.test(input.effort)))throw new HttpError(400,'invalid-main-route');
       json(res,200,await options.mainRoutes.change(input.route,input.model===undefined?undefined:{model:input.model,effort:String(input.effort)}));return;
+    }
+    if(method==='POST'&&url.pathname==='/api/reserve'){
+      if(!options.setReservePercent)throw new HttpError(404,'reserve-update-disabled');
+      const input=await body(req);
+      if(Object.keys(input).some(k=>k!=='reservePercent')||typeof input.reservePercent!=='number'||
+        !Number.isInteger(input.reservePercent)||input.reservePercent<0||input.reservePercent>=100)
+        throw new HttpError(400,'invalid-reserve-percent');
+      currentReserve=await options.setReservePercent(input.reservePercent);
+      json(res,200,{reservePercent:currentReserve});return;
     }
     if(method==='GET'&&url.pathname==='/api/projects'){
       if(!options.conversations)throw new HttpError(404,'conversations-disabled');json(res,200,service.projects());return;

@@ -176,3 +176,13 @@ test('a helper call whose result never came back uses the same button, without s
  const control=node(f.elements.get('resource-status'),n=>n.text==='當作沒完成，繼續');await control.onclick();await new Promise(setImmediate);
  assert.deepEqual(f.calls.filter(call=>call.method==='POST').map(call=>JSON.parse(call.body)),[{callId:'agy-cd1d9a7277',target:'worker'}]);
 });
+test('when reserveEditable is enabled, adjusting the sidebar slider updates the reserve via POST /api/reserve',async()=>{
+ const r=base();r.providerUsage=quota();
+ const f=await client(r,{reservePercent:20,reserveEditable:true},{'/api/reserve':{reservePercent:30}});
+ const slider=node(f.elements.get('resource-status'),n=>n.type==='range');
+ assert.ok(slider,'sidebar reserve slider should render');assert.equal(slider.value,'20');
+ slider.value='30';slider.oninput();assert.match(f.text(),/保留給你的 30%/);
+ await slider.onchange();await new Promise(setImmediate);
+ const posts=f.calls.filter(c=>c.method==='POST'&&c.path.startsWith('/api/reserve'));
+ assert.deepEqual(posts.map(c=>JSON.parse(c.body)),[{reservePercent:30}]);
+});

@@ -76,11 +76,16 @@ export function quotaRefusalText(reason:string,provider:string):string{
 }
 
 export class QuotaReserveGate {
-  readonly maxUsedPercent:number;private monitor:ProviderUsageMonitor;
+  private _maxUsedPercent:number;private monitor:ProviderUsageMonitor;
   constructor(monitor:ProviderUsageMonitor,maxUsedPercent=DEFAULT_MAX_USED_PERCENT){
+    this.monitor=monitor;this._maxUsedPercent=DEFAULT_MAX_USED_PERCENT;
+    this.setMaxUsedPercent(maxUsedPercent);
+  }
+  get maxUsedPercent():number{return this._maxUsedPercent;}
+  setMaxUsedPercent(maxUsedPercent:number):void{
     reserveDecision({kind:'provider-quota-observations',admission:'observation-only',state:'settled',readAt:0,clockRegressed:false,maxAgeMs:1,
       refreshAllowedInMs:0,routes:{} as ProviderUsageSnapshot['routes']},'openai',maxUsedPercent);
-    this.monitor=monitor;this.maxUsedPercent=maxUsedPercent;
+    this._maxUsedPercent=maxUsedPercent;
   }
   /** Synchronous backstop at reservation time: needs an already fresh observation. */
   assertCached(route:QuotaRoute|undefined){
