@@ -186,3 +186,13 @@ test('when reserveEditable is enabled, adjusting the sidebar slider updates the 
  const posts=f.calls.filter(c=>c.method==='POST'&&c.path.startsWith('/api/reserve'));
  assert.deepEqual(posts.map(c=>JSON.parse(c.body)),[{reservePercent:30}]);
 });
+test('slash command /plan expands to a structured plan directive on submit',async()=>{
+ const r=base();
+ const f=await client(r,{},{});
+ f.elements.get('message').value='/plan 重構登入模組';
+ await f.elements.get('composer').listeners.submit({preventDefault(){}});
+ await new Promise(setImmediate);
+ const sent=f.calls.filter(c=>c.method==='POST'&&c.path.startsWith('/api/messages'));
+ assert.equal(sent.length,1);
+ assert.match(JSON.parse(sent[0].body).message,/計畫模式.*重構登入模組/s);
+});

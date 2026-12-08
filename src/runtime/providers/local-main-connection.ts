@@ -7,6 +7,7 @@ import {createModels, createProvider, createAssistantMessageEventStream, collaps
 import {REQUEST_NOT_SENT,type MainAuth} from '../main/main-journal.ts';
 import {localContextBudget,localGenerationSelection,type LocalContextCounter,type AdaptiveGenerationPolicy} from './local-context-budget.ts';
 import {localThinkingSelection,validateLocalThinkingBudget,type LocalThinkingBudgetPolicy} from './local-thinking-budget.ts';
+import {liveStreamHub} from '../host/live-stream.ts';
 
 export const LOCAL_MAIN_PROVIDER = 'local-openai';
 const LOCAL_AUTH = 'local-no-secret';
@@ -22,7 +23,11 @@ export type LocalMainConfig = Readonly<{baseUrl:string;model:LocalMainModel;cont
   thinkingHistory?:'latest';
   /** The no-egress local inference stack (vLLM or llama.cpp) behind its loopback proxy. Omission retains plain llama.cpp request bytes.
    * Only the key's path enters the config and its identity, never the key. */
-  server?:LocalServer}>;
+  server?:LocalServer;
+  /** Optional ephemeral token streaming for live UI display; durable receipts still require final finish_reason + usage. */
+  streaming?:boolean;
+  /** Optional multimodal vision support (requires llama-server --mmproj). */
+  vision?:boolean}>;
 type LocalServer=Readonly<{kind:'vllm'|'llama-cpp';servedModel:string;apiKeyFile:string}>;
 const isVllm=(config:LocalMainConfig)=>config.server?.kind==='vllm';
 function validLocalServer(server:unknown):server is LocalServer {
@@ -35,7 +40,7 @@ function validLocalServer(server:unknown):server is LocalServer {
 
 /** Validate the literal before URL parsing can normalize alternate IP spellings or paths. */
 export function validateLocalMainConfig(config:LocalMainConfig):LocalMainConfig {
-  if(!config || Object.keys(config).some(key=>!['baseUrl','model','contextWindow','maxTokens','reasoning','sampling','toolProtocol','requestTimeoutMs','generation','thinkingBudget','thinkingHistory','server'].includes(key)))
+  if(!config || Object.keys(config).some(key=>!['baseUrl','model','contextWindow','maxTokens','reasoning','sampling','toolProtocol','requestTimeoutMs','generation','thinkingBudget','thinkingHistory','server','streaming','vision'].includes(key)))
     throw Error('invalid-local-main-config');
   const match=/^http:\/\/(?:127\.0\.0\.1|\[::1\]):([1-9][0-9]{0,4})\/v1$/.exec(config.baseUrl);
   if(!match || Number(match[1])>65535)throw Error('local-main-literal-loopback-required');
@@ -56,6 +61,8 @@ export function validateLocalMainConfig(config:LocalMainConfig):LocalMainConfig 
     !Number.isSafeInteger(config.maxTokens) || config.maxTokens<1 || config.maxTokens>config.contextWindow)
     throw Error('invalid-local-main-model-profile');
   if(config.server!==undefined&&!validLocalServer(config.server))throw Error('invalid-local-server');
+  if(config.streaming!==undefined&&typeof config.streaming!=='boolean')throw Error('invalid-local-main-config');
+  if(config.vision!==undefined&&typeof config.vision!=='boolean')throw Error('invalid-local-main-config');
   if(config.thinkingBudget!==undefined&&(!config.generation||config.reasoning==='none'||!validSampling))
     throw Error('invalid-local-thinking-budget-profile');
   const thinkingBudget=config.thinkingBudget===undefined?undefined:validateLocalThinkingBudget(config.thinkingBudget,config.generation!.minOutputTokens);
@@ -65,7 +72,8 @@ export function validateLocalMainConfig(config:LocalMainConfig):LocalMainConfig 
     ...(config.requestTimeoutMs!==undefined?{requestTimeoutMs:config.requestTimeoutMs}:{}),
     ...(config.generation?{generation:Object.freeze({mode:'adaptive' as const,minOutputTokens:config.generation.minOutputTokens})}:{}),
     ...(thinkingBudget?{thinkingBudget}:{}),...(config.thinkingHistory?{thinkingHistory:config.thinkingHistory}:{}),
-    ...(config.server?{server:Object.freeze({kind:config.server.kind,servedModel:config.server.servedModel,apiKeyFile:config.server.apiKeyFile})}:{})});
+    ...(config.server?{server:Object.freeze({kind:config.server.kind,servedModel:config.server.servedModel,apiKeyFile:config.server.apiKeyFile})}:{}),
+    ...(config.streaming?{streaming:true}:{}),...(config.vision?{vision:true}:{})});
 }
 
 /** Pure host allocation for durable recording before admission; uses the same policy as the final body. */
@@ -90,7 +98,19 @@ const qwen4Instruct=Object.freeze({temperature:0.7,top_p:0.80,top_k:20,min_p:0,p
 function textOnly(content:string|readonly {type:string;text?:string}[]):string {
   if(typeof content==='string')return content;
   if(content.some(item=>item.type!=='text'||typeof item.text!=='string'))throw Error('local-main-text-only');
-  return content.map(item=>item.text).join('\n');
+  return content.map(item=>item.text!).join('\n');
+}
+function userContent(content:string|readonly {type:string;text?:string;data?:string;mimeType?:string}[],vision=false):string|Array<Record<string,unknown>> {
+  if(typeof content==='string')return content;
+  const hasImage=content.some(item=>item.type==='image');
+  if(!hasImage)return textOnly(content);
+  if(!vision)throw Error('local-main-text-only');
+  return content.map(item=>{
+    if(item.type==='text'&&typeof item.text==='string')return {type:'text',text:item.text};
+    if(item.type==='image'&&typeof item.data==='string'&&typeof item.mimeType==='string')
+      return {type:'image_url',image_url:{url:`data:${item.mimeType};base64,${item.data}`}};
+    throw Error('local-main-text-only');
+  });
 }
 export function localMainPacket(config:LocalMainConfig, context:TranscriptContext, options:SimpleStreamOptions={}) {
   const allowed=new Set(['signal','apiKey','headers','maxRetries','deferred','reasoning','maxTokens',
@@ -127,7 +147,7 @@ export function localMainPacket(config:LocalMainConfig, context:TranscriptContex
     index===newest&&!transcript.messages.slice(index+1).some(message=>message.role==='user');
   const messages=transcript.messages.map((message,index)=>{
     if(message.role==='system')return {role:'system',content:getSystemMessageText(message)};
-    if(message.role==='user')return {role:'user',content:textOnly(message.content)};
+    if(message.role==='user')return {role:'user',content:userContent(message.content,config.vision===true)};
     if(message.role==='toolResult')return {role:'tool',tool_call_id:message.toolCallId,content:textOnly(message.content)};
     const thoughts=message.content.filter(item=>item.type==='thinking');
     if(thoughts.length && config.reasoning==='none')throw Error('local-main-thinking-history-unsupported');
@@ -216,6 +236,101 @@ async function post(config:LocalMainConfig, body:unknown, options:SimpleStreamOp
     return postOnce(config,body,options,path);
   }
 }
+function postStreamOnce(config:LocalMainConfig, body:unknown, options:SimpleStreamOptions,path:string):Promise<unknown> {
+  return new Promise((resolve,reject)=>{
+    let connected=false,settled=false;
+    const done=(fn:(v:any)=>void,v:any)=>{if(settled)return;settled=true;liveStreamHub.emit({kind:'delta-done'});fn(v);};
+    const encoded=JSON.stringify(body),url=new URL(config.baseUrl);url.pathname=path;
+    const authorization=config.server?{authorization:'Bearer '+readFileSync(config.server.apiKeyFile,'utf8').trim()}:{};
+    const timeoutMs=config.requestTimeoutMs===undefined?options.timeoutMs??(config.reasoning!=='none'?600000:120000):
+      Math.min(config.requestTimeoutMs,options.timeoutMs??config.requestTimeoutMs);
+    const deadline=config.requestTimeoutMs===undefined?undefined:AbortSignal.timeout(timeoutMs);
+    const signal=deadline?AbortSignal.any([deadline,...(options.signal?[options.signal]:[])]):options.signal;
+    const failed=(error:Error)=>done(reject,!connected&&!options.signal?.aborted?new LocalMainNotConnected('local-main-not-connected: '+error.message)
+      :deadline?.aborted&&!options.signal?.aborted?Error('local-main-elapsed-timeout'):error);
+    const req=request({hostname:url.hostname==='[::1]'?'::1':url.hostname,port:url.port,path:url.pathname,
+      method:'POST',agent:false,signal,headers:{'content-type':'application/json','content-length':Buffer.byteLength(encoded),accept:'text/event-stream',...authorization}},res=>{
+      if(res.statusCode!==200){
+        if(res.statusCode && res.statusCode>=300 && res.statusCode<400){res.resume();done(reject,Error('local-main-redirect-denied'));return;}
+        const kept:Buffer[]=[];let size=0;
+        res.on('data',(chunk:Buffer)=>{if(size<2048){kept.push(chunk);size+=chunk.length;}});
+        res.on('error',()=>done(reject,Error('local-main-http-error:'+res.statusCode)));
+        res.on('end',()=>{const detail=Buffer.concat(kept).toString('utf8').slice(0,300).replace(/\s+/g,' ').trim();
+          done(reject,Error('local-main-http-error:'+res.statusCode+(detail?' '+detail:'')));});
+        return;
+      }
+      let buffer='',bytes=0,id:string|undefined,model:string|undefined,finishReason:string|null=null,usage:unknown=undefined,sawDone=false;
+      let content='',reasoning='';
+      const toolCalls=new Map<number,{id:string;type:string;function:{name:string;arguments:string}}>();
+      const consume=(line:string)=>{
+        const trimmed=line.trim();
+        if(!trimmed||trimmed.startsWith(':'))return;
+        if(!trimmed.startsWith('data:'))return;
+        const payload=trimmed.slice(5).trim();
+        if(payload==='[DONE]'){sawDone=true;return;}
+        const chunk=JSON.parse(payload) as Record<string,unknown>;
+        if(typeof chunk.id==='string')id=chunk.id;
+        if(typeof chunk.model==='string')model=chunk.model;
+        if(chunk.usage&&typeof chunk.usage==='object')usage=chunk.usage;
+        const choices=Array.isArray(chunk.choices)?chunk.choices:[];
+        const first=choices[0] as Record<string,unknown>|undefined;
+        if(!first)return;
+        if(typeof first.finish_reason==='string')finishReason=first.finish_reason;
+        const delta=first.delta as Record<string,unknown>|undefined;
+        if(!delta)return;
+        const rText=typeof delta.reasoning_content==='string'?delta.reasoning_content:typeof delta.reasoning==='string'?delta.reasoning:'';
+        if(rText){reasoning+=rText;liveStreamHub.emit({kind:'delta',channel:'thinking',text:rText});}
+        if(typeof delta.content==='string'&&delta.content){content+=delta.content;liveStreamHub.emit({kind:'delta',channel:'text',text:delta.content});}
+        if(Array.isArray(delta.tool_calls)){
+          for(const tc of delta.tool_calls as Array<Record<string,unknown>>){
+            const idx=typeof tc.index==='number'?tc.index:0;
+            const cur=toolCalls.get(idx)??{id:'',type:'function',function:{name:'',arguments:''}};
+            if(typeof tc.id==='string'&&tc.id)cur.id=tc.id;
+            if(typeof tc.type==='string'&&tc.type)cur.type=tc.type;
+            const fn=tc.function as Record<string,unknown>|undefined;
+            if(fn){
+              if(typeof fn.name==='string')cur.function.name+=fn.name;
+              if(typeof fn.arguments==='string')cur.function.arguments+=fn.arguments;
+            }
+            toolCalls.set(idx,cur);
+          }
+        }
+      };
+      res.on('data',(chunk:Buffer)=>{
+        bytes+=chunk.length;if(bytes>16*1024*1024){req.destroy(Error('local-main-response-too-large'));return;}
+        buffer+=chunk.toString('utf8');
+        let nl=buffer.indexOf('\n');
+        while(nl>=0){
+          const line=buffer.slice(0,nl);buffer=buffer.slice(nl+1);
+          try{consume(line);}catch(error){req.destroy(Error('local-main-invalid-json',{cause:error}));return;}
+          nl=buffer.indexOf('\n');
+        }
+      });
+      res.on('error',failed);
+      res.on('end',()=>{
+        try{if(buffer.trim())consume(buffer);}catch(error){done(reject,Error('local-main-invalid-json',{cause:error}));return;}
+        if(!sawDone&&!finishReason){done(reject,Error('local-main-stream-incomplete'));return;}
+        const calls=[...toolCalls.entries()].sort((a,b)=>a[0]-b[0]).map(([,v])=>v);
+        const msg:Record<string,unknown>={role:'assistant',content:content||null,
+          ...(reasoning?{reasoning_content:reasoning}:{}),
+          ...(calls.length?{tool_calls:calls}:{})};
+        done(resolve,{...(id?{id}:{}),model,usage,choices:[{finish_reason:finishReason,message:msg}]});
+      });
+    });
+    req.setTimeout(timeoutMs,()=>req.destroy(Error('local-main-timeout')));
+    req.on('socket',socket=>{if(!socket.connecting)connected=true;else socket.once('connect',()=>{connected=true;});});
+    req.on('error',failed);req.end(encoded);
+  });
+}
+async function postStream(config:LocalMainConfig, body:unknown, options:SimpleStreamOptions,path='/v1/chat/completions'):Promise<unknown> {
+  try{return await postStreamOnce(config,body,options,path);}
+  catch(error){
+    if(!(error instanceof LocalMainNotConnected)||options.signal?.aborted)throw error;
+    await new Promise<void>(resolve=>{const t=setTimeout(resolve,RECONNECT_PAUSE_MS);options.signal?.addEventListener('abort',()=>{clearTimeout(t);resolve();},{once:true});});
+    options.signal?.throwIfAborted();
+    return postStreamOnce(config,body,options,path);
+  }
+}
 function postOnce(config:LocalMainConfig, body:unknown, options:SimpleStreamOptions,path:string):Promise<unknown> {
   return new Promise((resolve,reject)=>{
     let connected=false;
@@ -273,12 +388,21 @@ export function localMainConnection(input:LocalMainConfig) {
           +' (configured contextWindow '+config.contextWindow+')');
       return counted.count;
     }
-    const applied=record(await post(config,packet,{timeoutMs:15000},'/apply-template'));
+    let imageCount=0;
+    const countBody={...packet,messages:packet.messages.map(m=>{
+      if(!Array.isArray(m.content))return m;
+      const parts=(m.content as Array<Record<string,unknown>>).map(p=>{
+        if(p.type==='image_url'){imageCount++;return '[image]';}
+        return typeof p.text==='string'?p.text:'';
+      }).filter(Boolean).join('\n');
+      return {...m,content:parts};
+    })};
+    const applied=record(await post(config,countBody,{timeoutMs:15000},'/apply-template'));
     if(typeof applied.prompt!=='string'||!applied.prompt)throw Error('local-main-template-count-unavailable');
     const counted=record(await post(config,{content:applied.prompt,add_special:true,parse_special:true,with_pieces:false},
       {timeoutMs:15000},'/tokenize'));
     if(!Array.isArray(counted.tokens)||!counted.tokens.length||!counted.tokens.every(integer))throw Error('local-main-token-count-unavailable');
-    return counted.tokens.length;
+    return counted.tokens.length+imageCount*512;
   };
   const localContextCounter:LocalContextCounter=Object.freeze({budget:localContextBudget(config.contextWindow,config.maxTokens,configIdentity,config.generation?.minOutputTokens),
     ...(config.thinkingBudget?{allocate:(inputTokens:number)=>localMainGenerationAllocation(config,inputTokens)}:{}),
@@ -290,7 +414,7 @@ export function localMainConnection(input:LocalMainConfig) {
       return countPacket(localMainPacket(config,normalizeContext(context),countOptions));
     }});
   const model:Model<'openai-completions'>=Object.freeze({id:config.model,name:config.model,provider:LOCAL_MAIN_PROVIDER,
-    api:'openai-completions',baseUrl:config.baseUrl,input:['text'] as ('text')[],reasoning:config.reasoning!=='none',
+    api:'openai-completions',baseUrl:config.baseUrl,input:(config.vision?['text','image']:['text']) as ('text'|'image')[],reasoning:config.reasoning!=='none',
     ...(config.reasoning!=='none'?{thinkingLevelMap:Object.freeze({off:null,minimal:null,
       low:config.reasoning==='low'?'low':null,medium:config.reasoning==='medium'?'medium':null,
       high:config.reasoning==='high'?'high':null,xhigh:config.reasoning==='xhigh'?'xhigh':null,max:null})}:{}),
@@ -320,7 +444,10 @@ export function localMainConnection(input:LocalMainConfig) {
         if(JSON.stringify(observed)!==original||(replaced!==undefined&&JSON.stringify(replaced)!==original))
           throw Error('local-main-payload-hook-unsupported');
       }
-      const result=completion(config,await post(config,packet,options));
+      const rawResponse=config.streaming
+        ?await postStream(config,{...packet,stream:true,stream_options:{include_usage:true}},options)
+        :await post(config,packet,options);
+      const result=completion(config,rawResponse);
       if(config.generation&&result.usage.output>packet.max_tokens)throw Error('local-main-generation-limit-exceeded');
       events.push({type:'start',partial:result});
       events.push({type:'done',reason:result.stopReason as 'stop'|'length'|'toolUse',message:result});

@@ -14,6 +14,7 @@
 | **Cross-vendor checks** | A file a model wants to write is reviewed by a model from *another* vendor first. Discussion mode lets top models from multiple vendors answer independently; the main model sees anonymous answers, so no seat can steer the others. |
 | **Guard rails** | A configurable share of every subscription quota window is kept for you (default 20%). Privacy mode masks names, emails, phone numbers and keys before anything leaves the machine and restores them locally. Writes stay inside the workspace, user files are never deleted, and credentials never leave the machine. |
 | **Recoverable** | Every model call is journalled in SQLite. A stopped turn resumes where it stopped; a request whose outcome is unknown is never resent blindly, so nothing is paid for twice. |
+| **Interactive & extensible** | Real-time local SSE streaming with collapsible thinking, static-prefix prompt caching, web `/` slash commands (`/discuss`, `/plan`, `/review`, `/compact`) and one-click stuck-turn escalation, live task checklist (`update_steps`), inline workspace diff & one-click backup restore, `Ctrl+V` image paste with local `mmproj` vision, plus allowlisted credential-isolated local stdio MCP servers and extension-matched write hooks. |
 
 Mira is also a personal assistant built on this harness: a web UI with conversations, workspaces, memory, reminders and an optional persona. The harness is what makes that assistant safe to leave running on your own subscriptions.
 

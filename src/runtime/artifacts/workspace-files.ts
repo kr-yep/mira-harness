@@ -1,16 +1,18 @@
-import {mkdirSync,writeFileSync,lstatSync,mkdtempSync,opendirSync,realpathSync,rmSync} from 'node:fs';
-import {resolve,join,dirname,isAbsolute,extname} from 'node:path';
+import {mkdirSync,writeFileSync,readFileSync,lstatSync,mkdtempSync,opendirSync,realpathSync,rmSync} from 'node:fs';
+import {resolve,join,dirname,isAbsolute,extname,sep} from 'node:path';
 import {Type} from 'typebox';
 import {defineExtension,defineTool} from '@earendil-works/pi-durable';
 import {artifactPath,readArtifactFile,artifactBytesHash,ensureParentDirectories,writeArtifactFile} from './artifact-file.ts';
 import {applyReplacements,type Replacement} from './exact-edits.ts';
+import {buildLineDiff,type LineDiff} from './line-diff.ts';
+import {validateWriteHooks,matchingWriteHooks,type WriteHookProfile} from './write-hooks.ts';
 import {runCheck,adaptiveCheckDeadline,CHECK_TIMEOUT_CEILING_MS,type CheckProfile,type CheckResult} from './verification-process.ts';
 import {MainJournal,digest} from '../main/main-journal.ts';
 import type {WorkAuthority,Binding} from '../main/work-authority.ts';
 
 export type WorkspaceFilePolicy={readableRoots:string[];writableRoots:string[];allowedExtensions:string[];excludedPaths:string[];maxFiles:number};
 export type WorkspaceScope={root:string;files:string[];writablePaths:string[];
-  execution:'trusted-local';checks:CheckProfile[];filePolicy?:WorkspaceFilePolicy};
+  execution:'trusted-local';checks:CheckProfile[];writeHooks?:WriteHookProfile[];filePolicy?:WorkspaceFilePolicy};
 /** One file a write puts on disk. binary: bytes no reviewer can read (host document images). */
 export type PlannedFile={path:string;bytes:Buffer;binary?:boolean};
 export type ReviewChange={path:string;beforeHash:string|null;afterHash:string;before?:string|null;after?:string;omitted?:'binary'|'before-too-large'};
@@ -60,6 +62,7 @@ export class WorkspaceFiles {
     for(const p of scope.checks)if(!/^[\w-]{1,80}$/.test(p.id)||!p.description||!isAbsolute(p.executable)||
       !Array.isArray(p.args)||p.args.some(a=>typeof a!=='string'||a.includes('\0'))||
       !Number.isInteger(p.timeoutMs)||p.timeoutMs<100||p.timeoutMs>CHECK_TIMEOUT_CEILING_MS)throw Error('invalid-check-profile');
+    if(scope.writeHooks!==undefined)this.scope.writeHooks=validateWriteHooks(scope.writeHooks);
     if(this.scope.filePolicy){
       const p=this.scope.filePolicy;
       if(!Array.isArray(p.readableRoots)||!p.readableRoots.length||!Array.isArray(p.writableRoots)||
@@ -383,7 +386,8 @@ export class WorkspaceFiles {
         mkdirSync(dirname(join(scratch,path)),{recursive:true});writeFileSync(join(scratch,path),content,{flag:'wx'});
       }
       const scope=digest(this.scope.root);
-      for(const profile of this.scope.checks){
+      const profiles=[...this.scope.checks,...matchingWriteHooks(this.scope.writeHooks??[],changes.map(c=>c.path))];
+      for(const profile of profiles){
         signal?.throwIfAborted();
         const profileHash=digest(profile);
         const history=[...this.journal.entries<{profileId:string;profileHash:string;result?:CheckResult}>('checks:').filter(r=>r.result?.deadlineScope===scope),
@@ -437,6 +441,67 @@ export class WorkspaceFiles {
     if(bytes===null||artifactBytesHash(bytes)!==item.sha256)throw Error('output-file-changed');
     return {bytes,sha256:String(item.sha256),publicationId:recordId,fileId,revision:Number(item.revision),name:String(item.name),byteLength:bytes.length,
       ...(item.mimeType?{mimeType:'image/png' as const}:{})};
+  }
+  /** Recent text diffs with backup restore metadata for the web UI. */
+  recentDiffs(limit=20){
+    this.authority.assertCurrent(this.binding);
+    const items:Array<{writeId:string;at:number;drafter:string;path:string;created:boolean;restorable:boolean;diff:LineDiff}>=[];
+    const records=this.writeRecords().reverse();
+    for(const {id,record} of records){
+      for(const file of record.files){
+        if(items.length>=limit)break;
+        if(file.binary||!this.writable(file.path))continue;
+        const currentBytes=this.bytesAt(file.path);
+        if(currentBytes===null||currentBytes.length>131072)continue;
+        let beforeText:string|null=null;
+        let restorable=false;
+        if(file.backup){
+          const resolvedBackup=resolve(file.backup);
+          const rootKey=(v:string)=>process.platform==='win32'?v.toLowerCase():v;
+          const insideBackup=rootKey(resolvedBackup).startsWith(rootKey(resolve(this.backupDirectory))+sep);
+          if(insideBackup){
+            try{
+              const b=readFileSync(resolvedBackup);
+              restorable=true;
+              beforeText=b.length<=131072?b.toString('utf8'):null;
+            }catch{}
+          }
+        }
+        items.push({writeId:id,at:record.at,drafter:record.drafter,path:file.path,created:file.created,restorable,
+          diff:buildLineDiff(file.created?null:beforeText,currentBytes.toString('utf8'))});
+      }
+      if(items.length>=limit)break;
+    }
+    return items;
+  }
+  /** Restore a replaced file from its hidden backup copy; backs up the current version first so nothing is lost. */
+  restoreBackup(writeId:string,filePath:string){
+    this.authority.assertCurrent(this.binding);
+    if(!this.writable(filePath))throw Error('workspace-path-not-writable');
+    const entry=this.writeRecords().find(r=>r.id===writeId);
+    const file=entry?.record.files.find(f=>f.path===filePath);
+    if(!file?.backup)throw Error('workspace-backup-unavailable');
+    const resolvedBackup=resolve(file.backup);
+    const rootKey=(v:string)=>process.platform==='win32'?v.toLowerCase():v;
+    if(!rootKey(resolvedBackup).startsWith(rootKey(resolve(this.backupDirectory))+sep))throw Error('workspace-backup-unavailable');
+    const backupBytes=readFileSync(resolvedBackup);
+    const current=this.bytesAt(filePath);
+    const currentHash=current===null?null:artifactBytesHash(current);
+    const at=Date.now(),stamp=new Date(at).toISOString().replace(/[:.]/g,'-')+'-'+(++this.seq);
+    let priorCopy:string|null=null;
+    const afterHash=artifactBytesHash(backupBytes);
+    this.authority.withWriteFence(this.binding,()=>{
+      if(current!==null){
+        const copy=join(this.backupDirectory,stamp,...filePath.split('/'));
+        mkdirSync(dirname(copy),{recursive:true});writeFileSync(copy,current,{flag:'wx'});priorCopy=copy;
+      }else ensureParentDirectories(this.scope.root,filePath);
+      writeArtifactFile(this.scope.root,filePath,backupBytes,currentHash);
+    });
+    const record:WriteRecord={binding:{...this.binding},at,drafter:'owner-restore',
+      files:[{path:filePath,sha256:afterHash,byteLength:backupBytes.length,created:false,backup:priorCopy}],review:null};
+    this.journal.put('workspace-write:'+this.binding.workId+':'+stamp,record);
+    this.remember(filePath,afterHash);
+    return {ok:true,path:filePath,sha256:afterHash,byteLength:backupBytes.length};
   }
   private writeRecords(){
     const prefix='workspace-write:'+this.binding.workId+':';

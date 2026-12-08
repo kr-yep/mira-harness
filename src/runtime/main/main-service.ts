@@ -1,9 +1,11 @@
 import { randomUUID,createHash } from 'node:crypto';
+import { dirname,join } from 'node:path';
 import type { MainOutcome } from './main.ts';
 import type { MainPort } from './main-port.ts';
 import { ServiceInbox, conversationSearchTerms, type ServiceConversation, type InboxClaim, type ConversationProject, type InboxAttachmentSelection, type InboxRequest, type BranchActivation, type BranchInputRef } from './service-inbox.ts';
 import {branchSourceBlockers,type BranchSourceSnapshot} from './branch-source.ts';
 import {InputFileStore,type InputFileProvider} from '../knowledge/input-file-store.ts';
+import {PastedImageStore,validateImageRefs,type PastedImageRef} from '../knowledge/pasted-images.ts';
 import {decodeTextUpload,type DecodePolicy} from '../knowledge/input-file-format.ts';
 import {validateDocumentInputPolicy,type DocumentInputPolicy} from '../documents/document-input-format.ts';
 import type {RecoveryDecision} from './main-recovery.ts';
@@ -30,6 +32,7 @@ export class MainService {
   private readonly executorId=randomUUID();
   private readonly mains=new Map<string,Promise<Main>>();
   private readonly fileStores=new Map<string,InputFileStore>();
+  private readonly imageStore:PastedImageStore;
   private readonly jobs=new Map<string,{workId:string;abort:AbortController;promise:Promise<void>}>();
   private readonly transitions=new Map<string,Promise<unknown>>();
   private readonly listeners=new Set<()=>void>();
@@ -65,6 +68,7 @@ export class MainService {
       }
     }
     this.options={...options,...(options.inputFiles?{inputFiles:structuredClone(options.inputFiles)}:{})};this.inbox=new ServiceInbox(options.inboxFile);
+    this.imageStore=new PastedImageStore(join(dirname(options.inboxFile),'pasted-images'));
     this.projectBindings=structuredClone(options.projects??[]);
   }
   projects(){return {items:this.projectBindings.map(entry=>({id:entry.id,title:entry.title,
@@ -373,9 +377,15 @@ export class MainService {
       }}finally{this.recoveringFileWithdrawals=false;}
     return {completed,needsInspection};
   }
-  async submit(conversationId:string,clientRequestId:string,workId:string,message:string,expectedRevision?:number,attachments?:readonly InboxAttachmentSelection[],rerunOf?:string){
+  saveImage(dataBase64:string,name:string){
+    if(this.stopping)throw Error('service-stopping');
+    return this.imageStore.save(dataBase64,name);
+  }
+  async submit(conversationId:string,clientRequestId:string,workId:string,message:string,expectedRevision?:number,attachments?:readonly InboxAttachmentSelection[],rerunOf?:string,images?:readonly PastedImageRef[]){
     if(this.stopping)throw Error('service-stopping');
     if(attachments?.length&&!this.options.inputFiles)throw Error('input-files-not-enabled');
+    const validImages=validateImageRefs(images);
+    if(validImages.some(ref=>!this.imageStore.has(ref)))throw Error('pasted-image-not-found');
     const old=this.inbox.find(conversationId,clientRequestId);
     if(old){
       if(old.attachmentManifest&&!this.options.inputFiles)throw Error('input-files-not-enabled');
@@ -412,6 +422,7 @@ export class MainService {
     const input={conversationId,clientRequestId,binding:main.binding,message,attachments,rerunOf};
     const branch=this.inbox.branch(conversationId);
     const item=rerunOf||branch&&!branch.activatedRequestId?await this.submitWithLineage(input):this.inbox.submit(input);
+    if(validImages.length)this.imageStore.bindRequest(item.id,validImages);
     this.changed();this.wake();return item;
   }
   /** Start only unsent queued input. Previously claimed input requires recovery inspection. */
@@ -457,7 +468,8 @@ export class MainService {
           const status=main.status();
           main.assertContinuationSafe();
           if(status.active&&!status.active.finished)throw Error('main-needs-reconciliation-or-amendment');
-          outcome=await main.run(phase.requestId,phase.message,signal);
+          const images=this.imageStore.forRequest(item.id);
+          outcome=await main.run(phase.requestId,phase.message,signal,images.length?images:undefined);
         }
         signal.throwIfAborted();
         const next=main.planContinuation(phase);
@@ -540,6 +552,11 @@ export class MainService {
     locallyExecuting:[...this.jobs.entries()].filter(([,job])=>job.workId===workId).map(([id])=>id)}));}
   usage(workId:string){return this.inspect(workId,main=>({usage:main.usage()}));}
   outputFiles(workId:string){return this.inspect(workId,main=>main.outputFiles());}
+  workspaceDiffs(workId:string){return this.inspect(workId,main=>main.workspaceDiffs());}
+  restoreWorkspaceFile(workId:string,writeId:string,filePath:string){
+    if(this.inbox.running().length)throw Error('workspace-restore-while-running');
+    return this.inspect(workId,main=>{if(this.inbox.running().length)throw Error('workspace-restore-while-running');return main.restoreWorkspaceFile(writeId,filePath);});
+  }
   refreshProviderUsage(workId:string){return this.inspect(workId,main=>main.refreshProviderUsage());}
   outputRead(workId:string,publicationId:string,fileId:string){return this.inspect(workId,main=>main.outputRead(publicationId,fileId));}
   memoryReminders(workId:string){return this.inspect(workId,main=>main.memoryReminders());}

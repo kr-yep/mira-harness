@@ -21,6 +21,7 @@ import {assertAgentModels,agentQuotaRoute,isReviewRoute,isOneShotRoute,splitMode
 import {validatePrivacyRules} from '../privacy/privacy-filter.ts';
 import {validateLocalReviewEndpoint} from '../delegation/review-sessions.ts';
 import {QuotaReserveGate} from '../usage/quota-reserve.ts';
+import {validateMcpServers} from '../mcp/mcp-client.ts';
 import {expandHostModels} from '../delegation/model-families.ts';
 
 /** Stored conversations, uploads and routes carry a project profileHash. Matching is by project id now; new records get this fixed label. */
@@ -207,14 +208,22 @@ export async function loadMainHost(path){
       ...(item.knowledge?{knowledge:{scope:'project'}}:{}),
       memory:item.memory?{...item.memory,file:relative(item.memory.file)}:undefined,
       workspace:item.workspace?{...item.workspace,root:workspaceRoot,
-        checks:item.workspace.checks.map(profile=>({...profile,executable:relative(profile.executable)}))}:undefined};
+        checks:item.workspace.checks.map(profile=>({...profile,executable:relative(profile.executable)})),
+        ...(item.workspace.writeHooks?{writeHooks:item.workspace.writeHooks.map(hook=>({...hook,executable:relative(hook.executable)}))}:{})}:undefined};
     for(const root of workspaceRoots){
       if(value.memory)assertMemoryLocation(value.memory.file,root);
       for(const source of skillSources)if(inside(source.path,realpathSync(root)))throw Error('skill-file-must-be-outside-workspace');
     }
     return value;
   }
+  const mcpServers=config.mcpServers===undefined?undefined:validateMcpServers(config.mcpServers.map(srv=>{
+    if(!srv||typeof srv!=='object'||Array.isArray(srv)||typeof srv.command!=='string')throw Error('invalid-mcp-server-config');
+    const command=relative(srv.command);
+    for(const root of workspaceRoots)if(inside(resolvedDestination(command),realpathSync(root)))throw Error('mcp-command-must-be-outside-workspace');
+    return {...srv,command};
+  }));
   const options={directory,workId:config.workId,grant:config.grant,models,authorize,thinking:config.thinking,
+    ...(mcpServers?.length?{mcpServers}:{}),
     ...(configIdentity?{connectionProfile:configIdentity}:{}),
     ...(config.localMain?.requestTimeoutMs!==undefined?{localRequestTimeoutMs:config.localMain.requestTimeoutMs}:{}),
     ...(config.localMain?.toolProtocol?{mainToolProtocol:config.localMain.toolProtocol}:{}),

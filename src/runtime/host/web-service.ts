@@ -3,6 +3,8 @@ import {createHash,randomBytes,timingSafeEqual} from 'node:crypto';
 import {readFileSync,writeFileSync,renameSync,unlinkSync,chmodSync,lstatSync,realpathSync} from 'node:fs';
 import {dirname,resolve} from 'node:path';
 import type {MainService} from '../main/main-service.ts';
+import {validateImageRefs} from '../knowledge/pasted-images.ts';
+import {liveStreamHub} from './live-stream.ts';
 
 type Options={service:MainService;workId:string;conversationId:string;accessCode:string;accessMode?:'paired'|'private-network';port?:number;conversations?:boolean;externalOrigin?:string;localSessionFile?:string;
   powerStatus?:()=>{mode:string;state:string};
@@ -200,7 +202,7 @@ export async function serveMainWeb(options:Options){
       status.main.workers.some(worker=>['running','pending','unconfirmed','quota-exhausted','rate-limited'].includes(worker.state));
     return {workId,conversationId,...(options.conversations?{title:service.inbox.conversation(conversationId).title,sourceCursor:service.inbox.sourceCursor(),
       project:service.projectForWork(workId),projectsEnabled:service.projects().items.length>0}:{}),revision:status.main.binding.revision,paused:status.paused,
-      inputs:await service.inputs(workId,100),routes:await service.routesView(workId),inputFiles:service.files(conversationId),running:status.running.length,power:options.powerStatus?.(),...(currentReserve!==undefined?{reservePercent:currentReserve}:{}),...(options.setReservePercent?{reserveEditable:true}:{}),...(options.mainRoutes?{mainRoutesEnabled:true}:{}),localModel:service.localModelState,reminders:await service.memoryReminders(workId),diary:await service.latestDiary(workId),
+      inputs:await service.inputs(workId,100),routes:await service.routesView(workId),inputFiles:service.files(conversationId),running:status.running.length,liveSteps:liveStreamHub.stepsFor(workId),power:options.powerStatus?.(),...(currentReserve!==undefined?{reservePercent:currentReserve}:{}),...(options.setReservePercent?{reserveEditable:true}:{}),...(options.mainRoutes?{mainRoutesEnabled:true}:{}),localModel:service.localModelState,reminders:await service.memoryReminders(workId),diary:await service.latestDiary(workId),
       ...(status.main.routedContext?{routedContext:{...status.main.routedContext,
         turns:status.main.routedContext.turns.map(turn=>({...turn,sourceConversationId:service.inbox.conversationForWork(turn.sourceWorkId??status.main.routedContext!.source.workId).id})),
         sourceConversationId:service.inbox.conversationForWork(status.main.routedContext.source.workId).id}}:{}),
@@ -229,7 +231,7 @@ export async function serveMainWeb(options:Options){
   async function handle(req:IncomingMessage,res:ServerResponse){
     res.setHeader('Cache-Control','no-store');res.setHeader('X-Content-Type-Options','nosniff');
     res.setHeader('Referrer-Policy','no-referrer');res.setHeader('X-Frame-Options','DENY');
-    res.setHeader('Content-Security-Policy',"default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self'; font-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'");
+    res.setHeader('Content-Security-Policy',"default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' blob:; font-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'");
     if(closing)throw new HttpError(503,'host-stopping');
     // Some proxies retain the browser Host; others replace it with the loopback target.
     // Neither form grants authentication, and all mutations still require the exact canonical Origin.
@@ -353,7 +355,20 @@ export async function serveMainWeb(options:Options){
       if(Object.keys(input).some(key=>!['clientUploadId','file'].includes(key))||typeof input.clientUploadId!=='string')throw new HttpError(400,'invalid-file-draft-query');
       json(res,201,await service.uploadFile(conversationId,input.clientUploadId,input.file));return;
     }
+    if(method==='POST'&&url.pathname==='/api/images'){
+      const input=await body(req,6*1024*1024);
+      if(Object.keys(input).some(key=>!['dataBase64','name'].includes(key))||typeof input.dataBase64!=='string'||
+        (input.name!==undefined&&typeof input.name!=='string'))throw new HttpError(400,'invalid-image-upload');
+      json(res,201,service.saveImage(input.dataBase64,typeof input.name==='string'?input.name:''));return;
+    }
     if(method==='GET'&&url.pathname==='/api/outputs'){json(res,200,await service.outputFiles(workId));return;}
+    if(method==='GET'&&url.pathname==='/api/workspace-diffs'){json(res,200,await service.workspaceDiffs(workId));return;}
+    if(method==='POST'&&url.pathname==='/api/workspace-restore'){
+      const input=await body(req);
+      if(Object.keys(input).some(k=>!['writeId','path'].includes(k))||typeof input.writeId!=='string'||!/^artifact-[a-f0-9]{64}$/.test(input.writeId)||
+        typeof input.path!=='string'||!input.path||input.path.length>240)throw new HttpError(400,'invalid-workspace-restore');
+      json(res,200,await service.restoreWorkspaceFile(workId,input.writeId,input.path));return;
+    }
     if(method==='GET'&&url.pathname==='/api/outputs/download'){
       const publicationId=url.searchParams.get('publicationId')??'',fileId=url.searchParams.get('fileId')??'';
       if(!/^artifact-[a-f0-9]{64}$/.test(publicationId)||!/^[a-f0-9]{64}$/.test(fileId))throw new HttpError(400,'invalid-output-file-query');
@@ -413,8 +428,17 @@ export async function serveMainWeb(options:Options){
         })().catch(()=>res.end()).finally(()=>{sending=false;if(pending&&!res.writableEnded&&!res.destroyed)send();});
       };
       const unsubscribe=service.subscribe(send);
+      const unsubscribeLive=liveStreamHub.subscribe(ev=>{
+        if(res.writableEnded||res.destroyed||!sessions.has(id)||session.expires<=Date.now())return;
+        if(ev.workId&&ev.workId!==workId)return;
+        if(ev.kind==='delta'||ev.kind==='delta-done'){
+          if(!res.write(`event: delta\ndata: ${JSON.stringify(ev)}\n\n`))res.end();
+        }else if(ev.kind==='steps'){
+          if(!res.write(`event: steps\ndata: ${JSON.stringify(ev.steps)}\n\n`))res.end();
+        }
+      });
       const timer=setInterval(()=>{if(session.expires<=Date.now())res.end();else if(!res.write(': keepalive\n\n'))res.end();},20000);timer.unref();
-      const dispose=()=>{unsubscribe();clearInterval(timer);streams.delete(res);};
+      const dispose=()=>{unsubscribe();unsubscribeLive();clearInterval(timer);streams.delete(res);};
       streams.set(res,{session:id,dispose});res.once('close',dispose);send();return;
     }
     if(method!=='POST')throw new HttpError(404,'not-found');
@@ -472,9 +496,10 @@ export async function serveMainWeb(options:Options){
       }
       case '/api/messages':{
         if(Object.hasOwn(input,'attachmentManifest')||(Object.hasOwn(input,'attachments')&&!service.inputFilePolicy().enabled))throw new HttpError(400,'input-files-not-enabled');
-        if(Object.keys(input).some(key=>!['clientRequestId','message','revision','attachments','rerunOf'].includes(key)))throw new HttpError(400,'invalid-message');
+        if(Object.keys(input).some(key=>!['clientRequestId','message','revision','attachments','rerunOf','images'].includes(key)))throw new HttpError(400,'invalid-message');
         if(typeof input.clientRequestId!=='string'||typeof input.message!=='string'||input.rerunOf!==undefined&&typeof input.rerunOf!=='string')throw new HttpError(400,'invalid-message');
-        const item=await service.submit(conversationId,input.clientRequestId,workId,input.message,integer(input.revision),input.attachments as Parameters<MainService['submit']>[5],input.rerunOf as string|undefined);json(res,202,item);return;
+        const images=input.images===undefined?undefined:validateImageRefs(input.images);
+        const item=await service.submit(conversationId,input.clientRequestId,workId,input.message,integer(input.revision),input.attachments as Parameters<MainService['submit']>[5],input.rerunOf as string|undefined,images);json(res,202,item);return;
       }
       case '/api/files/discard':{
         if(Object.keys(input).some(key=>!['uploadId','revision'].includes(key))||typeof input.uploadId!=='string')throw new HttpError(400,'invalid-file-draft-query');
@@ -508,9 +533,9 @@ export async function serveMainWeb(options:Options){
       'file-revision-conflict','file-draft-conflict','file-withdrawal-conflict','file-not-accepted','file-not-draft','file-withdrawal-resolution-conflict','file-unavailable','file-withdrawal-pending'].includes(code);
     const invalid=['invalid-branch-selection','invalid-branch-cursor','branch-cutoff-outside-source','branch-selection-outside-cutoff','branch-draft-too-large-select-fewer-requirements','rerun-outside-conversation','invalid-conversation-query','invalid-conversation-pin','input-contains-nul','invalid-conversation-title','invalid-inbox-id','invalid-inbox-input','invalid-conversation-project','invalid-memory-query','invalid-memory-id','invalid-memory-edit','memory-edit-sensitive','invalid-conversation-cursor','invalid-topic-query',
       'invalid-inbox-attachments','invalid-file-id','invalid-file-revision','invalid-file-preview-query','invalid-input-file-envelope','invalid-input-file-base64','invalid-input-file-name',
-      'invalid-input-file-media-type','unsupported-input-file-format','input-file-not-utf8-text','input-files-not-enabled'].includes(code);
+      'invalid-input-file-media-type','unsupported-input-file-format','input-file-not-utf8-text','input-files-not-enabled','invalid-pasted-images','invalid-image-upload','unsupported-image-format'].includes(code);
     const missing=['conversation-input-not-found','memory-disabled','memory-not-in-scope','stale-memory-version','conversation-not-found','conversation-project-not-configured','conversation-topic-source-unavailable','topics-disabled',
-      'file-draft-not-found','input-file-unavailable','input-file-byte-identity-conflict'].includes(code);
+      'file-draft-not-found','input-file-unavailable','input-file-byte-identity-conflict','pasted-image-not-found'].includes(code);
     const large=code==='input-file-too-large';
     // An unexpected failure is written to the host log (local only), so a broken page can be traced without a debugger.
     if(!known&&!large&&!conflict&&!invalid&&!missing)console.error('host-operation-failed',req.method,(req.url??'').split('?')[0],error instanceof Error?error.stack:String(error));

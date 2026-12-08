@@ -495,3 +495,27 @@ test('Cyber-Frost-35B behind a llama-cpp proxy uses llama.cpp field names, beare
   assert.equal(send.body.model,'cyber-frost-35b');assert.equal(send.body.reasoning_effort,'high');assert.equal(send.body.repeat_penalty,1);assert.equal('repetition_penalty' in send.body,false);
   assert.equal(message.model,'Cyber-Frost-35B');assert.deepEqual(message.content.map(i=>i.type),['thinking','text']);
 });
+
+test('Cyber-Frost-35B streaming mode parses SSE deltas, emits live events, and requires final usage',async t=>{
+  const {liveStreamHub}=await import('../src/runtime/host/live-stream.ts');
+  const dir=mkdtempSync(join(tmpdir(),'mira-stream-'));t.after(()=>rmSync(dir,{recursive:true,force:true}));
+  const apiKeyFile=join(dir,'key.txt');writeFileSync(apiKeyFile,vllmKey+'\n');
+  const seen=[];const unsub=liveStreamHub.subscribe(e=>seen.push(e));t.after(unsub);
+  const f=await fixture(t,(req,res)=>{
+    if(req.url==='/apply-template')return json(res,{prompt:'<|im_start|>user\nhi<|im_end|>'});
+    if(req.url==='/tokenize')return json(res,{tokens:[1,2,3,4,5]});
+    res.writeHead(200,{'content-type':'text/event-stream'});
+    res.write('data: '+JSON.stringify({id:'s1',model:'cyber-frost-35b',choices:[{index:0,delta:{role:'assistant',reasoning_content:'plan '},finish_reason:null}]})+'\n\n');
+    res.write('data: '+JSON.stringify({id:'s1',model:'cyber-frost-35b',choices:[{index:0,delta:{content:'你好'},finish_reason:null}]})+'\n\n');
+    res.write('data: '+JSON.stringify({id:'s1',model:'cyber-frost-35b',choices:[{index:0,delta:{content:'！'},finish_reason:'stop'}],usage:{prompt_tokens:5,completion_tokens:3,total_tokens:8}})+'\n\n');
+    res.end('data: [DONE]\n\n');
+  },'high',{model:'Cyber-Frost-35B',contextWindow:98304,maxTokens:32768,sampling:'qwen4-official-v1',streaming:true,
+    server:{kind:'llama-cpp',servedModel:'cyber-frost-35b',apiKeyFile}});
+  const message=await infer({...f,model:f.connection.models.getModel(LOCAL_MAIN_PROVIDER,'Cyber-Frost-35B')},context,{reasoning:'high'});
+  assert.equal(message.stopReason,'stop');
+  assert.deepEqual(message.content,[{type:'thinking',thinking:'plan '},{type:'text',text:'你好！'}]);
+  assert.equal(message.usage.totalTokens,8);
+  assert.ok(seen.some(e=>e.kind==='delta'&&e.channel==='thinking'&&e.text==='plan '));
+  assert.ok(seen.some(e=>e.kind==='delta'&&e.channel==='text'&&e.text==='你好'));
+  assert.ok(seen.some(e=>e.kind==='delta-done'));
+});

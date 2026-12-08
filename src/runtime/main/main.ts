@@ -23,6 +23,8 @@ import type {ReviewVerdict} from './checked-session.ts';
 import {FAMILIES,isFamily,modelFamily,runReviewChain,type ChainVerdict,type Family} from './review-chain.ts';
 import {LocalWorker,type LocalWorkerGrant,type LocalWorkerConnection} from '../delegation/local-worker.ts';
 import {isLocalMainModel} from '../providers/local-main-connection.ts';
+import {liveStreamHub} from '../host/live-stream.ts';
+import {LocalMcpClient,validateMcpServers,type McpServerConfig} from '../mcp/mcp-client.ts';
 import {localWorkerTools} from '../delegation/local-worker-tools.ts';
 import type { WorkerAttempt, SubscriptionWorker } from '../delegation/subscription-worker.ts';
 import { MainJournal, digest, type MainGrant, type MainAuth } from './main-journal.ts';
@@ -33,6 +35,7 @@ import { KnowledgeTools } from '../knowledge/knowledge-tools.ts';
 import {InputFileTools} from '../knowledge/input-file-tools.ts';
 import {DocumentTools,type MainDocumentFactory,type DocumentWorkerImage} from '../documents/document-tools.ts';
 import {inputFileProfile,type InputFileProvider} from '../knowledge/input-file-store.ts';
+import type {ImageContentBlock} from '../knowledge/pasted-images.ts';
 import type {DecodePolicy} from '../knowledge/input-file-format.ts';
 import { type runCheck } from '../artifacts/verification-process.ts';
 import { loadAgentPolicy } from './agent-policy.ts';
@@ -141,6 +144,8 @@ export type MainOptions = {
   conversationModes?:()=>ConversationModes;
   /** Privacy-mode terms: the owner's private names and words. Structured personal data is matched without them. */
   privacyRules?:PrivacyRules;
+  /** Allowlisted local stdio MCP servers, credential-isolated and privacy-filtered. */
+  mcpServers?:McpServerConfig[];
   openRouterWorker?:{grant:OpenRouterGrant;options:Omit<OpenRouterWorkerOptions,'budget'|'quota'>;hostPolicy?:unknown;sourceEgress?:ApprovedSourcePolicy};
 };
 function sourceBytes(source: MainSource): Buffer {
@@ -692,32 +697,14 @@ export async function openMain(options: MainOptions) {
         journal.get('memory-write:'+conversationKey+':'+request))throw Error('project-route-after-effects');
     };
     let instructions='';
+    // Static / conversation-frozen prefix first for maximum KV & cloud prompt-cache hit rate;
+    // per-turn dynamic sections follow at the tail.
     const extension = defineExtension({ name: 'mira-main', sections: [
       section('mira', () => instructions, { tag: false }),
       section('persona',()=>personaText({memory:!!(memory&&options.memory?.personal)})),
       section('main_policy',()=>policy.main),
-      section('conversation_modes',()=>modeInstructions()),
       ...(options.disabledProviders?[section('owner_provider_policy',()=>
         'The owner temporarily disabled OpenAI model calls, including Pi workers and OpenRouter OpenAI routes. Do not dispatch them or request fallback. Use the current Anthropic Main and admitted Google workers; collection of existing results remains allowed. This does not disable local-openai inference.')]:[]),
-      ...(capacitySnapshot?[section('capacity_recovery',()=>JSON.stringify(capacityHandoffView(capacitySnapshot)))]:[]),
-      section('context_handoff',()=>JSON.stringify({
-        note:'For a long task, save checkpoint_work before the context fills; request_context_handoff (alone in its round) continues the same request in a fresh context.',
-        ...(capacityCounter?(()=>{const planningThreshold=Math.max(1,capacityCounter.budget.hardInputCap-(capacityCounter.budget.policy?.minOutputTokens??capacityCounter.budget.maxTokens)-2048);
-          const measured=inputSnapshot('context-handoff-measure',measuredInput);return {
-          ...(typeof measured==='number'&&!snapshotSections?{inputTokensAtStart:measured}:{}),hardInputCap:capacityCounter.budget.hardInputCap,planningThreshold,
-          ...(snapshotSections?{planningThresholdReached:thresholdReached(planningThreshold)}:{})};})():{})})),
-      ...(routedSnapshot?[section('routed_context',()=>JSON.stringify(routedSnapshot))]:[]),
-      ...(options.projectRouting?[section('project_catalog',()=>JSON.stringify({current:options.project?.id??null,
-        currentRequestCanRoute:(()=>{const request=journal.get<string>(activeKey);return !!request&&options.projectRouting!.canRoute(continuations.input(request)?.rootRequestId??request);})(),
-        projects:options.projectRouting!.projects.map(({id,title})=>({id,title})),note:'route_project moves a self-contained current request to its project before anything is done for it.'}))]:[]),
-      section('continuation',()=>{
-        const request=journal.get<string>(activeKey),plan=request?continuations.input(request):undefined;
-        return plan?JSON.stringify({kind:'host-continuation',rootRequestId:plan.rootRequestId,ordinal:plan.ordinal,
-          ...(plan.withdrawal?{inputWithdrawal:plan.withdrawal,automaticPlans:journal.entries<ContinuationPlan>('continuation:'+binding.workId+':'+plan.rootRequestId+':').filter(p=>!p.withdrawal).length}
-            :plan.change?.context?{contextHandoff:plan.change.context}: {completedMemoryChange:plan.change?.memory??{confirmed:true}}),
-          appliedArtifacts:plan.artifacts,
-          note:'Continue the original request where it stopped. What is listed here is already done; do not repeat it.'}):undefined;
-      }),
       ...(binding.revision>1?[section('work_history',()=>historyRecovery?.text??continuity.text)]:[]),
       ...(memory&&options.memory?.personal?[section('user_memory',()=>{
         const key='personal-memory-brief:'+conversationKey,saved=journal.get<{text:string}>(key);if(saved)return saved.text;
@@ -749,6 +736,26 @@ export async function openMain(options: MainOptions) {
         workspace:workspace?{...(workspace.scope.filePolicy?{readableFolders:workspace.scope.filePolicy.readableRoots,writableFolders:workspace.scope.filePolicy.writableRoots,
             extensions:workspace.scope.filePolicy.allowedExtensions}:{}),files:workspace.scope.files.slice(0,40),writableFiles:workspace.scope.writablePaths.slice(0,40),
           checks:workspace.scope.checks.map(({id,description})=>({id,description:firstSentence(description)}))}:undefined })))),
+      section('conversation_modes',()=>modeInstructions()),
+      ...(capacitySnapshot?[section('capacity_recovery',()=>JSON.stringify(capacityHandoffView(capacitySnapshot)))]:[]),
+      section('context_handoff',()=>JSON.stringify({
+        note:'For a long task, save checkpoint_work before the context fills; request_context_handoff (alone in its round) continues the same request in a fresh context.',
+        ...(capacityCounter?(()=>{const planningThreshold=Math.max(1,capacityCounter.budget.hardInputCap-(capacityCounter.budget.policy?.minOutputTokens??capacityCounter.budget.maxTokens)-2048);
+          const measured=inputSnapshot('context-handoff-measure',measuredInput);return {
+          ...(typeof measured==='number'&&!snapshotSections?{inputTokensAtStart:measured}:{}),hardInputCap:capacityCounter.budget.hardInputCap,planningThreshold,
+          ...(snapshotSections?{planningThresholdReached:thresholdReached(planningThreshold)}:{})};})():{})})),
+      ...(routedSnapshot?[section('routed_context',()=>JSON.stringify(routedSnapshot))]:[]),
+      ...(options.projectRouting?[section('project_catalog',()=>JSON.stringify({current:options.project?.id??null,
+        currentRequestCanRoute:(()=>{const request=journal.get<string>(activeKey);return !!request&&options.projectRouting!.canRoute(continuations.input(request)?.rootRequestId??request);})(),
+        projects:options.projectRouting!.projects.map(({id,title})=>({id,title})),note:'route_project moves a self-contained current request to its project before anything is done for it.'}))]:[]),
+      section('continuation',()=>{
+        const request=journal.get<string>(activeKey),plan=request?continuations.input(request):undefined;
+        return plan?JSON.stringify({kind:'host-continuation',rootRequestId:plan.rootRequestId,ordinal:plan.ordinal,
+          ...(plan.withdrawal?{inputWithdrawal:plan.withdrawal,automaticPlans:journal.entries<ContinuationPlan>('continuation:'+binding.workId+':'+plan.rootRequestId+':').filter(p=>!p.withdrawal).length}
+            :plan.change?.context?{contextHandoff:plan.change.context}: {completedMemoryChange:plan.change?.memory??{confirmed:true}}),
+          appliedArtifacts:plan.artifacts,
+          note:'Continue the original request where it stopped. What is listed here is already done; do not repeat it.'}):undefined;
+      }),
     ], tools: [defineTool({
       name:'read_resources',description:'List the models you can delegate to now (blocked ones are left out), modelGuidance on what each is good at, current quota and usage, and the available tools.',
       replay:'safe',executionMode:'sequential',parameters:Type.Object({},{additionalProperties:false}),
@@ -759,6 +766,16 @@ export async function openMain(options: MainOptions) {
           await options.providerUsage!.refresh();authority.assertCurrent(binding);assertPolicy();
         }
         return {output:[{type:'text' as const,text:JSON.stringify(resources(true))}]};}
+    }),defineTool({
+      name:'update_steps',description:'Update the live task checklist shown to the user during multi-step work (3 to 10 concise steps).',
+      replay:'safe',executionMode:'sequential',
+      parameters:Type.Object({steps:Type.Array(Type.Object({
+        title:Type.String({minLength:1,maxLength:120}),
+        status:Type.Union([Type.Literal('pending'),Type.Literal('in_progress'),Type.Literal('done'),Type.Literal('failed')])
+      },{additionalProperties:false}),{minItems:0,maxItems:12})},{additionalProperties:false}),
+      async execute(args){authority.assertCurrent(binding);assertPolicy();
+        liveStreamHub.emit({kind:'steps',workId:binding.workId,steps:args.steps});
+        return {output:[{type:'text' as const,text:JSON.stringify({ok:true,count:args.steps.length})}]};}
     }),...(options.providerUsage?[defineTool({
       name:'refresh_provider_usage',description:'Refresh quota readings when read_resources shows them missing or stale.',
       replay:'safe',executionMode:'sequential',parameters:Type.Object({},{additionalProperties:false}),
@@ -1407,6 +1424,32 @@ export async function openMain(options: MainOptions) {
             prepare:(attempt:WorkerAttempt)=>({prompt:attempt.prompt,applied:[]})}:{})},totalMaxConcurrent);
       registry.install(openRouterTools({runtimeId,authority,worker:routerWorker,sourceEgress,guardResult:guardWorkerResult}));
     }
+    if(options.mcpServers?.length){
+      const serverConfigs=validateMcpServers(options.mcpServers);
+      for(const cfg of serverConfigs){
+        const client=new LocalMcpClient(cfg);
+        scope.onDispose('resource','mcp:'+cfg.id,()=>client.close());
+        const discovered=await client.connect();
+        if(discovered.length){
+          registry.install(defineExtension({
+            name:'mcp:'+cfg.id,
+            tools:discovered.map(spec=>defineTool({
+              name:`mcp_${cfg.id}_${spec.name.replace(/[^A-Za-z0-9_]/g,'_')}`.slice(0,64),
+              description:`[MCP ${cfg.id}] ${spec.description}`,
+              replay:'safe',
+              executionMode:'sequential',
+              parameters:Type.Object({},{additionalProperties:true}),
+              async execute(args){
+                authority.assertCurrent(binding);assertPolicy();
+                const privacy=modes().privacy?{vault,rules:privacyRules}:undefined;
+                const result=await client.callTool(spec.name,args as Record<string,unknown>,{...(privacy?{privacy}:{})});
+                return {output:[{type:'text' as const,text:result.isError?`[MCP error] ${result.text}`:result.text}]};
+              },
+            })),
+          }));
+        }
+      }
+    }
     instructions=mainInstructions(registry.snapshot().tools().map(({tool})=>tool.name));
     // Separate runtime scheduling state per work; authority and spending journals remain shared.
     const durableDirectory=options.isolatedConversationStorage?join(directory,'conversations',work.id):directory;
@@ -1643,6 +1686,8 @@ export async function openMain(options: MainOptions) {
       /** Local Qwen worker calls running in this process; the host keeps the local model up while any run. */
       localWorkersRunning:()=>localWorker?.liveJobs??0,
       outputFiles:()=>{authority.assertCurrent(binding);assertPolicy();return {enabled:!!workspace,items:workspace?.outputFiles(oldPublications(),historyValid)??[]};},
+      workspaceDiffs:()=>{authority.assertCurrent(binding);assertPolicy();return {enabled:!!workspace,items:workspace?.recentDiffs()??[]};},
+      restoreWorkspaceFile:(writeId:string,filePath:string)=>{authority.assertCurrent(binding);assertPolicy();if(!workspace)throw Error('workspace-disabled');return workspace.restoreBackup(writeId,filePath);},
       outputRead:(publicationId:string,fileId:string)=>{authority.assertCurrent(binding);assertPolicy();
         if(!workspace)throw Error('output-files-disabled');return workspace.readOutputFile(publicationId,fileId,oldPublications(),historyValid);},
       refreshProviderUsage:async()=>{authority.assertCurrent(binding);assertPolicy();return options.providerUsage?options.providerUsage.refresh():{enabled:false};},
@@ -1677,7 +1722,7 @@ export async function openMain(options: MainOptions) {
           journal.reconcile(selected,decision);
         }else workers().find(w=>w.attempts().some(a=>a.id===selected))!.reconcile(selected,decision);
       },
-      async run(requestId: string, message: string, signal?: AbortSignal): Promise<MainOutcome> {
+      async run(requestId: string, message: string, signal?: AbortSignal, images?: readonly ImageContentBlock[]): Promise<MainOutcome> {
         if(closing)throw Error('main-closing');
         if (!/^[\w-]{1,120}$/.test(requestId) || !message.trim() || Buffer.byteLength(message)>65536) throw new Error('invalid-main-input');
         if (busy) throw new Error('main-busy');
@@ -1776,7 +1821,8 @@ export async function openMain(options: MainOptions) {
             }
             note=parts.join('\n');journal.fixed(noteKey,{text:note});
           }
-          const submission = await conversation.submit({type:'input',content:message+'\n\n'+note,requestId},ctx);
+          const userContent=images?.length?[{type:'text' as const,text:message+'\n\n'+note},...images]:message+'\n\n'+note;
+          const submission = await conversation.submit({type:'input',content:userContent,requestId},ctx);
           if (signal?.aborted) abort();
           const settled = await Promise.race([submission.wait(ctx),handoffFailure,...(capacityFailure?[capacityFailure]:[])]);
           settledReceipt=String(settled.id);
