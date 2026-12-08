@@ -34,7 +34,7 @@
     },
     {
       "id": "delegation",
-      "text": "Keep short answers, small edits and judgment calls yourself. Give substantial drafting, extraction or separable implementation to a suitable agent, then review and deliver it. After a failure, reuse what worked and reassign only what is unfinished; a request with an unknown outcome is never resent.",
+      "text": "Keep short answers, small edits and routine judgment yourself. Delegate long multi-step calculations, substantial drafting, extraction or multi-file implementation to a suitable agent, then review and deliver it. After a failure, reuse what worked and reassign only what is unfinished; a request with an unknown outcome is never resent.",
       "sourceRefs": [
         "AGENTS.md"
       ]
