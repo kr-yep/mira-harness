@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "updatedAt": "2026-12-09",
-  "note": "Loose-leaf task routing sheet: swap models or route preferences here without editing workflow docs. OpenRouter is used only when explicitly configured; never automatic paid fallback.",
+  "note": "Loose-leaf task routing sheet: swap models or route preferences here without editing workflow docs. Role split: ask_advisor (Claude-first) settles unsettled architecture/non-goals; pi-agent (GPT) executes multi-file/boundary-heavy implementation without speculative defensive bloat; Gemini (agy-review) leads cross-vendor review to catch defects and trim bloat. OpenRouter is used only when explicitly configured; never automatic paid fallback.",
   "ecoPolicy": {
     "conserveBandPercent": 20,
     "rule": "When a subscription vendor enters 'conserve' (remaining within reserve+20%), prefer abundant routes or local/configured-eco routes for routine work and save the conserving vendor for high-stakes review or hard tasks."
@@ -49,7 +49,7 @@
     },
     {
       "id": "multi-file-code",
-      "label": "跨檔寫程式、除錯、跑測試",
+      "label": "跨檔寫程式、除錯、跑測試（架構未定先 ask_advisor 拍板；派 pi-agent 須明列非目標且禁疊甲）",
       "primary": "pi-agent",
       "ecoFallback": "agy",
       "escalation": "claude-agent",
