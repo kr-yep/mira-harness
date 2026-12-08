@@ -5,7 +5,7 @@ import {type Models,type ModelThinkingLevel,type Context,type SimpleStreamOption
 import {Type} from 'typebox';
 import { BACKGROUND_CONTEXT as ctx } from '@earendil-works/chord/context';
 import {askAdvisor,advisorSeats,MAX_ADVISOR_QUESTION_CHARS,type AdviceRecord} from './ask-advisor.ts';
-import {startDiscussion,critiqueDiscussion,finishDiscussion,anonymousView,MAX_QUESTION_CHARS,type Discussant,type DiscussionRecord} from './discussion.ts';
+import {startDiscussion,critiqueDiscussion,finishDiscussion,anonymousView,MAX_QUESTION_CHARS,type Discussant,type DiscussionPin,type DiscussionRecord,type DiscussionReply} from './discussion.ts';
 import {randomBytes} from 'node:crypto';
 import {PrivacyVault,findPrivate,type PrivacyRules,type VaultEntry} from '../privacy/privacy-filter.ts';
 import type {PromptEgress} from '../delegation/subscription-worker.ts';
@@ -27,7 +27,7 @@ import {isLocalMainModel} from '../providers/local-main-connection.ts';
 import {liveStreamHub} from '../host/live-stream.ts';
 import {LocalMcpClient,validateMcpServers,type McpServerConfig} from '../mcp/mcp-client.ts';
 import {localWorkerTools} from '../delegation/local-worker-tools.ts';
-import type { WorkerAttempt, SubscriptionWorker } from '../delegation/subscription-worker.ts';
+import type { WorkerAttempt, WorkerResult, SubscriptionWorker } from '../delegation/subscription-worker.ts';
 import { MainJournal, digest, type MainGrant, type MainAuth } from './main-journal.ts';
 import {mainRequestBudgetExtension,captureTurnBudget,resolveBudgetPolicy,capturesTurnBudget,type Budget} from '../usage/main-request-budget.ts';
 import { type AgyInput, type AgyResult } from '../delegation/agy-process.ts';
@@ -160,6 +160,20 @@ function sourceBytes(source: MainSource): Buffer {
   return content;
 }
 function sourceText(source:MainSource):string{return sourceBytes(source).toString('utf8');}
+
+const WITHHELD_CREDENTIAL='[withheld: looks like a password or key]';
+function scrubCredentials(text:string):string{
+  let inPrivateKey=false;
+  return text.split('\n').map(line=>{
+    if(/-----BEGIN [A-Z ]*PRIVATE KEY-----/i.test(line))inPrivateKey=true;
+    const withheld=inPrivateKey||looksLikeCredential(line)||findPrivate(line,{terms:[]}).some(f=>f.kind==='secret');
+    if(/-----END [A-Z ]*PRIVATE KEY-----/i.test(line))inPrivateKey=false;
+    return withheld?WITHHELD_CREDENTIAL:line;
+  }).join('\n');
+}
+
+const executionUnstopped=(result?:WorkerResult)=>!!result?.localExecution&&result.localExecution.state!=='stopped';
+const outcomeUnknown=(state:string,result?:WorkerResult)=>['pending','running','unconfirmed'].includes(state)||executionUnstopped(result);
 /** The reply text of an assistant message. Qwen sometimes writes the answer, thinks, then writes it again; only the text
  * after the last thinking block counts when it is not empty, otherwise all text parts are joined. */
 export function answerText(content:readonly {type:string;text?:string}[]):string{
@@ -279,16 +293,22 @@ export async function openMain(options: MainOptions) {
   const vaultKey='privacy-vault:'+work.id;
   const vault=new PrivacyVault({load:()=>journal.get<VaultEntry[]>(vaultKey),save:v=>journal.put(vaultKey,v)});
   const taskPrefs=new TaskPreferenceTracker({load:()=>journal.get<TaskPreferenceState>('task-route-prefs'),save:s=>journal.put('task-route-prefs',s)});
-  /** Snapshots for sends that must share one decision (every seat of a discussion round). */
-  const privacySnapshot=new Map<string,boolean>();
-  type PrivacyDecision={on:boolean;promptHash?:string;masked?:string;count?:number};
+  const privacySnapshot=new Map<string,{on:boolean;packetMasked?:number}>();
+  const lockPrivacy=(key:string,inherit=false)=>{
+    const stored=journal.get<boolean>(key);
+    if(stored!==undefined)return stored;
+    const on=inherit||modes().privacy;journal.put(key,on);return on;
+  };
+  type PrivacyDecision={on:boolean;promptHash?:string;masked?:string;count?:number;scrubbed?:true};
   /** Recorded on the attempt's first send. Replay keeps it: masked stays masked (same fingerprint), and an attempt first
    * sent unmasked is refused once privacy is on rather than re-sent in the clear. A continuation inherits its parent's
    * decision: a worker conversation is never half masked (the provider would hold both forms), and one started in the
    * clear cannot be continued after privacy is switched on. */
   const privacyDecision=(attempt:Pick<WorkerAttempt,'id'|'previousRequestId'>):PrivacyDecision=>{
     const key='privacy-attempt:'+attempt.id,stored=journal.get<PrivacyDecision|true>(key);
-    const now=privacySnapshot.get(attempt.id)??modes().privacy;
+    const current=modes().privacy,snapshot=privacySnapshot.get(attempt.id);
+    if(snapshot?.on===false&&current)throw Error('privacy-mode-switched-on: this packet was prepared without privacy mode; start a new request');
+    const now=snapshot?.on??current;
     if(stored!==undefined){const d=stored===true?{on:true}:stored;
       if(!d.on&&now)throw Error('privacy-mode-switched-on: this send was first prepared without privacy mode; start a new request instead of replaying it');
       return d;}
@@ -300,16 +320,35 @@ export async function openMain(options: MainOptions) {
   };
   const privacyOn=(attempt:Pick<WorkerAttempt,'id'|'previousRequestId'>)=>privacyDecision(attempt).on;
   const restoreOnly=(text:string)=>vault.restore(text);
+  const restoreReview:PromptEgress['restore']=(text)=>{
+    if(!vault.size&&!/private/i.test(text))return {text,unknown:[]};
+    const spans:{start:number;end:number}[]=[];
+    const verdict=parseReviewVerdict(text,spans);
+    if(!verdict)return {text,unknown:[]};
+    let prose='',end=0;
+    for(const span of spans){prose+=text.slice(end,span.start);end=span.end;}
+    prose+=text.slice(end);
+    const preamble=vault.restore(prose.trim().replace(/(?:^|\n)\s*```(?:json)?\s*(?=\n|$)/gi,'').trim());
+    const feedback=vault.restore(verdict.feedback),unknown=[...new Set([...preamble.unknown,...feedback.unknown])];
+    const note=unknown.length?'[host privacy note: the reply used placeholders this conversation never issued, left as written: '+unknown.slice(0,10).join(', ')+']':'';
+    return {text:[preamble.text,note,JSON.stringify({verdict:verdict.verdict,feedback:feedback.text})].filter(Boolean).join('\n'),
+      unknown,structured:true};
+  };
   const privacyEgress=(attempt:WorkerAttempt,prompt:string):PromptEgress|undefined=>{
     const d=privacyDecision(attempt);
-    // Off: still restore, so a placeholder a provider remembers from an earlier masked turn comes back as the value.
-    if(!d.on)return vault.size?{prompt,masked:0,restore:restoreOnly}:undefined;
+    const restore=attempt.role==='reviewer'?restoreReview:restoreOnly;
     const hash=digest(prompt);
-    if(d.promptHash===hash&&d.masked!==undefined)return {prompt:d.masked,masked:d.count??0,restore:restoreOnly};
+    if(d.promptHash===hash&&d.masked!==undefined){
+      // Older prepared prompts can be replayed as written only when they already pass the credential scrub.
+      if(!d.scrubbed&&scrubCredentials(d.masked)!==d.masked)throw Error('privacy-attempt-credential-prompt-changed');
+      return {prompt:d.masked,masked:d.count??0,restore};
+    }
     if(d.promptHash!==undefined)throw Error('privacy-attempt-prompt-changed');
-    const masked=vault.mask(prompt,privacyRules);
-    journal.put('privacy-attempt:'+attempt.id,{on:true,promptHash:hash,masked:masked.text,count:masked.masked});
-    return {prompt:masked.text,masked:masked.masked,restore:restoreOnly};};
+    const packetMasked=privacySnapshot.get(attempt.id)?.packetMasked;
+    const safe=packetMasked===undefined?scrubCredentials(prompt):prompt;
+    const masked=d.on&&packetMasked===undefined?vault.mask(safe,privacyRules):{text:safe,masked:packetMasked??0};
+    journal.put('privacy-attempt:'+attempt.id,{on:d.on,promptHash:hash,masked:masked.text,count:masked.masked,scrubbed:true});
+    return {prompt:masked.text,masked:masked.masked,restore};};
   /** Routes without masking (OpenRouter's public packet route): refused while privacy is on. */
   const privacyRefuse=(route:string)=>(attempt:WorkerAttempt,prompt:string):PromptEgress|undefined=>{
     if(privacyOn(attempt))throw Error('privacy-mode-route-not-masked: '+route+' is not available while privacy mode is on');
@@ -1023,26 +1062,44 @@ export async function openMain(options: MainOptions) {
       +'draftedBy, when present, is the host\'s own record of which route and model wrote the candidate; treat it as settled. '
       +'End with one line of JSON: {"verdict":"approved"|"changes-requested","feedback":"<numbered defects with direct fixes, or empty>"}.\n\n';
     type ReviewerEntry={route:string;model:string;family:Family;prefix:string;kind:AgentRouteConfig['kind'];worker:ReturnType<typeof createAgentWorker>};
-    /** One reviewer call; any failure is "unavailable", which moves the chain to the next reviewer. */
-    const reviewDispatch=(entry:ReviewerEntry,body:Record<string,unknown>,seed:unknown)=>async(signal?:AbortSignal):Promise<ReviewVerdict>=>{
+    const recordedReview=(entry:ReviewerEntry,id:string):ReviewVerdict|undefined=>{
+      const row=entry.worker.recorded(id,binding.workId);
+      if(!row)return;
+      const {route,model}=entry,identity={requestId:id,route,model:typeof row.metadata.model==='string'?row.metadata.model:model};
+      if(outcomeUnknown(row.state,row.result))return {state:'unavailable',...identity,reason:'earlier-review-outcome-unknown',stopChain:true} satisfies ReviewVerdict;
+      const verdict=row.state==='completed'&&typeof row.result?.response==='string'?parseReviewVerdict(row.result.response):undefined;
+      return (verdict?{state:verdict.verdict,...identity,feedback:verdict.feedback}
+        :{state:'unavailable',...identity,reason:row.state==='completed'?'review-verdict-unparsed':row.result?.reason??row.state}) satisfies ReviewVerdict;
+    };
+    const withPrivacySnapshot=async<T>(id:string,privacy:{on:boolean;packetMasked?:number},dispatch:()=>Promise<T>)=>{
+      privacySnapshot.set(id,privacy);
+      try{return await dispatch();}finally{privacySnapshot.delete(id);}
+    };
+    /** One reviewer call. An outcome with unconfirmed termination stops the chain. */
+    const reviewDispatch=(entry:ReviewerEntry,prompt:string,seedHash:string,privacy:{on:boolean;packetMasked:number})=>async(signal?:AbortSignal):Promise<ReviewVerdict>=>{
       const {route,model}=entry;
       const startedAt=Date.now();
-      let dispatchId=entry.prefix+digest(seed);
+      const id=entry.prefix+seedHash;
       try{
-        const id=dispatchId;
-        const prompt=REVIEW_PROMPT+JSON.stringify(body);
         if(Buffer.byteLength(prompt)>256*1024)throw Error('review-packet-too-large: complete task, report, checks and candidates exceed 256 KiB; no review sent');
-        await options.quotaReserve?.assert(agentQuotaRoute(entry.kind,model));
+        const recorded=recordedReview(entry,id);
+        if(recorded)return recorded;
+        assertNotPaidFallback(model);
+        await reserveChecked(agentQuotaRoute(entry.kind,model));
+        signal?.throwIfAborted();
+        const afterReserve=recordedReview(entry,id);
+        if(afterReserve)return afterReserve;
         liveStreamHub.recordDispatch(binding.workId,{id,route,model,role:'跨廠審查',state:'running',startedAt});
-        const result=await entry.worker.dispatch({id,binding,model,prompt,role:'reviewer'},signal);
+        const result=await withPrivacySnapshot(id,privacy,()=>entry.worker.dispatch({id,binding,model,prompt,role:'reviewer'},signal));
         // A reviewer is tool-less, so a stopped process has no effect left but its usage. Record that as sent-unknown (the
         // same request is still never resent) so one aborted review does not block every later review on that route
         // (2026-11-30 ablation run: after one aborted local review, every later one failed worker-pool-needs-reconciliation).
         if(result.state==='unconfirmed'&&result.localExecution?.state==='stopped')
           try{entry.worker.reconcile(id,{outcome:'sent-unknown',executionStopped:true,evidence:'automatic: tool-less reviewer; its process stopped ('+(result.reason??'unconfirmed')+'); usage stays unknown'});}catch{/* already reconciled */}
-        if(result.state!=='completed'||typeof result.response!=='string'){
+        const stopChain=executionUnstopped(result)||(result.state==='unconfirmed'&&result.localExecution?.state!=='stopped');
+        if(stopChain||result.state!=='completed'||typeof result.response!=='string'){
           liveStreamHub.recordDispatch(binding.workId,{id,route,model,role:'跨廠審查',state:'failed',reason:result.reason??result.state,startedAt,finishedAt:Date.now()});
-          return {state:'unavailable',requestId:id,route,model,reason:result.reason??result.state};
+          return {state:'unavailable',requestId:id,route,model,reason:result.reason??result.state,...(stopChain?{stopChain:true}:{})};
         }
         const verdict=parseReviewVerdict(result.response);
         if(!verdict){
@@ -1052,8 +1109,10 @@ export async function openMain(options: MainOptions) {
         liveStreamHub.recordDispatch(binding.workId,{id,route,model,role:'跨廠審查',state:'completed',reason:verdict.verdict,startedAt,finishedAt:Date.now()});
         return {state:verdict.verdict,requestId:id,route,model,feedback:verdict.feedback};
       }catch(error){
+        const recorded=recordedReview(entry,id);
+        if(recorded)return recorded;
         const reason=String((error as Error)?.message??error).slice(0,300);
-        liveStreamHub.recordDispatch(binding.workId,{id:dispatchId,route,model,role:'跨廠審查',state:'failed',reason,startedAt,finishedAt:Date.now()});
+        liveStreamHub.recordDispatch(binding.workId,{id,route,model,role:'跨廠審查',state:'failed',reason,startedAt,finishedAt:Date.now()});
         return {state:'unavailable',route,model,reason};
       }
     };
@@ -1080,6 +1139,35 @@ export async function openMain(options: MainOptions) {
         const model=byStrength(a.config.grant.models,strength);
         return {route:a.config.route,model,family:routeFamily(a.config.kind,model)!,prefix:a.prefix,kind:a.config.kind,worker:a.worker};
       });
+    const reviewPacket=async(body:Record<string,unknown>,seed:unknown,entries:ReviewerEntry[],
+      args:{drafters:ReadonlySet<Family>;order?:readonly Family[];signal?:AbortSignal},
+      history:unknown[]=[]):Promise<ChainVerdict>=>{
+      const seedHash=digest(seed),hashes=[...history.map(s=>digest(s)),seedHash];
+      const drafterFamilies=FAMILIES.filter(f=>args.drafters.has(f));
+      if(args.signal?.aborted)return {state:'unavailable',reason:'review-aborted',drafterFamilies,skipped:[]};
+      const recorded=entries.flatMap(entry=>hashes.map(hash=>({entry,verdict:recordedReview(entry,entry.prefix+hash)})));
+      const previous=recorded.find(r=>r.verdict?.state==='changes-requested')??recorded.find(r=>r.verdict?.state==='approved')
+        ??recorded.find(r=>r.verdict?.stopChain);
+      if(previous?.verdict){
+        const {entry,verdict}=previous;
+        return {...verdict,reviewerFamily:entry.family,sameFamily:args.drafters.has(entry.family),drafterFamilies,skipped:[]};
+      }
+      const on=lockPrivacy('privacy-chain:'+seedHash);
+      let packetMasked=0;
+      const prepare=(value:unknown):unknown=>{
+        if(typeof value==='string'){
+          const safe=scrubCredentials(value);
+          if(!on)return safe;
+          const masked=vault.mask(safe,privacyRules);packetMasked+=masked.masked;return masked.text;
+        }
+        if(Array.isArray(value))return value.map(prepare);
+        if(value&&typeof value==='object')return Object.fromEntries(Object.entries(value).map(([k,v])=>[k,prepare(v)]));
+        return value;
+      };
+      const prompt=REVIEW_PROMPT+JSON.stringify(prepare(body));
+      return runReviewChain({...args,reviewers:entries.map(e=>({family:e.family,route:e.route,model:e.model,
+        run:reviewDispatch(e,prompt,seedHash,{on,packetMasked})}))});
+    };
     /** The review step of every workspace write (write_files, edit_files, apply_agent_files, document images), run after
      * the checks passed on a temporary copy and before anything is written. */
     const reviewWrite=async(input:WriteReviewInput):Promise<WriteReviewOutcome>=>{
@@ -1107,34 +1195,31 @@ export async function openMain(options: MainOptions) {
       if(!required)return {ok:true};
       const approved=same.find(r=>r.state==='approved'&&seenEnough(r));
       if(approved){pointLatest(key,'approved',approved.requestId);return {ok:true,review:{state:'approved',alreadyReviewed:approved.requestId,reviewer:verdictView(approved)}};}
-      // Credentials never leave the machine: a line of the owner's message that looks like a password or key is withheld from the reviewer.
-      const safe=(text:string)=>text.split('\n').map(line=>looksLikeCredential(line)?'[withheld: looks like a password or key]':line).join('\n');
       // The task is the owner's current message. Earlier messages are context only: a reviewer that took them as the task
       // rejected an English list for not being the Chinese list of the turn before (real run 2026-11-30).
       const recent=ownerTurns().slice(-3);
-      const task={currentRequest:safe(recent.at(-1)?.message??''),
-        ...(recent.length>1?{earlierMessagesForContextOnly:recent.slice(0,-1).map(t=>safe(t.message))}:{})};
+      const reviewTask=(prepare:(text:string)=>string)=>({currentRequest:prepare(recent.at(-1)?.message??''),
+        ...(recent.length>1?{earlierMessagesForContextOnly:recent.slice(0,-1).map(t=>prepare(t.message))}:{})});
+      // Keep existing receipt and retry hashes readable across the egress change.
+      const task=reviewTask(text=>text.split('\n').map(line=>looksLikeCredential(line)?WITHHELD_CREDENTIAL:line).join('\n'));
       const unseen=[...binary];
       // Source files are read by the host now (never taken from Main's text), so a reviewer can check a derived document
       // against its inputs; a missing or non-UTF-8 source fails the call before any reviewer runs.
       const sourceFiles=(input.sources??[]).map(path=>{const s=workspace!.workerSource(path);return {path:s.path,content:s.content};});
       const changes=input.changes.map(c=>({path:c.path,created:c.beforeHash===null,...(c.before!==undefined&&c.before!==null?{before:c.before}:{}),
         ...(c.after!==undefined?{after:c.after}:{}),...(c.omitted?{omitted:c.omitted}:{})}));
-      const body={task,mainNote:input.note??null,hostChecks:input.checks.map(id=>({id,result:'passed'})),changes,
+      const body={task:reviewTask(text=>text),mainNote:input.note??null,hostChecks:input.checks.map(id=>({id,result:'passed'})),changes,
         ...(sourceFiles.length?{sourceFiles}:{}),
         ...(unseen.length?{unseenByReviewer:{paths:unseen,note:'Binary content is not shown. Judge only what you can see and name these files as unreviewed in your feedback.'}}:{})};
       const content=digest({after,task,note:input.note??'',sources:sourceFiles.map(s=>[s.path,digest(s.content)])});
       // A new attempt for the same content only after every earlier one ended with no reviewer available; a reviewer whose
       // earlier attempt for it may still be running or has an unknown outcome is not asked again.
       const retry=journal.entries<{content?:string}>(key+':unavailable:').filter(r=>r.content===content).length;
-      const seed=(n:number)=>({main:'write',revision:binding.revision,content,retry:n});
-      const pool=reviewerPool().map(e=>{
-        const earlier=new Set(Array.from({length:retry},(_,n)=>e.prefix+digest(seed(n))));
-        const open=e.worker.attempts().some(a=>earlier.has(a.id)&&['pending','running','unconfirmed'].includes(a.state));
-        return {family:e.family,route:e.route,model:e.model,run:open?async():Promise<ReviewVerdict>=>({state:'unavailable',route:e.route,model:e.model,reason:'earlier-review-outcome-unknown'})
-          :reviewDispatch(e,body,seed(retry))};
-      });
-      const chain=await runReviewChain({drafters:drafterFamilies(),order:reviewPolicy.order,signal:input.signal,reviewers:pool});
+      const legacySeed=(n:number)=>({main:'write',revision:binding.revision,content,retry:n});
+      const seed=(n:number)=>({...legacySeed(n),workId:binding.workId});
+      const history=Array.from({length:retry+1},(_,n)=>n===retry?[legacySeed(n)]:[legacySeed(n),seed(n)]).flat();
+      const chain=await reviewPacket(body,seed(retry),reviewerPool(),
+        {drafters:drafterFamilies(),order:reviewPolicy.order,signal:input.signal},history);
       settleReview(key,chain,{taskHash:digest(task),kind:'write',files:after,drafter:input.drafter,unseen,content});
       authority.assertCurrent(binding);
       const reviewer=chain.route?{route:chain.route,model:chain.model,vendor:chain.reviewerFamily??null,...(chain.sameFamily?{label:'同家審查'}:{})}:null;
@@ -1271,8 +1356,8 @@ export async function openMain(options: MainOptions) {
           // the drafter to prove which model or route it ran on.
           const body={task:ctx.task,draftedBy:{route:config.route,model:drafterModel??null},drafterReport:ctx.response,hostChecks:ctx.checks,candidateFiles:files};
           const entries=pinned?[pinned]:reviewerPool();
-          let chain=await runReviewChain({drafters:new Set([family??pinned!.family]),order:pinned?FAMILIES:reviewPolicy!.order,signal:ctx.signal,
-            reviewers:entries.map(e=>({family:e.family,route:e.route,model:e.model,run:reviewDispatch(e,body,seed)}))});
+          let chain=await reviewPacket(body,seed,entries,
+            {drafters:new Set([family??pinned!.family]),order:pinned?FAMILIES:reviewPolicy!.order,signal:ctx.signal});
           // A legacy pinned reviewer runs whatever the families; record only what is actually known.
           if(pinned)chain={...chain,reviewerFamily:pinnedFamily,sameFamily:family&&pinnedFamily?family===pinnedFamily:undefined,drafterFamilies:family?[family]:[]};
           settleReview(reviewKey,chain,{taskHash,kind:'snapshot',files:fileMap,drafter:config.route,attemptId:ctx.requestId,unseen});
@@ -1292,7 +1377,8 @@ export async function openMain(options: MainOptions) {
           ...(options.providerUsage?.cachePath&&options.providerUsage?.policy&&options.quotaReserve?{quotaGate:{cachePath:options.providerUsage.cachePath,maxUsedPercent:options.quotaReserve.maxUsedPercent,maxAgeMs:options.providerUsage.policy.maxAgeMs}}:{}),
           ...(config.kind!=='local'&&!isOneShotRoute(config.route)?{privacy:privacyChild}:{}),
           settings:{totalMaxConcurrent,ownerWorkId:binding.workId,...quotaCleared(m=>agentQuotaRoute(config.kind,m)),
-            ...(config.kind!=='local'?{egress:privacyEgress,followUp:privacyFollowUp,...(isOneShotRoute(config.route)?{}:{sourceGate:privacySourceGate})}:{}),
+            ...(config.kind!=='local'||isReviewRoute(config.route)?{egress:privacyEgress}:{}),
+            ...(config.kind!=='local'?{followUp:privacyFollowUp,...(isOneShotRoute(config.route)?{}:{sourceGate:privacySourceGate})}:{}),
             ...(documents&&config.kind==='pi'?{nativePages:(id:string,sent:ReadonlySet<string>)=>{
               const manifest=journal.get<PageManifest>(pageKey(id));
               if(!manifest)return [];
@@ -1383,45 +1469,63 @@ export async function openMain(options: MainOptions) {
       }
       return [...byFamily.entries()].map(([family,raw])=>{
         const candidates=[...raw].sort((a,b)=>Number(a.config.kind==='agy')-Number(b.config.kind==='agy'));
-        const primary=candidates[0]!,primaryModel=byStrength(primary.config.grant.models,strength);
-        return {family,route:primary.config.route,model:primaryModel,ask:async(prompt:string,key:string,signal?:AbortSignal)=>{
-          // Replay idempotency: if any candidate in this vendor seat already recorded an attempt for this key,
-          // reuse its completed answer or refuse to start another route while an earlier outcome is live/unknown.
+        const modelFor=(a:typeof candidates[number])=>byStrength(a.config.grant.models,strength);
+        const primary=candidates[0]!;
+        const storedReply=(key:string,pin?:DiscussionPin):DiscussionReply|undefined=>{
+          let blocked:DiscussionReply|undefined;
+          let answer:DiscussionReply|undefined;
           for(const a of candidates){
             const id=a.prefix+digest(key);
-            const existing=a.worker.attempts().find(x=>x.id===id);
+            const existing=a.worker.recorded(id,binding.workId);
             if(!existing)continue;
-            const model=byStrength(a.config.grant.models,strength);
-            if(existing.state==='completed'){
-              const stored=a.worker.inspect(id).result;
-              if(typeof stored?.response==='string'&&stored.response.trim())
-                return {state:'answered' as const,text:stored.response,route:a.config.route,model};
+            if(outcomeUnknown(existing.state,existing.result))
+              return {state:'unavailable',reason:'earlier-discussion-outcome-unknown',stopFallback:true};
+            if(existing.state!=='completed')continue;
+            const model=existing.metadata?.model;
+            if(model!==modelFor(a)||(pin&&(a.config.route!==pin.route||model!==pin.model))){
+              blocked??={state:'unavailable',reason:pin?'round1-model-unavailable':'earlier-discussion-model-mismatch',stopFallback:true};
+              continue;
             }
-            if(['pending','running','unconfirmed'].includes(existing.state))
-              return {state:'unavailable' as const,reason:'earlier-discussion-outcome-unknown'};
+            const text=existing.result?.response;
+            if(typeof text==='string'&&text.trim())answer??={state:'answered',text,route:a.config.route,model};
           }
+          return answer??blocked;
+        };
+        return {family,route:primary.config.route,model:modelFor(primary),existing:async key=>storedReply(key),
+          ask:async(prompt:string,key:string,signal?:AbortSignal,pin?:DiscussionPin)=>{
+          const selected=pin?candidates.filter(a=>a.config.route===pin.route&&modelFor(a)===pin.model):candidates;
+          if(!selected.length)return {state:'unavailable',reason:'round1-model-unavailable'};
+          const previous=storedReply(key,pin);
+          if(previous)return previous;
           const tried:{vendor:Family;model:string;reason:string}[]=[];
           let lastReason='unavailable';
-          for(const a of candidates){
-            const model=byStrength(a.config.grant.models,strength);
+          for(const a of selected){
+            const model=modelFor(a);
             const id=a.prefix+digest(key);
             try{
-              await options.quotaReserve?.assert(agentQuotaRoute(a.config.kind,model));
-              privacySnapshot.set(id,privacy);
-              const result=await a.worker.dispatch({id,binding,model,prompt,role:'discussant'},signal);
+              signal?.throwIfAborted();
+              assertNotPaidFallback(model);
+              await reserveChecked(agentQuotaRoute(a.config.kind,model));
+              signal?.throwIfAborted();
+              const afterReserve=storedReply(key,pin);
+              if(afterReserve)return afterReserve;
+              const result=await withPrivacySnapshot(id,{on:privacy},()=>a.worker.dispatch({id,binding,model,prompt,role:'discussant'},signal));
               // A tool-less seat whose process has stopped has no effect left but its usage. Record that as sent-unknown (usage
               // stays unknown, never free) so one failed seat does not hold this vendor or Main's continuation for the owner.
-              if(result.state==='unconfirmed'){
-                if(result.localExecution?.state==='stopped')
-                  try{a.worker.reconcile(id,{outcome:'sent-unknown',executionStopped:true,evidence:'automatic: tool-less discussion seat; its process stopped ('+(result.reason??'unconfirmed')+'); usage stays unknown'});}catch{/* already reconciled */}
-                else
-                  // Process stop was NOT confirmed (e.g. termination-unknown): never dispatch a fallback while the primary may still be running.
-                  return {state:'unavailable' as const,reason:result.reason??'unconfirmed',...(tried.length?{tried:[...tried,{vendor:family,model,reason:result.reason??'unconfirmed'}]}:{})};
+              if(executionUnstopped(result)||(result.state==='unconfirmed'&&result.localExecution?.state!=='stopped')){
+                const reason=result.reason??result.state;
+                return {state:'unavailable',reason,stopFallback:true,tried:[...tried,{vendor:family,model,reason}]};
               }
+              if(result.state==='unconfirmed')
+                try{a.worker.reconcile(id,{outcome:'sent-unknown',executionStopped:true,evidence:'automatic: tool-less discussion seat; its process stopped ('+(result.reason??'unconfirmed')+'); usage stays unknown'});}catch{/* already reconciled */}
               if(result.state==='completed'&&typeof result.response==='string'&&result.response.trim())
                 return {state:'answered' as const,text:result.response,route:a.config.route,model,...(tried.length?{tried}:{})};
               lastReason=result.state==='completed'?'empty-answer':(result.reason??result.state);
-            }catch(error){lastReason=String((error as Error)?.message??error).slice(0,300);}
+            }catch(error){
+              const recorded=storedReply(key,pin);
+              if(recorded)return recorded;
+              lastReason=String((error as Error)?.message??error).slice(0,300);
+            }
             if(signal?.aborted)return {state:'unavailable' as const,reason:lastReason,...(tried.length?{tried}:{})};
             tried.push({vendor:family,model,reason:lastReason});
           }
@@ -1431,7 +1535,7 @@ export async function openMain(options: MainOptions) {
     };
     discussionAvailable=()=>discussants().length>=2;
     // ask_advisor (owner 2026-11-30): one question to one strong model of another vendor, on the discussion seats.
-    const advisorPool=(vendor?:Family,strength:Strength='standard')=>advisorSeats(discussants(modes().privacy,strength),modelFamily(options.grant.provider,mainModel),vendor);
+    const advisorPool=(vendor?:Family,strength:Strength='standard',privacy=modes().privacy)=>advisorSeats(discussants(privacy,strength),modelFamily(options.grant.provider,mainModel),vendor);
     advisorAvailable=()=>advisorPool().length>0;
     if(advisorAvailable()){
       registry.install(defineExtension({name:'mira-advisor',tools:[defineTool({
@@ -1448,10 +1552,10 @@ export async function openMain(options: MainOptions) {
           const key='advice:'+work.id+':'+digest({runtimeId,task:api.taskId});
           let record=journal.get<AdviceRecord>(key);
           if(!record){
-            const seats=advisorPool(args.vendor,args.strength??'standard');
+            const seats=advisorPool(args.vendor,args.strength??'standard',lockPrivacy('advisor-privacy:'+key));
             if(!seats.length)throw Error('advisor-vendor-not-configured');
             record=await askAdvisor({question:args.question,why:args.why,seats,key,now:Date.now(),signal:context.abortSignal});
-            journal.put(key,record);
+            context.abortSignal?.throwIfAborted();journal.put(key,record);
           }
           return {output:[{type:'text' as const,text:JSON.stringify(record.answer
             ?{model:record.answer.model,vendor:record.answer.vendor,answer:record.answer.text,...(record.tried.length?{unavailable:record.tried}:{})}
@@ -1483,9 +1587,12 @@ export async function openMain(options: MainOptions) {
             const n=tries&&!record?tries.tries:(tries?.tries??0)+1;
             const id='disc-'+digest({work:work.id,revision:binding.revision,question:args.question,try:n,...(request?{request}:{})}).slice(0,24);
             journal.put(questionKey,{id,tries:n});
-            const strength:Strength=args.strength??'standard';journal.put('discussion-strength:'+id,strength);
+            const strengthKey='discussion-strength:'+id;
+            const strength=journal.get<Strength>(strengthKey)??args.strength??'standard';
+            journal.put(strengthKey,strength);
             record=await startDiscussion({id,seed:randomBytes(16).toString('hex'),question:args.question,reason:args.reason,
-              participants:discussants(modes().privacy,strength),now:Date.now(),signal:context.abortSignal});
+              participants:discussants(lockPrivacy('discussion-privacy:'+id),strength),now:Date.now(),signal:context.abortSignal});
+            context.abortSignal?.throwIfAborted();
             authority.assertCurrent(binding);journal.put(recordKey(id),record);}
           const view=anonymousView(record);
           return reply({state:view.answers.length>=2?'discussing':'not-enough-answers',...view,
@@ -1499,8 +1606,12 @@ export async function openMain(options: MainOptions) {
           conflicts:Type.Array(Type.String({minLength:1,maxLength:600}),{minItems:1,maxItems:8,description:'The specific claims the answers disagree on.'})},{additionalProperties:false}),
         async execute(args,_api,context){authority.assertCurrent(binding);assertPolicy();assertOn();
           let record=load(args.discussionId);
-          if(!record.critique){record=await critiqueDiscussion(record,{conflicts:args.conflicts,
-            participants:discussants(modes().privacy,journal.get<Strength>('discussion-strength:'+record.id)??'standard'),signal:context.abortSignal});
+          if(!record.critique){
+            const privacyKey='discussion-privacy:'+record.id;
+            record=await critiqueDiscussion(record,{conflicts:args.conflicts,
+              participants:discussants(lockPrivacy(privacyKey+':2',journal.get<boolean>(privacyKey)),journal.get<Strength>('discussion-strength:'+record.id)??'standard'),
+              signal:context.abortSignal});
+            context.abortSignal?.throwIfAborted();
             authority.assertCurrent(binding);journal.put(recordKey(record.id),record);}
           return reply({state:'critiqued',...anonymousView(record),next:'Select one answer by its evidence and call finish_discussion.'});}
       }),defineTool({

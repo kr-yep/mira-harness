@@ -356,6 +356,7 @@ export class WorkspaceFiles {
     this.authority.withWriteFence(this.binding,()=>{
       for(const c of changes)if(this.hashAt(c.path)!==c.currentHash)
         throw Error(`changed-on-disk: ${c.path} changed while the checks or review ran; nothing was written`);
+      o.signal?.throwIfAborted?.();
       for(const c of changes){
         try{
           let backup:string|null=null;

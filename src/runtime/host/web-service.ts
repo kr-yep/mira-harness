@@ -57,7 +57,8 @@ function callCategory(state:string){
 }
 function workerIdentity(w:Record<string,unknown>,currentRevision:number){
   const text=(v:unknown):string|null=>typeof v==='string'&&v.trim()?v:null;
-  const route=['agy','pi','local-openai','openrouter','pi-agent','pi-review','claude-agent','claude-review','agy-claude-review'].includes(String(w.route))?w.route:
+  const route=['agy','pi','local-openai','openrouter','pi-agent','pi-review','claude-agent','claude-review','agy-claude-review',
+    'agy-claude-discuss','agy-discuss','local-review','pi-discuss','claude-discuss'].includes(String(w.route))?w.route:
     w.pool==='local-openai'?'local-openai':w.pool==='openrouter'?'openrouter':String(w.id).startsWith('pi-')?'pi':'agy';
   const revision=typeof w.revision==='number'&&Number.isSafeInteger(w.revision)&&w.revision>0?w.revision:null;
   return {route,requestedModel:text(w.requestedModel),reportedModel:text(w.reportedModel),role:text(w.role),thinking:text(w.thinking),revision,

@@ -20,6 +20,11 @@ const fold=(s:string)=>s.normalize('NFKC').toLowerCase();
 function folded(text:string){
   let out='';const from:number[]=[],to:number[]=[];
   for(let i=0;i<text.length;){
+    const escaped=text[i]==='\\'?text[i+1]:undefined;
+    if(escaped!==undefined&&"ntr\"'\\/".includes(escaped)){
+      out+='ntr'.includes(escaped)?' ':escaped;
+      from.push(i);to.push(i+2);i+=2;continue;
+    }
     const cp=text.codePointAt(i)!,ch=String.fromCodePoint(cp),f=fold(ch);
     for(let k=0;k<f.length;k++){from.push(i);to.push(i+ch.length);}
     out+=f;i+=ch.length;
@@ -85,10 +90,7 @@ export function validatePrivacyRules(value:unknown):PrivacyRules{
 const wordChar=(c:string|undefined)=>!!c&&/[a-z0-9]/.test(c);
 /** Every finding in original-text offsets, overlapping ones merged to the earliest/longest. */
 export function findPrivate(text:string,rules:PrivacyRules):PrivacyFinding[]{
-  // Packets embed file text as JSON strings: \" and \n would otherwise hide 'password = "…"' or a phone number after a
-  // line break. Same-length view: an escaped quote keeps its quote, other escapes become spaces.
-  const scan=text.replace(/\\[ntr"'\\/]/g,m=>m[1]==='"'||m[1]==="'"?' '+m[1]:'  ');
-  const {out,from,to}=folded(scan);
+  const {out,from,to}=folded(text);
   const raw:PrivacyFinding[]=[];
   const span=(kind:string,s:number,e:number)=>{if(e>s)raw.push({kind,start:from[s]!,end:to[e-1]!});};
   for(const term of rules.terms){

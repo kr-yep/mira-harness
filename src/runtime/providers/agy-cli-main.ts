@@ -154,18 +154,22 @@ export function parseAgyCliMainOutput(config:AgyCliMainConfig,stdout:string,tool
       throw Error('agy-cli-main-not-sealed');
     const results=events.filter(event=>event.event==='result');
     if(results.length!==1)throw Error('agy-cli-main-result-count');
+    if(events.indexOf(inits[0]!)>events.indexOf(results[0]!))throw Error('agy-cli-main-not-sealed');
     const result=record(results[0]!.result);
     const u=record(result.usage);
     for(const key of ['input_tokens','output_tokens','thinking_tokens','cache_read_tokens','total_tokens'])if(!integer(u[key]))throw Error('agy-cli-main-usage-unconfirmed');
     const input=u.input_tokens as number,output=u.output_tokens as number,thinking=u.thinking_tokens as number,cacheRead=u.cache_read_tokens as number,total=u.total_tokens as number;
     observed={input_tokens:input,output_tokens:output,thinking_tokens:thinking,cache_read_tokens:cacheRead,total_tokens:total};
+    const cacheWrite=integer(u.cache_write_tokens)?u.cache_write_tokens as number:0;
+    if(integer(u.cache_write_tokens))observed.cache_write_tokens=cacheWrite;
     // Whether input_tokens includes cached tokens is not documented: when cache exceeds input it can only be reported exclusively.
     if(total<output||thinking>total)throw Error('agy-cli-main-usage-unconfirmed');
     if(result.status!=='SUCCESS'||typeof result.response!=='string')throw Error('agy-cli-main-error-result:'+String(result.status));
+    if(typeof result.model==='string'&&result.model!==config.model)throw Error('agy-cli-main-model-mismatch');
     if(Array.isArray(result.denied_actions)&&result.denied_actions.length>0)throw Error('agy-cli-main-denied-action');
     if(result.num_turns!==1)throw Error('agy-cli-main-call-limit-exceeded');
     if(output>maxTokens)throw Error('agy-cli-main-call-limit-exceeded');
-    const usage:Usage={input:cacheRead<=input?input-cacheRead:input,output,cacheRead,cacheWrite:0,totalTokens:Math.max(total,input+output),reasoning:thinking,
+    const usage:Usage={input:cacheRead<=input?input-cacheRead:input,output,cacheRead,cacheWrite,totalTokens:Math.max(total,input+output),reasoning:thinking,
       cost:{input:0,output:0,cacheRead:0,cacheWrite:0,total:0}};
     const reply=replyObject(result.response);
     if(Object.keys(reply).some(key=>!['text','tool_calls'].includes(key)))throw Error('agy-cli-main-unexpected-output-field');

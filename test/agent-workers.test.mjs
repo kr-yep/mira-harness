@@ -81,7 +81,7 @@ test('review snapshot gives non-UTF-8 bytes by hash only and skips secrets files
 });
 
 // Fake Pi rpc child: answers set_auto_retry and each prompt with one assistant turn.
-function fakePi(replies,{provider='openai-codex',model='gpt-6.1-sol',cost={total:0}}={}){
+function fakePi(replies,{provider='openai-codex',model='gpt-6.1-sol',cost={total:0},tools=true}={}){
   const spawned=[];
   const spawnChild=(file,args,options)=>{
     const child=new EventEmitter();child.stdout=new PassThrough();child.stderr=new PassThrough();child.exitCode=null;
@@ -89,7 +89,8 @@ function fakePi(replies,{provider='openai-codex',model='gpt-6.1-sol',cost={total
     child.stdin=new Writable({write(chunk,_e,cb){for(const line of String(chunk).split('\n').filter(Boolean)){const msg=JSON.parse(line);
       if(msg.type==='set_auto_retry')emit({id:msg.id,type:'response',command:'set_auto_retry',success:true});
       if(msg.type==='prompt'){const text=replies.shift()??'done';emit({id:msg.id,type:'response',command:'prompt',success:true});
-        emit({type:'agent_start'});emit({type:'tool_execution_start',toolName:'edit'});emit({type:'tool_execution_end',toolName:'edit',isError:false});
+        emit({type:'agent_start'});
+        if(tools){emit({type:'tool_execution_start',toolName:'edit'});emit({type:'tool_execution_end',toolName:'edit',isError:false});}
         emit({type:'message_end',message:{role:'assistant',provider,model,stopReason:'stop',
           usage:{input:100,output:20,cacheRead:900,cacheWrite:0,totalTokens:1020,cost},content:[{type:'text',text}]}});
         emit({type:'agent_end',messages:[]});emit({type:'agent_settled',aborted:false});}}cb();}});
@@ -158,13 +159,16 @@ test('a pi-agent attempt runs draft, host check, repair and review inside the ch
 test('a reviewer child gets no tools and never starts in the source workspace',async()=>{
   const dir=mkdtempSync(join(tmpdir(),'agent-reviewer-'));const source=join(dir,'src'),state=join(dir,'state');mkdirSync(source);
   const authority=new WorkAuthority(join(dir,'work.sqlite'));authority.create('w');
-  const {spawned,spawnChild}=fakePi(['looks fine {"verdict":"approved","feedback":""}']);
+  const {spawned,spawnChild}=fakePi(['looks fine {"verdict":"approved","feedback":""}'],{tools:false});
   const worker=createAgentWorker({config:{route:'pi-review',kind:'pi',executable:process.execPath,prefixArgs:['C:/pi/cli.js'],stateDir:state,
       grant:{id:'r',maxCalls:2,expiresAt:Date.now()+60000,timeoutMs:60000,cwd:source,models:{'openai-codex/gpt-6.1-sol:medium':'openai'}}},
     filename:join(dir,'agy.sqlite'),authority,approve:()=>true,checks:[],settings:{ownerWorkId:'w'},spawnChild,childLocal:local});
   try{
     const r=await worker.dispatch({id:'pireview-1',binding:{workId:'w',revision:1},model:'openai-codex/gpt-6.1-sol:medium',prompt:'review',role:'reviewer'});
     assert.equal(r.state,'completed');assert.ok(!r.response.includes('Checks:'),'reviewers run no loop');
+    assert.equal(r.localExecution.state,'stopped');
+    assert.equal(worker.recorded('pireview-1','w').result.localExecution.evidence,'child-close');
+    assert.equal(spawned.length,1);
     assert.ok(spawned[0].args.includes('--no-tools'));assert.ok(!spawned[0].args.includes('--tools'));
     assert.equal(spawned[0].options.cwd,join(state,'review-cwd'));
   }finally{await worker.shutdown();authority.close();rmSync(dir,{recursive:true,force:true});}

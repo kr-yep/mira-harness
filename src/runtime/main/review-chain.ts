@@ -58,7 +58,11 @@ export async function runReviewChain(args:{drafters:ReadonlySet<Family>;order?:r
       let verdict:ReviewVerdict;
       try{verdict=await reviewer.run(args.signal);}
       catch(error){verdict={state:'unavailable',route:reviewer.route,model:reviewer.model,reason:String((error as Error)?.message??error).slice(0,300)};}
-      if(verdict.state==='unavailable'){skipped.push({family,route:reviewer.route,model:reviewer.model,reason:verdict.reason??'unavailable'});continue;}
+      if(args.signal?.aborted)return {state:'unavailable',reason:'review-aborted',drafterFamilies,skipped};
+      if(verdict.state==='unavailable'){
+        skipped.push({family,route:reviewer.route,model:reviewer.model,reason:verdict.reason??'unavailable'});
+        if(!verdict.stopChain)continue;
+      }
       return {...verdict,reviewerFamily:family,sameFamily:args.drafters.has(family),drafterFamilies,skipped};
     }
   }

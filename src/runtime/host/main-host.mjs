@@ -95,13 +95,22 @@ export async function loadMainHost(path){
   }
   const workspaceRoots=[...new Set([config,...entries].filter(item=>item.workspace).map(item=>relative(item.workspace.root)))];
   await readHostJson(path,workspaceRoots);
+  for(const root of workspaceRoots)if(inside(resolvedDestination(directory),realpathSync(root)))throw Error('main-state-must-be-outside-workspace');
+  const configuredRoutes=config.agentRoutes===undefined?undefined:parseAgentRoutes(config.agentRoutes,relative,workspaceRoots);
+  if(configuredRoutes&&config.workerDataScope!=='official-task-context')throw Error('agent-routes-require-authorized-worker-scope');
   // Family entries ("openai-codex/sol@latest:high", "gemini-neon@latest-xhigh") become the newest listed model; retired exact
   // models are dropped (owner 2026-12-07: Mira should find current models itself). The cache lives with Mira's own state.
   const agyEntry=config.workerGrant?.executable??(Array.isArray(config.agentRoutes)?config.agentRoutes.find(r=>typeof r?.route==='string'&&r.route.startsWith('agy-'))?.executable:undefined);
   for(const note of await expandHostModels(config,{agyExecutable:agyEntry?relative(agyEntry):undefined,agyCacheFile:join(directory,'agy-models.json')}))
     console.warn('[models] '+note);
-  const agentRoutes=config.agentRoutes===undefined?undefined:parseAgentRoutes(config.agentRoutes,relative,workspaceRoots,disabledProviders);
-  if(agentRoutes&&config.workerDataScope!=='official-task-context')throw Error('agent-routes-require-authorized-worker-scope');
+  const agentRoutes=config.agentRoutes?.map(item=>{
+    const route=configuredRoutes.find(r=>r.route===item.route);
+    route.grant.models=item.grant.models;
+    assertAgentModels(route);
+    for(const model of Object.keys(route.grant.models))
+      if(!agentModelProviderAllowed(disabledProviders,route.kind,model))throw Error('agent-provider-disabled-by-owner');
+    return route;
+  });
   if(config.reviewPolicy!==undefined&&!agentRoutes)throw Error('review-policy-requires-agent-routes');
   const reviewPolicy=config.reviewPolicy===undefined?undefined:parseReviewPolicy(config.reviewPolicy);
   // Privacy mode terms (owner 2026-11-26). Absent: privacy mode still masks structured personal data.
@@ -120,7 +129,6 @@ export async function loadMainHost(path){
   if(documentEntries.length&&!inputFileIntake)throw Error('document-input-requires-text-intake');
   if(config.documentInput&&config.documentInput.maxBytes>config.documentRuntime.profile?.pipeline?.maxSourceBytes)
     throw Error('document-input-exceeds-runtime-source-cap');
-  for(const root of workspaceRoots)if(inside(resolvedDestination(directory),realpathSync(root)))throw Error('main-state-must-be-outside-workspace');
   if(config.mainModel!==undefined&&(typeof config.mainModel!=='string'||!config.mainModel.trim()||config.mainModel.length>160))throw Error('invalid-main-model');
   const {models,authorize,configIdentity,localContextCounter}=createMainConnection({provider:config.grant?.provider,
     model:config.mainModel??config.grant?.model,
@@ -343,7 +351,7 @@ function agentModelProviderAllowed(disabled,kind,model){
   const modelId=id.slice('openrouter/'.length);return routerModelAllowed(disabled,{modelId,upstream:modelId.split('/')[0]});
 }
 /** Child-agent routes: host paths resolve against the host file; candidate copies and state stay outside every workspace. */
-function parseAgentRoutes(value,relative,workspaceRoots,disabled){
+function parseAgentRoutes(value,relative,workspaceRoots){
   // One route per name at most (duplicates are refused below), so the cap is the number of route names.
   if(!Array.isArray(value)||!value.length||value.length>AGENT_ROUTE_NAMES.length)throw Error('invalid-agent-routes');
   const seen=new Set();
@@ -358,7 +366,8 @@ function parseAgentRoutes(value,relative,workspaceRoots,disabled){
     if(item.kind!==undefined&&item.kind!==kind)throw Error('agent-route-kind-mismatch');
     if(item.prefixArgs!==undefined&&(!Array.isArray(item.prefixArgs)||item.prefixArgs.some(a=>typeof a!=='string')))throw Error('invalid-agent-prefix-args');
     const grant=item.grant;
-    if(!grant||typeof grant!=='object'||!grant.models||typeof grant.models!=='object')throw Error('invalid-agent-grant');
+    if(!grant||typeof grant!=='object'||Array.isArray(grant)||!grant.models||typeof grant.models!=='object'||
+      Array.isArray(grant.models)||Object.values(grant.models).some(pool=>typeof pool!=='string'||!pool.trim()))throw Error('invalid-agent-grant');
     if(!isOneShotRoute(item.route)&&!grant.candidateWorkspace)throw Error('agent-route-requires-candidate-workspace');
     const resolved={...item,kind,...(endpoint?{endpoint}:{}),executable:relative(item.executable),stateDir:relative(item.stateDir),
       ...(item.prefixArgs?{prefixArgs:item.prefixArgs.map(a=>/[\/]/.test(a)&&!a.startsWith('-')?relative(a):a)}:{}),
@@ -370,8 +379,6 @@ function parseAgentRoutes(value,relative,workspaceRoots,disabled){
       // Workspace files reach reviewers and the web; a key stored there would leak with them.
       if(endpoint&&inside(resolvedDestination(endpoint.apiKeyFile),real))throw Error('local-review-key-must-be-outside-workspace');
     }
-    assertAgentModels(resolved);
-    for(const model of Object.keys(grant.models))if(!agentModelProviderAllowed(disabled,kind,model))throw Error('agent-provider-disabled-by-owner');
     return resolved;
   });
 }

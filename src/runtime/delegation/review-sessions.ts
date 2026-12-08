@@ -177,7 +177,7 @@ export class OneShotReviewSession{
         }
         this.settle('stopped','child-close',ran.exitCode);
         if(ran.reason==='tool-event'||ran.reason==='unexpected-event')
-          return fail('agy-review-'+ran.reason+(ran.breachLine?' evidence='+ran.breachLine.slice(0,400):''),ran.stdout,ran.stderr);
+          return fail('agy-review-'+ran.reason,ran.stdout,ran.stderr);
         return fail('agy-review-'+(signal.aborted?'aborted':ran.reason??'timeout'),ran.stdout,ran.stderr);
       }
       this.settle('stopped','child-close',ran.exitCode);
@@ -192,7 +192,7 @@ export class OneShotReviewSession{
       const text=message.content.filter(item=>item.type==='text').map(item=>(item as {text:string}).text).join('\n');
       if(!text.trim()||message.content.some(item=>item.type!=='text'))return fail('agy-review-empty-or-non-text-reply',ran.stdout,ran.stderr,ran.exitCode);
       const u=message.usage;
-      const usage:ReviewUsage={input_tokens:u.input,output_tokens:u.output,cache_read_tokens:u.cacheRead,cache_write_tokens:0,total_tokens:u.totalTokens};
+      const usage:ReviewUsage={input_tokens:u.input,output_tokens:u.output,cache_read_tokens:u.cacheRead,cache_write_tokens:integer(u.cacheWrite)?u.cacheWrite:0,total_tokens:u.totalTokens};
       if(!reviewUsageKeys.every(k=>integer(usage[k])))return fail('agy-review-usage-unconfirmed',ran.stdout,ran.stderr,ran.exitCode);
       this.emit({event:'usage-observation',deltaUsage:usage,cumulativeUsage:usage,semantics:'one-shot-review'});
       return {state:'completed',response:text,usage,numTurns:1,reportedModel:config.model,

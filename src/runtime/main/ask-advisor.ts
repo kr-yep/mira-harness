@@ -32,14 +32,31 @@ export async function askAdvisor(o:{question:string;why:string;seats:readonly Di
   if(!question||question.length>MAX_ADVISOR_QUESTION_CHARS)throw Error('advisor-question-invalid');
   if(!why)throw Error('advisor-why-required');
   const record:AdviceRecord={schema:'mira-advice-1',question,why,at:o.now,tried:[]};
+  o.signal?.throwIfAborted();
+  const stored=await Promise.all(o.seats.map(async seat=>({seat,reply:await seat.existing?.(o.key+':'+seat.family)})));
+  o.signal?.throwIfAborted();
+  const previous=stored.find(({reply})=>reply?.state==='answered'&&reply.text.trim())
+    ??stored.find(({reply})=>reply?.state==='unavailable');
+  if(previous?.reply){
+    const {seat,reply}=previous;
+    if(reply.tried?.length)record.tried.push(...reply.tried);
+    if(reply.state==='answered')record.answer={vendor:seat.family,model:reply.model??seat.model,text:reply.text};
+    else if(!reply.tried?.length)record.tried.push({vendor:seat.family,model:seat.model,reason:reply.reason});
+    return record;
+  }
+  const prompt=advisorPrompt(question,why);
   for(const seat of o.seats){
     let reason:string;
-    try{const r=await seat.ask(advisorPrompt(question,why),o.key+':'+seat.family,o.signal);
+    try{const r=await seat.ask(prompt,o.key+':'+seat.family,o.signal);
+      o.signal?.throwIfAborted();
       if(r.state==='answered'&&r.text.trim()){
         if(r.tried?.length)record.tried.push(...r.tried);
         record.answer={vendor:seat.family,model:r.model??seat.model,text:r.text};return record;
       }
-      o.signal?.throwIfAborted();
+      if(r.state==='unavailable'&&r.stopFallback){
+        record.tried.push(...(r.tried?.length?r.tried:[{vendor:seat.family,model:seat.model,reason:r.reason}]));
+        return record;
+      }
       if(r.state==='unavailable'&&r.tried?.length){record.tried.push(...r.tried);continue;}
       reason=r.state==='unavailable'?r.reason:'empty-answer';
     }catch(error){reason=String((error as Error)?.message??error).slice(0,300);}

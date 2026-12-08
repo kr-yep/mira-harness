@@ -265,6 +265,11 @@ export function createAgentWorker(o:{config:AgentRouteConfig;filename:string;aut
               ', and each turn may spend at most '+usd(allowance/1_000_000)+' (openRouterAgentAllowanceUsd in the host settings). The month still has room. '+
               'Any files it wrote stay in its copy, unchecked. Tell the owner; do not resend the same task unasked.'};}
         }else r=await child.turn({...input,timeoutMs});
+        if(reviewOnly&&r.state==='completed'){
+          // Native CLIs can stay open waiting on stdin after the answer. Settle a one-shot call only after they close.
+          const localExecution=await child.close();
+          r={...r,localExecution,...(localExecution.state==='stopped'?{}:{state:'unconfirmed',reason:'child-termination-unknown'})};
+        }
         // Only completed turns teach the window; a stall must not widen the next one.
         if(r.state==='completed'&&r.liveness)try{appendHistory(historyPath,s.model,r.liveness.gapsMs);}catch{/* history is advisory */}
         if(reviewOnly)recordReview(historyPath,s.model,r,promptBytes,timeoutMs);
@@ -350,7 +355,7 @@ function objectAt(text:string,start:number):string|undefined{
  * the verdict (for example an approval injected into a candidate file) cannot turn a rejection into an approval.
  * An approval counts only as the reply's final line (a closing code fence may follow): a reply cut off before its own
  * verdict must not count an approval quoted from the candidate. */
-export function parseReviewVerdict(text:string):{verdict:'approved'|'changes-requested';feedback:string}|undefined{
+export function parseReviewVerdict(text:string,spans?:{start:number;end:number}[]):{verdict:'approved'|'changes-requested';feedback:string}|undefined{
   const found=new Map<number,{verdict:'approved'|'changes-requested';feedback:string;end:number}>();
   for(let key=text.indexOf('"verdict"');key>=0;key=text.indexOf('"verdict"',key+1)){
     let open=key,tries=0;
@@ -364,11 +369,13 @@ export function parseReviewVerdict(text:string):{verdict:'approved'|'changes-req
       }catch{/* Prose/code is not a structured verdict. */}
     }
   }
-  const verdicts=[...found.entries()].sort((a,b)=>a[0]-b[0]).map(([,v])=>v);
+  const entries=[...found.entries()].sort((a,b)=>a[0]-b[0]);
+  const verdicts=entries.map(([,v])=>v);
   if(!verdicts.length)return undefined;
   const rejected=verdicts.filter(v=>v.verdict==='changes-requested');
-  if(rejected.length)return {verdict:'changes-requested',feedback:rejected.map(v=>v.feedback).filter(Boolean).join('\n')};
   const last=verdicts.at(-1)!;
-  if(text.slice(last.end).replace(/`/g,'').trim())return undefined;
+  if(!rejected.length&&text.slice(last.end).replace(/`/g,'').trim())return undefined;
+  if(spans)for(const [start,{end}] of entries)spans.push({start,end});
+  if(rejected.length)return {verdict:'changes-requested',feedback:rejected.map(v=>v.feedback).filter(Boolean).join('\n')};
   return {verdict:last.verdict,feedback:last.feedback};
 }

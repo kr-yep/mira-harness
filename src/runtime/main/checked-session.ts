@@ -8,7 +8,7 @@ export type SessionLike={readonly available:boolean;readonly busy:boolean;localE
   onEvent(handler:(event:Event)=>void):void;onFault(handler:(reason:string)=>void):void;
   turn(input:Pick<AgyInput,'prompt'|'timeoutMs'|'signal'>):Promise<AgyResult>;close():Promise<LocalExecution>};
 export type CheckReceipt={id:string;state:CheckResult['state'];exitCode:number|null;reason?:string;wallMs:number;stdoutTail:string;stderrTail:string};
-export type ReviewVerdict={state:'approved'|'changes-requested'|'unavailable';requestId?:string;route?:string;model?:string;feedback?:string;reason?:string;reviewerFamily?:string|null;sameFamily?:boolean|null};
+export type ReviewVerdict={state:'approved'|'changes-requested'|'unavailable';requestId?:string;route?:string;model?:string;feedback?:string;reason?:string;reviewerFamily?:string|null;sameFamily?:boolean|null;stopChain?:boolean};
 export type LoopReceipt={rounds:number;repairs:number;stoppedBy:'passed'|'no-progress'|'repair-cap'|'no-checks'|'deadline'|'repair-input-too-large'|'repair-not-sent'|'repair-unconfirmed'|'review-unavailable'|'review-changes-requested';
   checks:CheckReceipt[];history:{round:number;failing:string[];signature:string}[];
   /** Verdict on the returned candidate only; absent when the last change was never reviewed. Earlier verdicts are in reviewHistory. */

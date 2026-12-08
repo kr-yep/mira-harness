@@ -20,6 +20,8 @@ import {openaiCodexProvider} from '@earendil-works/pi-ai/providers/openai-codex'
  */
 export type ModelLists={openai:Record<string,string[]>|null;agy:string[]|null;agyClaudeKnown?:boolean};
 const EFFORTS=['off','low','medium','high','xhigh','max'];
+const AGY_CLAUDE_EFFORTS=['low','medium','high'];
+const AGY_MODEL_ID=/^(?:gemini|claude)-[a-z0-9.-]+$/;
 const REFRESH_HOURS=6;
 const version=(v:string)=>v.split(/[.-]/).map(Number);
 const newer=(a:string,b:string)=>{const x=version(a),y=version(b);
@@ -27,8 +29,7 @@ const newer=(a:string,b:string)=>{const x=version(a),y=version(b);
 const esc=(s:string)=>s.replace(/[.*+?^${}()|[\]\\]/g,'\\$&');
 function closest(preferred:string,offered:string[]){
   if(offered.includes(preferred))return preferred;
-  const lower=offered.filter(e=>EFFORTS.indexOf(e)<EFFORTS.indexOf(preferred));
-  return lower.length?lower.at(-1)!:offered[0];
+  return EFFORTS.slice(0,Math.max(0,EFFORTS.indexOf(preferred))).findLast(e=>offered.includes(e));
 }
 
 /** OpenAI (Codex subscription) models and their efforts. The Pi CLI that makes the call reads its model store
@@ -50,38 +51,65 @@ export function openaiCatalog(storePath:string|null=join(homedir(),'.pi','agent'
 
 function listAgy(executable:string,timeoutMs:number,background=false):Promise<string[]|null>{
   return new Promise(done=>{
-    const child=execFile(executable,['models'],{windowsHide:true,timeout:timeoutMs,maxBuffer:1<<20},(err,stdout)=>{
-      const ids=String(stdout??'').split('\n').map(l=>l.split('\t')[0]!.trim()).filter(x=>/^(?:gemini|claude)-[a-z0-9.-]+$/.test(x));
-      done(err||!ids.length?null:ids);
-    });
-    if(background)child.unref();
+    try{
+      const child=execFile(executable,['models'],{windowsHide:true,timeout:timeoutMs,maxBuffer:1<<20},(err,stdout)=>{
+        const ids=String(stdout??'').split('\n').map(l=>l.split('\t')[0]!.trim()).filter(x=>AGY_MODEL_ID.test(x));
+        done(err||!ids.length?null:ids);
+      });
+      if(background)child.unref();
+    }catch{done(null);}
   });
 }
 /** Last good `agy models` list. With a v2 cache, startup uses it at once and refreshes it in the background for next time;
  * without one (or with a pre-Claude v1 cache), it waits for the listing (at most timeoutMs) and falls back to any v1 cache if offline. */
-export async function agyCatalog(executable:string,cacheFile:string,timeoutMs=15000):Promise<{ids:string[]|null;claudeKnown?:boolean;note?:string}>{
-  let cached:{v?:number;at:string;ids:string[]}|null=null;
-  try{cached=JSON.parse(readFileSync(cacheFile,'utf8'));}catch{/* first start */}
+export async function agyCatalog(executable:string,cacheFile:string,timeoutMs=15000,list=listAgy):Promise<{ids:string[]|null;claudeKnown?:boolean;note?:string}>{
+  const readCache=()=>{
+    try{
+      const cached=JSON.parse(readFileSync(cacheFile,'utf8'));
+      const at=typeof cached?.at==='string'?Date.parse(cached.at):NaN;
+      if(!Number.isFinite(at)||at>Date.now()+60_000||!Array.isArray(cached?.ids)||!cached.ids.length||
+        !cached.ids.every((id:unknown)=>typeof id==='string'&&AGY_MODEL_ID.test(id)))return;
+      const ids=cached.ids as string[];
+      return {v:cached.v,at,ids,hasClaude:ids.some(id=>id.startsWith('claude-'))};
+    }catch{/* Missing or invalid cache. */}
+  };
+  const cached=readCache();
   const save=(ids:string[])=>{
+    const hasClaude=ids.some(id=>id.startsWith('claude-'));
+    if(!hasClaude){
+      const current=readCache();
+      if((cached?.v===2&&cached.hasClaude)||(current?.v===2&&current.hasClaude))return;
+    }
     const tmp=`${cacheFile}.${process.pid}.${randomUUID()}.tmp`;
-    try{mkdirSync(dirname(cacheFile),{recursive:true});writeFileSync(tmp,JSON.stringify({v:2,at:new Date().toISOString(),ids}));renameSync(tmp,cacheFile);}
+    try{mkdirSync(dirname(cacheFile),{recursive:true});writeFileSync(tmp,JSON.stringify({v:2,at:new Date().toISOString(),ids,hasClaude}));renameSync(tmp,cacheFile);}
     catch{try{unlinkSync(tmp);}catch{/* optional */}}
   };
   if(cached?.ids?.length&&cached.v===2){
     // Re-list in the background at most every few hours, unref'd so a short CLI run is not held open by agy.
-    if(!(Date.now()-Date.parse(cached.at)<REFRESH_HOURS*3600000))void listAgy(executable,timeoutMs*4,true).then(ids=>{if(ids)save(ids);});
-    return {ids:cached.ids,claudeKnown:true};
+    if(Date.now()-cached.at>=REFRESH_HOURS*3600000)void list(executable,timeoutMs*4,true).then(ids=>{if(ids)save(ids);});
+    return {ids:cached.ids,claudeKnown:cached.hasClaude};
   }
-  const ids=await listAgy(executable,timeoutMs);
-  if(ids){save(ids);return {ids,claudeKnown:true};}
-  if(cached?.ids?.length)return {ids:cached.ids,claudeKnown:false,note:'agy model list unavailable; using cached Gemini list (Claude entries kept as written)'};
+  const ids=await list(executable,timeoutMs);
+  if(ids){save(ids);return {ids,claudeKnown:ids.some(id=>id.startsWith('claude-'))};}
+  if(cached)return {ids:cached.ids,claudeKnown:cached.hasClaude,note:cached.hasClaude?'agy model list unavailable; using cached model list'
+    :'agy model list unavailable; using cached Gemini list (Claude entries kept as written)'};
   return {ids:null,claudeKnown:false,note:'agy model list unavailable; agy family entries were not expanded'};
 }
 
 /** Expand family keys and drop retired exact keys in one grant. Values (quota pool names) carry over. Pure. */
 export function expandGrantModels(kind:string,models:Record<string,string>,lists:ModelLists):{models:Record<string,string>;notes:string[]}{
   const out:Record<string,string>={},notes:string[]=[];
-  for(const [key,pool] of Object.entries(models)){
+  const entries=Object.entries(models);
+  const exact=new Set(entries.filter(([key])=>!isFamily(key)).map(([key])=>key));
+  const addExpansion=(id:string,pool:string)=>{if(!exact.has(id))out[id]=pool;};
+  const efforts=(key:string,preferred:string|undefined,offered:string[])=>{
+    if(!preferred)return offered;
+    const effort=closest(preferred,offered);
+    if(effort)return [effort];
+    notes.push(`${key}: no effort at or below ${preferred}; entry skipped`);
+    return [];
+  };
+  for(const [key,pool] of [...entries.filter(([key])=>exact.has(key)),...entries.filter(([key])=>!exact.has(key))]){
     if(kind==='pi'&&key.startsWith('openai-codex/')){
       const rest=key.slice('openai-codex/'.length);
       const fam=/^([a-z]+)@latest(?::([a-z]+))?$/.exec(rest);
@@ -91,7 +119,7 @@ export function expandGrantModels(kind:string,models:Record<string,string>,lists
           .sort((a,b)=>newer(b.v!,a.v!));
         if(!hits.length){notes.push(`${key}: no "${fam[1]}" model is listed; entry skipped`);continue;}
         const id=hits[0]!.id,offered=lists.openai[id]!;
-        for(const e of fam[2]?[closest(fam[2],offered)]:offered)out[`openai-codex/${id}:${e}`]=pool;
+        for(const e of efforts(key,fam[2],offered))addExpansion(`openai-codex/${id}:${e}`,pool);
         continue;
       }
       const [id,effort]=rest.split(':');
@@ -104,12 +132,14 @@ export function expandGrantModels(kind:string,models:Record<string,string>,lists
       const fam=isClaude
         ?new RegExp(`^claude-(sonnet|opus)@latest(?:-(${EFFORTS.join('|')}))?$`).exec(key)
         :new RegExp(`^gemini-([a-z]+)@latest(?:-(${EFFORTS.join('|')}))?$`).exec(key);
+      const allowed=isClaude?AGY_CLAUDE_EFFORTS:EFFORTS;
+      if(isClaude&&!fam&&/-(?:off|minimal|xhigh|max)$/.test(key)){notes.push(`${key}: effort not offered; dropped`);continue;}
       const agyList=lists.agy&&(!isClaude||lists.agyClaudeKnown!==false)?lists.agy:null;
       if(!agyList){if(!fam)out[key]=pool;else notes.push(`${key}: agy list unavailable; entry skipped`);continue;}
       if(fam){
         const groups=new Map<string,Set<string>>();
         const re=isClaude
-          ?new RegExp(`^claude-${esc(fam[1]!)}-(\\d+(?:[-.]\\d+)*)-(${EFFORTS.join('|')})$`)
+          ?new RegExp(`^claude-${esc(fam[1]!)}-(\\d+(?:[-.]\\d+)*)-(${allowed.join('|')})$`)
           :new RegExp(`^gemini-(\\d+(?:\\.\\d+)*)-${esc(fam[1]!)}-(${EFFORTS.join('|')})$`);
         for(const id of agyList){
           const m=re.exec(id);
@@ -117,9 +147,9 @@ export function expandGrantModels(kind:string,models:Record<string,string>,lists
         }
         const best=[...groups.keys()].sort((a,b)=>newer(b,a))[0];
         if(!best){notes.push(`${key}: no "${fam[1]}" model is listed; entry skipped`);continue;}
-        const offered=EFFORTS.filter(e=>groups.get(best)!.has(e));
-        for(const e of fam[2]?[closest(fam[2],offered)]:offered)
-          out[isClaude?`claude-${fam[1]}-${best}-${e}`:`gemini-${best}-${fam[1]}-${e}`]=pool;
+        const offered=allowed.filter(e=>groups.get(best)!.has(e));
+        for(const e of efforts(key,fam[2],offered))
+          addExpansion(isClaude?`claude-${fam[1]}-${best}-${e}`:`gemini-${best}-${fam[1]}-${e}`,pool);
         continue;
       }
       if(!agyList.includes(key)){notes.push(`${key}: model no longer listed; dropped`);continue;}

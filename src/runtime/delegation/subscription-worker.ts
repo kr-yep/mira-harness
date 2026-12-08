@@ -64,7 +64,7 @@ export type WorkerSettings = {totalMaxConcurrent?:number;prepare?:(attempt:Worke
   /** Privacy mode (owner 2026-11-26): rewrites the final prompt before it is fingerprinted, approved and sent, and restores
    * the response before it is stored. Undefined: the prompt goes out unchanged. Must be deterministic per attempt id. */
   egress?:(attempt:WorkerAttempt,prompt:string)=>PromptEgress|undefined};
-export type PromptEgress={prompt:string;masked:number;restore:(text:string)=>{text:string;unknown:string[]}};
+export type PromptEgress={prompt:string;masked:number;restore:(text:string)=>{text:string;unknown:string[];structured?:boolean}};
 /** Rate-limit pool hold: 1 min after the first limit, doubling per consecutive limit in the pool, ceiling 1 h. */
 export const RATE_LIMIT_HOLD={firstMs:60_000,ceilingMs:3_600_000};
 type Stored = { id: string; grantId: string; fingerprint: string; workId: string; revision: number; model: string;
@@ -450,9 +450,9 @@ export class SubscriptionWorker {
       result = { state: 'unconfirmed', reason: 'transport-failed', wallMs: 0, stdout: '', stderr: '', exitCode: null };
     }
     // Restore before storing: the local journal keeps original values, only the provider saw placeholders.
-    if(egress){const restored=typeof result.response==='string'?egress.restore(result.response):{text:undefined,unknown:[]};
+    if(egress){const restored=typeof result.response==='string'?egress.restore(result.response):{text:undefined,unknown:[],structured:false};
       // Main reads the response, not this field: say so in the text when a placeholder could not be restored.
-      const note=restored.unknown.length?'\n\n[host privacy note: the reply used placeholders this conversation never issued, left as written: '+[...new Set(restored.unknown)].slice(0,10).join(', ')+']':'';
+      const note=!restored.structured&&restored.unknown.length?'\n\n[host privacy note: the reply used placeholders this conversation never issued, left as written: '+[...new Set(restored.unknown)].slice(0,10).join(', ')+']':'';
       result={...result,...(restored.text!==undefined?{response:restored.text+note}:{}),privacy:{masked:egress.masked,unknownPlaceholders:restored.unknown}};}
     // Known closed local truncation is terminal and replayable, never a new subscription success/failure policy.
     if(result.state==='failed'&&!this.settings.localProfile)result={...result,state:'unconfirmed',reason:'unsupported-worker-failure-state'};

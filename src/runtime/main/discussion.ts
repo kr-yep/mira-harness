@@ -12,12 +12,14 @@ import type {Family} from './review-chain.ts';
 
 export type DiscussionAttempt={vendor:Family;model:string;reason:string};
 export type DiscussionReply={state:'answered';text:string;route?:string;model?:string;tried?:DiscussionAttempt[]}
-  |{state:'unavailable';reason:string;tried?:DiscussionAttempt[]};
+  |{state:'unavailable';reason:string;tried?:DiscussionAttempt[];stopFallback?:boolean};
+export type DiscussionPin={route:string;model:string};
 export type Discussant={family:Family;route:string;model:string;
+  existing?:(key:string)=>Promise<DiscussionReply|undefined>;
   /** One tool-less call. `key` is unique per participant and round, for an idempotent attempt id. */
-  ask:(prompt:string,key:string,signal?:AbortSignal)=>Promise<DiscussionReply>};
+  ask:(prompt:string,key:string,signal?:AbortSignal,pin?:DiscussionPin)=>Promise<DiscussionReply>};
 export type Seat={family:Family;route:string;model:string};
-export type RoundEntry=Seat&({answer:string;changed?:boolean}|{unavailable:string});
+export type RoundEntry=Seat&({answer:string;changed?:boolean}|{unavailable:string;tried?:DiscussionAttempt[]});
 export type DiscussionRecord={schema:'mira-discussion-1';id:string;question:string;reason:string;createdAt:number;
   /** Secret shuffle seed: Main sees the discussion id, so labels must not be derivable from it. */
   seed:string;
@@ -65,9 +67,9 @@ const changedFlag=(text:string):boolean|undefined=>{
   const m=/^\s*CHANGED:\s*(yes|no)\b/im.exec(text.split('\n').slice(-6).join('\n'));return m?m[1]!.toLowerCase()==='yes':undefined;
 };
 const seat=(d:Seat):Seat=>({family:d.family,route:d.route,model:d.model});
-async function ask(d:Discussant,prompt:string,key:string,signal?:AbortSignal):Promise<DiscussionReply>{
-  try{const r=await d.ask(prompt,key,signal);
-    return r.state==='answered'&&typeof r.text==='string'&&r.text.trim()?r:{state:'unavailable',reason:r.state==='unavailable'?r.reason:'empty-answer'};}
+async function ask(d:Discussant,prompt:string,key:string,signal?:AbortSignal,pin?:DiscussionPin):Promise<DiscussionReply>{
+  try{const r=await d.ask(prompt,key,signal,pin);
+    return r.state==='unavailable'||r.text.trim()?r:{state:'unavailable',reason:'empty-answer'};}
   catch(error){return {state:'unavailable',reason:String((error as Error)?.message??error).slice(0,300)};}
 }
 const answered=(e:RoundEntry):e is Seat&{answer:string;changed?:boolean}=>'answer' in e;
@@ -81,7 +83,8 @@ export async function startDiscussion(o:{id:string;seed:string;question:string;r
   if(new Set(families).size!==families.length)throw Error('discussion-one-seat-per-vendor');
   const replies=await Promise.all(o.participants.map(p=>ask(p,round1Prompt(question),o.id+':1:'+p.family,o.signal)));
   const round1:RoundEntry[]=o.participants.map((p,i)=>{const r=replies[i]!;
-    return r.state==='answered'?{family:p.family,route:r.route??p.route,model:r.model??p.model,answer:r.text}:{...seat(p),unavailable:r.reason};});
+    return r.state==='answered'?{family:p.family,route:r.route??p.route,model:r.model??p.model,answer:r.text}
+      :{...seat(p),unavailable:r.reason,...(r.tried?.length?{tried:r.tried}:{})};});
   const shown=round1.map((e,i)=>({e,i})).filter(x=>answered(x.e)).map(x=>x.i);
   const order=seededOrder(shown.length,o.seed+':labels1');
   const labels1=round1.map(()=>'');order.forEach((k,pos)=>{labels1[shown[k]!]=LABELS1[pos]!;});
@@ -111,13 +114,13 @@ export async function critiqueDiscussion(record:DiscussionRecord,o:{conflicts:re
   const byFamily=new Map(o.participants.map(p=>[p.family,p]));
   const replies=await Promise.all(live.map(({e,i})=>{
     const participant=byFamily.get(e.family);
-    if(!participant)return Promise.resolve<DiscussionReply>({state:'unavailable',reason:'participant-no-longer-configured'});
+    if(!participant)return Promise.resolve<DiscussionReply>({state:'unavailable',reason:'round1-model-unavailable'});
     const others=live.filter(x=>x.i!==i);
     const order=seededOrder(others.length,record.seed+':critique-view:'+e.family);
     const texts=order.map(k=>(others[k]!.e as {answer:string}).answer);
-    return ask(participant,critiquePrompt(record.question,(e as {answer:string}).answer,texts,conflicts),record.id+':2:'+e.family,o.signal);
+    return ask(participant,critiquePrompt(record.question,(e as {answer:string}).answer,texts,conflicts),record.id+':2:'+e.family,o.signal,{route:e.route,model:e.model});
   }));
-  const entries:RoundEntry[]=record.round1.map(e=>({...seat(e),unavailable:answered(e)?'not-asked':e.unavailable}));
+  const entries:RoundEntry[]=record.round1.map(e=>answered(e)?{...seat(e),unavailable:'not-asked'}:{...e});
   live.forEach(({i},k)=>{const r=replies[k]!;const s=seat(record.round1[i]!);
     // A participant that fails the critique keeps its round-1 answer, marked unchanged, so Main still sees every position.
     entries[i]=r.state==='answered'?{family:s.family,route:r.route??s.route,model:r.model??s.model,answer:r.text,...(changedFlag(r.text)!==undefined?{changed:changedFlag(r.text)}:{})}
