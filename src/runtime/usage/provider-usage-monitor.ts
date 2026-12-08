@@ -65,6 +65,7 @@ export class ProviderUsageMonitor {
   private controller:AbortController|undefined;
   private closed=false;
   private readonly path:string;
+  get cachePath():string{return this.path;}
   private readonly collect:(signal:AbortSignal)=>Promise<unknown>;
   private readonly now:()=>number;
   readonly policy:ProviderUsagePolicy;

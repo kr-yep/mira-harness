@@ -7,10 +7,48 @@
  * OpenRouter routes, and enforces strict per-session call caps.
  */
 
+import { readFileSync } from "node:fs";
 import { Type } from "typebox";
 
 type Thinking = "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
 const THINKING = new Set<Thinking>(["off", "minimal", "low", "medium", "high", "xhigh", "max"]);
+
+function assertQuotaReserveAllowed(provider: string): void {
+	const cacheFile = process.env.MIRA_PI_QUOTA_FILE;
+	if (!cacheFile) return;
+	const maxUsed = Number(process.env.MIRA_PI_MAX_USED_PERCENT ?? "80");
+	const maxAgeMs = Number(process.env.MIRA_PI_MAX_AGE_MS ?? "300000");
+	const route = provider === "openai-codex" ? "openai" : provider === "anthropic" ? "claude" : undefined;
+	if (!route) return;
+	let saved: { lastAttempt?: number; latest?: Record<string, { state?: string; observedAt?: string; windows?: Array<{ id?: string; disabled?: boolean; usedPercent?: number | null }> }> };
+	try {
+		saved = JSON.parse(readFileSync(cacheFile, "utf8"));
+	} catch {
+		throw new Error("quota-observation-unavailable");
+	}
+	const now = Date.now();
+	if (typeof saved.lastAttempt === "number" && now < saved.lastAttempt) {
+		throw new Error("quota-clock-regressed");
+	}
+	const row = saved.latest?.[route];
+	if (!row || row.state !== "observed" || typeof row.observedAt !== "string") {
+		throw new Error(`quota-${row?.state ?? "unconfigured"}`);
+	}
+	const at = Date.parse(row.observedAt);
+	if (!Number.isFinite(at) || now < at || now - at > maxAgeMs) {
+		throw new Error("quota-observation-stale");
+	}
+	const windows = (row.windows ?? []).filter((w) => !w.disabled);
+	if (!windows.length) throw new Error("quota-no-windows");
+	for (const w of windows) {
+		if (typeof w.usedPercent !== "number" || !Number.isFinite(w.usedPercent)) {
+			throw new Error(`quota-window-unknown:${w.id ?? "unknown"}`);
+		}
+		if (w.usedPercent >= maxUsed) {
+			throw new Error(`quota-reserve-reached:${w.id ?? "window"}:${w.usedPercent}%>=${maxUsed}%`);
+		}
+	}
+}
 
 function parseModelSpec(raw: string | undefined): { provider: string; modelId: string; thinking: Thinking } | undefined {
 	if (!raw || !raw.trim()) return undefined;
@@ -66,6 +104,7 @@ export default function miraChildTierExtension(pi: {
 		if (ctx.model?.provider && ctx.model.provider !== spec.provider) {
 			throw new Error(`tier-helper-cross-provider-blocked:${spec.provider}`);
 		}
+		assertQuotaReserveAllowed(spec.provider);
 		const model = ctx.modelRegistry.find(spec.provider, spec.modelId);
 		if (!model) throw new Error(`tier-helper-model-unavailable:${spec.provider}/${spec.modelId}`);
 		if (!ctx.modelRegistry.hasConfiguredAuth(model)) throw new Error(`tier-helper-auth-missing:${spec.provider}/${spec.modelId}`);
@@ -78,15 +117,31 @@ export default function miraChildTierExtension(pi: {
 			{ reasoning: spec.thinking, signal },
 		);
 		const msg = await stream.result();
+		const usage = msg.usage && typeof msg.usage === "object" ? msg.usage : undefined;
+		const modelLabel = `${spec.provider}/${spec.modelId}:${spec.thinking}`;
 		if (msg.stopReason === "error" || msg.stopReason === "aborted") {
-			throw new Error(String(msg.errorMessage || `tier-helper-${msg.stopReason}`));
+			// Return structured error result (instead of throwing) so Pi RPC still emits details.usage for ledger accounting.
+			return {
+				isError: true as const,
+				text: `[Helper error ${modelLabel}] ${String(msg.errorMessage || `tier-helper-${msg.stopReason}`)}`,
+				model: modelLabel,
+				usage,
+			};
 		}
 		const text = extractText(msg.content);
-		if (!text) throw new Error("tier-helper-empty-response");
+		if (!text) {
+			return {
+				isError: true as const,
+				text: `[Helper error ${modelLabel}] tier-helper-empty-response`,
+				model: modelLabel,
+				usage,
+			};
+		}
 		return {
+			isError: false as const,
 			text,
-			model: `${spec.provider}/${spec.modelId}:${spec.thinking}`,
-			usage: msg.usage && typeof msg.usage === "object" ? msg.usage : undefined,
+			model: modelLabel,
+			usage,
 		};
 	}
 
@@ -122,8 +177,9 @@ export default function miraChildTierExtension(pi: {
 					signal,
 				);
 				return {
-					content: [{ type: "text", text: `[Advisor ${res.model}]\n\n${res.text}` }],
-					details: { model: res.model, usage: res.usage },
+					content: [{ type: "text", text: res.isError ? res.text : `[Advisor ${res.model}]\n\n${res.text}` }],
+					...(res.isError ? { isError: true } : {}),
+					details: { model: res.model, usage: res.usage, ...(res.isError ? { failed: true } : {}) },
 				};
 			},
 		});
@@ -156,8 +212,9 @@ export default function miraChildTierExtension(pi: {
 					signal,
 				);
 				return {
-					content: [{ type: "text", text: `[Fast ${res.model}]\n\n${res.text}` }],
-					details: { model: res.model, usage: res.usage },
+					content: [{ type: "text", text: res.isError ? res.text : `[Fast ${res.model}]\n\n${res.text}` }],
+					...(res.isError ? { isError: true } : {}),
+					details: { model: res.model, usage: res.usage, ...(res.isError ? { failed: true } : {}) },
 				};
 			},
 		});

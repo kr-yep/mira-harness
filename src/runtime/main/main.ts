@@ -1277,6 +1277,7 @@ export async function openMain(options: MainOptions) {
         type PageManifest={retained:DocumentWorkerImage[];sendIds:string[]};
         const agentWorker=createAgentWorker({config,filename:join(directory,'agy.sqlite'),authority,approve,checks:options.workspace.checks,review,imageCapable:pageModel,
           ...(openRouterAgents?{openRouter:openRouterAgents}:{}),
+          ...(options.providerUsage&&options.quotaReserve?{quotaGate:{cachePath:options.providerUsage.cachePath,maxUsedPercent:options.quotaReserve.maxUsedPercent,maxAgeMs:options.providerUsage.policy.maxAgeMs}}:{}),
           ...(config.kind!=='local'&&!isOneShotRoute(config.route)?{privacy:privacyChild}:{}),
           settings:{totalMaxConcurrent,ownerWorkId:binding.workId,...quotaCleared(m=>agentQuotaRoute(config.kind,m)),
             ...(config.kind!=='local'?{egress:privacyEgress,followUp:privacyFollowUp,...(isOneShotRoute(config.route)?{}:{sourceGate:privacySourceGate})}:{}),

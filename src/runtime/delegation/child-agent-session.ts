@@ -29,7 +29,7 @@ export type ChildLiveness={events:number;maxGapMs:number;gapsMs:number[];stallWi
  * much would pay for a summary that removes almost nothing. */
 const COMPACT_MIN_GROWTH=32_000;
 export type ChildResult=AgyResult&{liveness?:ChildLiveness;actualCostUsd?:number;costReported?:boolean};
-export type ChildTierHelpers={advisor?:string;fast?:string};
+export type ChildTierHelpers={advisor?:string;fast?:string;quotaFile?:string;maxUsedPercent?:number;maxAgeMs?:number};
 export type ChildSessionOptions={kind:ChildKind;
   /** Absolute program; for pi the node binary, with the Pi CLI path in prefixArgs. */
   executable:string;prefixArgs?:string[];cwd:string;model:string;thinking?:string;
@@ -137,9 +137,9 @@ export class ChildAgentSession {
   private piTierExtensionPath(){return fileURLToPath(new URL('./pi-child-tier-extension.ts',import.meta.url));}
   private activeTierHelpers():ChildTierHelpers|undefined{
     if(this.o.noTools||this.paid||!this.o.tierHelpers)return undefined;
-    const {advisor,fast}=this.o.tierHelpers;
+    const {advisor,fast,quotaFile,maxUsedPercent,maxAgeMs}=this.o.tierHelpers;
     if(!advisor&&!fast)return undefined;
-    return {advisor,fast};
+    return {advisor,fast,quotaFile,maxUsedPercent,maxAgeMs};
   }
   private args():string[]{
     const id=this.conversationId!;
@@ -168,7 +168,13 @@ export class ChildAgentSession {
   private start(){
     mkdirSync(join(this.o.stateDir,'pi-sessions'),{recursive:true});
     const helpers=this.o.kind==='pi'?this.activeTierHelpers():undefined;
-    const env=helpers?{...process.env,...(helpers.advisor?{MIRA_PI_ADVISOR_MODEL:helpers.advisor}:{}),...(helpers.fast?{MIRA_PI_FAST_MODEL:helpers.fast}:{})}:undefined;
+    const env=helpers?{...process.env,
+      ...(helpers.advisor?{MIRA_PI_ADVISOR_MODEL:helpers.advisor}:{}),
+      ...(helpers.fast?{MIRA_PI_FAST_MODEL:helpers.fast}:{}),
+      ...(helpers.quotaFile?{MIRA_PI_QUOTA_FILE:helpers.quotaFile}:{}),
+      ...(helpers.maxUsedPercent!==undefined?{MIRA_PI_MAX_USED_PERCENT:String(helpers.maxUsedPercent)}:{}),
+      ...(helpers.maxAgeMs!==undefined?{MIRA_PI_MAX_AGE_MS:String(helpers.maxAgeMs)}:{}),
+    }:undefined;
     const child=this.spawnChild(this.o.executable,this.args(),{cwd:this.o.cwd,shell:false,windowsHide:true,...(env?{env}:{})});
     this.child=child;this.local=new OwnedAgyProcess(child,this.localOptions);
     child.stdout.setEncoding('utf8');child.stderr.setEncoding('utf8');

@@ -2,11 +2,12 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { resolveChildTierHelpers } from '../src/runtime/delegation/agent-workers.ts';
 import { ChildAgentSession, childTools } from '../src/runtime/delegation/child-agent-session.ts';
+import miraChildTierExtension from '../src/runtime/delegation/pi-child-tier-extension.ts';
 
 function fakeProcess(onLine) {
   const proc = new EventEmitter();
@@ -154,6 +155,70 @@ test('ChildAgentSession passes advisorModel for Claude drafting and rejects ungr
     assert.equal(capturedSettings.advisorModel, 'claude-fable-5-2');
     assert.deepEqual(capturedSettings.availableModels, ['claude-sonnet-5-5', 'claude-fable-5-2']);
   } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('pi-child-tier-extension enforces quota reserve before sending and preserves usage on error stops', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'mira-pi-ext-quota-'));
+  const quotaFile = join(dir, 'provider-usage.json');
+  const prevAdvisor = process.env.MIRA_PI_ADVISOR_MODEL;
+  const prevQuota = process.env.MIRA_PI_QUOTA_FILE;
+  const prevMaxUsed = process.env.MIRA_PI_MAX_USED_PERCENT;
+  const prevMaxAge = process.env.MIRA_PI_MAX_AGE_MS;
+  try {
+    process.env.MIRA_PI_ADVISOR_MODEL = 'openai-codex/gpt-6.2-astra:xhigh';
+    process.env.MIRA_PI_QUOTA_FILE = quotaFile;
+    process.env.MIRA_PI_MAX_USED_PERCENT = '80';
+    process.env.MIRA_PI_MAX_AGE_MS = '60000';
+
+    const tools = new Map();
+    miraChildTierExtension({ registerTool: def => tools.set(def.name, def) });
+    const ask = tools.get('ask_advisor');
+    assert.ok(ask);
+
+    let streamCalls = 0;
+    const fakeCtx = {
+      model: { provider: 'openai-codex' },
+      modelRegistry: {
+        find: () => ({ id: 'gpt-6.2-astra', provider: 'openai-codex' }),
+        hasConfiguredAuth: () => true,
+        streamSimple: () => {
+          streamCalls++;
+          return {
+            result: async () => ({
+              stopReason: 'error',
+              errorMessage: 'synthetic failure after tokens',
+              content: [],
+              usage: { input: 120, output: 15, totalTokens: 135 },
+            }),
+          };
+        },
+      },
+    };
+
+    // 1. Over reserve (85% >= 80%) -> refused BEFORE any streamSimple call
+    writeFileSync(quotaFile, JSON.stringify({
+      lastAttempt: Date.now(),
+      latest: { openai: { state: 'observed', observedAt: new Date().toISOString(), windows: [{ id: '5h', usedPercent: 85 }] } },
+    }));
+    await assert.rejects(() => ask.execute('c1', { question: 'q', why: 'w' }, undefined, undefined, fakeCtx), /quota-reserve-reached/);
+    assert.equal(streamCalls, 0);
+
+    // 2. Under reserve (40% < 80%) with provider error -> returns isError:true WITH details.usage intact
+    writeFileSync(quotaFile, JSON.stringify({
+      lastAttempt: Date.now(),
+      latest: { openai: { state: 'observed', observedAt: new Date().toISOString(), windows: [{ id: '5h', usedPercent: 40 }] } },
+    }));
+    const res = await ask.execute('c2', { question: 'q', why: 'w' }, undefined, undefined, fakeCtx);
+    assert.equal(streamCalls, 1);
+    assert.equal(res.isError, true);
+    assert.equal(res.details.usage.totalTokens, 135);
+  } finally {
+    if (prevAdvisor === undefined) delete process.env.MIRA_PI_ADVISOR_MODEL; else process.env.MIRA_PI_ADVISOR_MODEL = prevAdvisor;
+    if (prevQuota === undefined) delete process.env.MIRA_PI_QUOTA_FILE; else process.env.MIRA_PI_QUOTA_FILE = prevQuota;
+    if (prevMaxUsed === undefined) delete process.env.MIRA_PI_MAX_USED_PERCENT; else process.env.MIRA_PI_MAX_USED_PERCENT = prevMaxUsed;
+    if (prevMaxAge === undefined) delete process.env.MIRA_PI_MAX_AGE_MS; else process.env.MIRA_PI_MAX_AGE_MS = prevMaxAge;
     rmSync(dir, { recursive: true, force: true });
   }
 });

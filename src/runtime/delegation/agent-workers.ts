@@ -178,6 +178,8 @@ export function createAgentWorker(o:{config:AgentRouteConfig;filename:string;aut
    * the month has no room), the child is stopped once its reported spend reaches it, and the hold settles to the billed
    * total. Required when the route grants any openrouter/ model. */
   openRouter?:{spend:OpenRouterSpend;allowanceMicros:number};
+  /** Optional host quota cache coordinates so Pi tier helpers enforce the same reserve before sending. */
+  quotaGate?:{cachePath:string;maxUsedPercent:number;maxAgeMs:number};
   /** Test seams for the one-shot `agy`/`local` reviewer sessions. */
   executeAgy?:AgyCliExecute;postLocal?:LocalReviewPost}):AgyWorker{
   const c=o.config;assertAgentModels(c);
@@ -224,7 +226,8 @@ export function createAgentWorker(o:{config:AgentRouteConfig;filename:string;aut
     const {model,thinking}=splitModel(s.model);
     // A reviewer never starts in the source workspace: it gets an empty directory and no tools; the host sends the candidate files.
     const cwd=reviewOnly?join(c.stateDir,'review-cwd'):resolve(s.cwd);if(reviewOnly)mkdirSync(cwd,{recursive:true});
-    const tierHelpers=reviewOnly?undefined:resolveChildTierHelpers(kind,s.model,Object.keys(c.grant.models));
+    const rawHelpers=reviewOnly?undefined:resolveChildTierHelpers(kind,s.model,Object.keys(c.grant.models));
+    const tierHelpers=rawHelpers?{...rawHelpers,...(o.quotaGate?{quotaFile:o.quotaGate.cachePath,maxUsedPercent:o.quotaGate.maxUsedPercent,maxAgeMs:o.quotaGate.maxAgeMs}:{})}:undefined;
     const child=new ChildAgentSession({kind,executable:c.executable,prefixArgs:c.prefixArgs,cwd,model,thinking,noTools:reviewOnly,
       ...(tierHelpers?{tierHelpers}:{}),
       ...(reviewOnly?{frame}:{}),

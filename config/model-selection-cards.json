@@ -327,12 +327,12 @@
     {
       "provider": "google",
       "model": "gemini-4-hydrogen",
-      "positioning": "日常程式與代理任務的快速執行",
+      "positioning": "日常程式與代理任務的快速執行；大檔掃描、大量資料整理與高 token 耗費任務優先選用",
       "taskFit": [
-        "迭代實作、除錯與資料整理",
-        "有明確驗收的多步交付"
+        "高 token 耗費的掃描、摘要、資料整理與批量處理",
+        "迭代實作、除錯與有明確驗收的多步交付"
       ],
-      "tradeoff": "適合作為執行候選；官方速度／能力宣稱不是 Mira 實測，不強制低於或高於 Argon。",
+      "tradeoff": "耗 token 大的苦力與常規實作優先選 Hydrogen（或用 gemini-pro-orchestrator-neon 讓 Neon 規劃、Hydrogen 實作），把 Neon／Carbon 留給複雜設計與高風險核對；官方速度／能力宣稱不是 Mira 實測。",
       "basis": "Official positioning; taskFit/tradeoff are Mira task-selection heuristics, not comparative local benchmarks.",
       "sources": [
         "https://blog.google/innovation-and-ai/models-and-research/gemini-models/introducing-gemini-4-hydrogen/"
