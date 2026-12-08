@@ -12,6 +12,7 @@ export const LOCAL_MAIN_PROVIDER = 'local-openai';
 const LOCAL_AUTH = 'local-no-secret';
 export const LOCAL_MAIN_MODELS=['Qwen3.8-27B','Qwen4-35B-A3B','Cyber-Frost-35B'] as const;
 export type LocalMainModel=(typeof LOCAL_MAIN_MODELS)[number];
+export const isLocalMainModel=(model:string):model is LocalMainModel=>(LOCAL_MAIN_MODELS as readonly string[]).includes(model);
 export type LocalMainConfig = Readonly<{baseUrl:string;model:LocalMainModel;contextWindow:number;
   maxTokens:number;reasoning:'none'|'low'|'medium'|'high'|'xhigh';sampling?:'qwen3.8-official-v1'|'qwen4-official-v1';toolProtocol?:'qwen3.8-available-v1';
   /** Optional total elapsed HTTP deadline. Explicit caller timeouts may shorten, never enlarge it. */

@@ -7,6 +7,7 @@ import {initializeCallWindows,validateCallWindow,callUsage,recordCallWindow,type
 import type {Message,ModelThinkingLevel} from '@earendil-works/pi-ai';
 import type {WorkUsageRecord} from '../usage/work-usage.ts';
 import type {LocalExecution} from './agy-local-process.ts';
+import {isLocalMainModel} from '../providers/local-main-connection.ts';
 export type WorkerGrant = {id:string;expiresAt:number;maxCalls:number;models:Record<string,string>;timeoutMs:number;
  deadlineProfile?:'agy-long-v1'|'claude-advisor-long-v1';
  maxConcurrent?:number;maxPerPool?:Record<string,number>;window?:CallWindow};
@@ -102,9 +103,9 @@ export class SubscriptionWorker {
         JSON.stringify(grant.models)===JSON.stringify({[model!]: 'anthropic'})&&
         JSON.stringify(native.advisorPolicy)===JSON.stringify({provider:'anthropic',model,thinking,tools:false,transport:'claude-cli'}));
     if(grant.deadlineProfile!==undefined&&!((longAgy&&this.admitsAgyLongDeadline()&&!local)||nativeAllowed))throw Error('invalid-worker-deadline-profile');
-    if(local&&(!/^[a-f0-9]{64}$/.test(local.connectionProfile)||!['none','medium','xhigh'].includes(local.reasoning)||
+    if(local&&(!/^[a-f0-9]{64}$/.test(local.connectionProfile)||!['none','low','medium','high','xhigh'].includes(local.reasoning)||
       grant.maxConcurrent!==1||grant.maxPerPool!==undefined||Object.keys(grant.models).length!==1||
-      grant.models['Qwen3.8-27B']!=='local-openai'||
+      !Object.entries(grant.models).some(([m,p])=>isLocalMainModel(m)&&p==='local-openai')||
       (grant as WorkerGrant & {localProfile?:unknown}).localProfile===undefined||
       JSON.stringify((grant as WorkerGrant & {localProfile?:unknown}).localProfile)!==JSON.stringify(local)))throw Error('invalid-local-worker-grant');
     if(grant.maxConcurrent!==undefined&&(!Number.isInteger(grant.maxConcurrent)||grant.maxConcurrent<1||grant.maxConcurrent>8))throw Error('invalid-agy-concurrency');
@@ -112,7 +113,7 @@ export class SubscriptionWorker {
       !Number.isSafeInteger(grant.expiresAt) ||
       !Number.isInteger(grant.timeoutMs) || grant.timeoutMs < 100 || grant.timeoutMs > (local||longAgy||nativeAllowed?1800000:180000) ||
       Object.keys(grant.models).length === 0 || Object.entries(grant.models).some(([model, pool]) =>
-        (!/^[a-z0-9][a-z0-9.-]{0,100}$/.test(model)&&!(local&&model==='Qwen3.8-27B')&&
+        (!/^[a-z0-9][a-z0-9.-]{0,100}$/.test(model)&&!(local&&isLocalMainModel(model))&&
           // provider/model, or openrouter/vendor/model for paid OpenRouter children
           !(settings.agentModelIds&&/^(?:[a-z0-9-]{1,40}\/){0,2}[a-z0-9][a-z0-9.-]{0,100}(?::[a-z]{1,12})?$/.test(model))) || !/^[a-z0-9-]{1,80}$/.test(pool))) throw new Error('invalid-agy-grant');
     this.grant=structuredClone(grant);

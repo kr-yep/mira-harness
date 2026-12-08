@@ -6,6 +6,7 @@ import {sourceIndex,projectContext,readMemory} from '../../pi/pi-context.mjs';
 import {digest,type MainJournal} from '../main/main-journal.ts';
 import type {Binding} from '../main/work-authority.ts';
 import {assertLocalContextBudget,checkLocalContextCapacity,LocalContextCapacityError,type LocalContextCounter,type LocalContextCapacity} from '../providers/local-context-budget.ts';
+import {isLocalMainModel} from '../providers/local-main-connection.ts';
 
 // Reuse the tested Pi projection algorithm. Durable owns the original transcript;
 // these content-derived IDs are retrieval handles, not native entry IDs or copies.
@@ -55,7 +56,7 @@ export function resolveContextProjectionPolicy(o:{journal:Pick<MainJournal,'get'
     if(CACHE_STABLE_PROVIDERS.has(o.provider)&&o.contextWindow!==undefined&&o.maxTokens!==undefined){
       o.journal.fixed(o.key,cacheStablePolicy(o.contextWindow,o.maxTokens));return 3;
     }
-    const recentGroups=o.provider==='local-openai'&&o.model==='Qwen3.8-27B'?1:3;
+    const recentGroups=o.provider==='local-openai'&&isLocalMainModel(o.model)?1:3;
     if(recentGroups===1&&o.counter){
       assertLocalContextBudget(o.counter.budget);
       if(o.connectionProfile!==o.counter.budget.connectionProfile)throw Error('local-context-budget-profile-mismatch');

@@ -43,8 +43,8 @@ export function initializeHost(args,{now=Date.now()}={}){
   if(provider==='local-openai'){
     if(values.has('--pi-cli'))throw Error('pi-cli-not-used-by-local-main');
     config.localMain={baseUrl:required('base-url'),model,contextWindow:positive(required('context-window'),'context-window'),
-      maxTokens:positive(required('max-tokens'),'max-tokens'),reasoning:thinking,sampling:'qwen3.8-official-v1'};
-    if(values.has('--served-model')||values.has('--api-key-file'))config.localMain.server={kind:'vllm',
+      maxTokens:positive(required('max-tokens'),'max-tokens'),reasoning:thinking,sampling:model==='Qwen3.8-27B'?'qwen3.8-official-v1':'qwen4-official-v1'};
+    if(values.has('--served-model')||values.has('--api-key-file'))config.localMain.server={kind:model==='Qwen3.8-27B'?'vllm':'llama-cpp',
       servedModel:required('served-model'),apiKeyFile:regular('api-key-file')};
     if(config.localMain.server&&inside(config.localMain.server.apiKeyFile,realpathSync(repository)))throw Error('api-key-must-be-outside-checkout');
   }else{

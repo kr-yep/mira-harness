@@ -22,6 +22,7 @@ import {agentReserveView,quotaRefusalText,quotaRouteFor,reserveDecision,reserveC
 import type {ReviewVerdict} from './checked-session.ts';
 import {FAMILIES,isFamily,modelFamily,runReviewChain,type ChainVerdict,type Family} from './review-chain.ts';
 import {LocalWorker,type LocalWorkerGrant,type LocalWorkerConnection} from '../delegation/local-worker.ts';
+import {isLocalMainModel} from '../providers/local-main-connection.ts';
 import {localWorkerTools} from '../delegation/local-worker-tools.ts';
 import type { WorkerAttempt, SubscriptionWorker } from '../delegation/subscription-worker.ts';
 import { MainJournal, digest, type MainGrant, type MainAuth } from './main-journal.ts';
@@ -173,13 +174,13 @@ export async function openMain(options: MainOptions) {
   const mainModel=options.mainModel??options.grant.model;
   const progressFeedback=options.mainProgressFeedback===undefined?undefined:validateProgressFeedback(options.mainProgressFeedback);
   const capacityRecovery=options.localCapacityRecovery===undefined?undefined:validateCapacityRecovery(options.localCapacityRecovery);
-  if(capacityRecovery&&(options.grant.provider!=='local-openai'||(options.mainModel??options.grant.model)!=='Qwen3.8-27B'||!options.localContextCounter))
+  if(capacityRecovery&&(options.grant.provider!=='local-openai'||!isLocalMainModel(mainModel)||!options.localContextCounter))
     throw Error('invalid-local-capacity-recovery-route');
-  if(progressFeedback&&(options.grant.provider!=='local-openai'||mainModel!=='Qwen3.8-27B'||
+  if(progressFeedback&&(options.grant.provider!=='local-openai'||!isLocalMainModel(mainModel)||
     !options.connectionProfile||!options.localContextCounter))throw Error('invalid-main-progress-feedback-profile');
   if(options.localRequestTimeoutMs!==undefined&&(!Number.isSafeInteger(options.localRequestTimeoutMs)||
     options.localRequestTimeoutMs<100||options.localRequestTimeoutMs>1800000||options.grant.provider!=='local-openai'||
-    mainModel!=='Qwen3.8-27B'||!options.connectionProfile||!options.localContextCounter))throw Error('invalid-local-main-request-timeout');
+    !isLocalMainModel(mainModel)||!options.connectionProfile||!options.localContextCounter))throw Error('invalid-local-main-request-timeout');
   const policy=loadAgentPolicy();
   const routingEvidence=JSON.parse(readFileSync(new URL('../../../config/routing-evidence.json',import.meta.url),'utf8'));
   const modelSelectionGuide=loadModelSelectionGuide();
@@ -570,14 +571,14 @@ export async function openMain(options: MainOptions) {
     // Do not change the input of a legacy in-flight Durable generation on upgrade.
     const projectionPolicy='context-projection-policy:'+conversationKey;
     const savedProjectionPolicy=journal.get<{schema:number}>(projectionPolicy);
-    if(options.grant.provider==='local-openai'&&mainModel==='Qwen3.8-27B'&&options.localContextCounter&&
+    if(options.grant.provider==='local-openai'&&isLocalMainModel(mainModel)&&options.localContextCounter&&
       (savedProjectionPolicy?.schema===2||savedProjectionPolicy?.schema===3||savedProjectionPolicy===undefined&&journal.get(conversationKey)===undefined)){
       const localModel=options.models.getModel(options.grant.provider,mainModel),budget=options.localContextCounter.budget;
       // A local connection pins exactly one native thinking level. Retain the
       // historical medium fallback for models without a map; ambiguous maps
       // cannot prove that the counted packet matches the generation effort.
       const levels=localModel?.thinkingLevelMap?Object.entries(localModel.thinkingLevelMap)
-        .filter(([level,value])=>['medium','xhigh'].includes(level)&&value===level).map(([level])=>level):['medium'];
+        .filter(([level,value])=>['low','medium','high','xhigh'].includes(level)&&value===level).map(([level])=>level):['medium'];
       const expectedThinking=localModel?.reasoning?(levels.length===1?levels[0]:undefined):'none';
       if(!localModel||localModel.contextWindow!==budget.contextWindow||localModel.maxTokens!==budget.maxTokens||
         expectedThinking===undefined||options.thinking!==expectedThinking)throw Error('local-context-budget-model-profile-mismatch');
@@ -586,7 +587,7 @@ export async function openMain(options: MainOptions) {
     const projectionRecentGroups=resolveContextProjectionPolicy({journal,key:projectionPolicy,newConversation:journal.get(conversationKey)===undefined,
       provider:options.grant.provider,model:mainModel,
       ...(projectionModel?{contextWindow:projectionModel.contextWindow,maxTokens:projectionModel.maxTokens}:{}),
-      ...(options.grant.provider==='local-openai'&&mainModel==='Qwen3.8-27B'?{counter:options.localContextCounter,connectionProfile:options.connectionProfile}:{})});
+      ...(options.grant.provider==='local-openai'&&isLocalMainModel(mainModel)?{counter:options.localContextCounter,connectionProfile:options.connectionProfile}:{})});
     const projectionEnabled=projectionRecentGroups!==undefined;
     const projectionSchema=journal.get<{schema:number}>(projectionPolicy)?.schema;
     const cacheStable=projectionSchema===4?journal.get<CacheStablePolicy>(projectionPolicy):undefined;
