@@ -10,7 +10,9 @@
 import {createHash} from 'node:crypto';
 import type {Family} from './review-chain.ts';
 
-export type DiscussionReply={state:'answered';text:string}|{state:'unavailable';reason:string};
+export type DiscussionAttempt={vendor:Family;model:string;reason:string};
+export type DiscussionReply={state:'answered';text:string;route?:string;model?:string;tried?:DiscussionAttempt[]}
+  |{state:'unavailable';reason:string;tried?:DiscussionAttempt[]};
 export type Discussant={family:Family;route:string;model:string;
   /** One tool-less call. `key` is unique per participant and round, for an idempotent attempt id. */
   ask:(prompt:string,key:string,signal?:AbortSignal)=>Promise<DiscussionReply>};
@@ -79,7 +81,7 @@ export async function startDiscussion(o:{id:string;seed:string;question:string;r
   if(new Set(families).size!==families.length)throw Error('discussion-one-seat-per-vendor');
   const replies=await Promise.all(o.participants.map(p=>ask(p,round1Prompt(question),o.id+':1:'+p.family,o.signal)));
   const round1:RoundEntry[]=o.participants.map((p,i)=>{const r=replies[i]!;
-    return r.state==='answered'?{...seat(p),answer:r.text}:{...seat(p),unavailable:r.reason};});
+    return r.state==='answered'?{family:p.family,route:r.route??p.route,model:r.model??p.model,answer:r.text}:{...seat(p),unavailable:r.reason};});
   const shown=round1.map((e,i)=>({e,i})).filter(x=>answered(x.e)).map(x=>x.i);
   const order=seededOrder(shown.length,o.seed+':labels1');
   const labels1=round1.map(()=>'');order.forEach((k,pos)=>{labels1[shown[k]!]=LABELS1[pos]!;});
@@ -118,7 +120,7 @@ export async function critiqueDiscussion(record:DiscussionRecord,o:{conflicts:re
   const entries:RoundEntry[]=record.round1.map(e=>({...seat(e),unavailable:answered(e)?'not-asked':e.unavailable}));
   live.forEach(({i},k)=>{const r=replies[k]!;const s=seat(record.round1[i]!);
     // A participant that fails the critique keeps its round-1 answer, marked unchanged, so Main still sees every position.
-    entries[i]=r.state==='answered'?{...s,answer:r.text,...(changedFlag(r.text)!==undefined?{changed:changedFlag(r.text)}:{})}
+    entries[i]=r.state==='answered'?{family:s.family,route:r.route??s.route,model:r.model??s.model,answer:r.text,...(changedFlag(r.text)!==undefined?{changed:changedFlag(r.text)}:{})}
       :{...s,answer:(record.round1[i] as {answer:string}).answer,changed:false};});
   const shown=entries.map((e,i)=>({e,i})).filter(x=>answered(x.e)).map(x=>x.i);
   const order=seededOrder(shown.length,record.seed+':labels2');

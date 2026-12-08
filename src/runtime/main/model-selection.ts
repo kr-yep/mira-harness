@@ -16,7 +16,10 @@ export function loadModelSelectionGuide(url=new URL('../../../config/model-selec
     const add=(route:string,id:string,provider:string)=>{
       let model=id.replace(/:(off|minimal|low|medium|high|xhigh|max)$/,'');
       if(model.includes('/')){const at=model.indexOf('/');provider=model.slice(0,at);model=model.slice(at+1);}
-      if(route==='agy'&&!cards.has(provider+'/'+model))model=model.replace(/-(low|medium|high|xhigh|max)$/,'');
+      const isAgy=route==='agy'||route.startsWith('agy-');
+      if(isAgy&&model.startsWith('claude-'))provider='anthropic';
+      else if(isAgy&&provider==='unknown')provider='google';
+      if(isAgy&&!cards.has(provider+'/'+model))model=model.replace(/-(low|medium|high|xhigh|max)$/,'');
       const items=routes[route]??=[];
       if(!items.some(item=>item.model===model&&item.provider===provider))items.push({model,provider});
     };

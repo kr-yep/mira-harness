@@ -131,6 +131,8 @@ export type MainOptions = {
   memory?:MemoryOptions;
   /** Child coding agents (Pi RPC, Claude Code) that run a full draft/check/repair loop in a candidate copy. */
   agentRoutes?:AgentRouteConfig[]; approveAgent?:(route:string,attempt:AgyAttempt)=>boolean;
+  /** Test seam for one-shot agy review/discussion sessions; production uses executeAgyCliMain. */
+  executeAgy?:import('../providers/agy-cli-main.ts').AgyCliExecute;
   /** Cross-vendor review of written-back results (owner 2026-11-20). allPublications: every publication needs an
    * approved review of its exact checked workspace; order: cross-vendor reviewer order (same vendor only as last resort). */
   reviewPolicy?:{allPublications:boolean;order?:readonly Family[]};
@@ -1070,10 +1072,14 @@ export async function openMain(options: MainOptions) {
     const strengthKey=()=>{const request=journal.get<string>(activeKey);
       return request?'review-strength:'+(continuations.input(request)?.rootRequestId??request):undefined;};
     const reviewStrength=():Strength=>{const k=strengthKey();return (k&&journal.get<Strength>(k))||'standard';};
-    const reviewerPool=(strength:Strength=reviewStrength()):ReviewerEntry[]=>[...agentWorkers.values()].filter(a=>isReviewRoute(a.config.route)).map(a=>{
-      const model=byStrength(a.config.grant.models,strength);
-      return {route:a.config.route,model,family:routeFamily(a.config.kind,model)!,prefix:a.prefix,kind:a.config.kind,worker:a.worker};
-    });
+    const reviewerPool=(strength:Strength=reviewStrength()):ReviewerEntry[]=>[...agentWorkers.values()]
+      .filter(a=>isReviewRoute(a.config.route))
+      // Native routes precede AGY-hosted fallbacks of the same vendor (e.g. claude-review before agy-claude-review).
+      .sort((a,b)=>Number(a.config.kind==='agy')-Number(b.config.kind==='agy'))
+      .map(a=>{
+        const model=byStrength(a.config.grant.models,strength);
+        return {route:a.config.route,model,family:routeFamily(a.config.kind,model)!,prefix:a.prefix,kind:a.config.kind,worker:a.worker};
+      });
     /** The review step of every workspace write (write_files, edit_files, apply_agent_files, document images), run after
      * the checks passed on a temporary copy and before anything is written. */
     const reviewWrite=async(input:WriteReviewInput):Promise<WriteReviewOutcome>=>{
@@ -1212,7 +1218,12 @@ export async function openMain(options: MainOptions) {
           if(models.length<1||models.length>2)throw Error('discussion-route-needs-one-or-two-models:'+config.route);
           const family=routeFamily(config.kind,models[0]!);
           if(!family||models.some(m=>routeFamily(config.kind,m)!==family))throw Error('discussion-route-family-unknown:'+config.route);
-          if([...agentWorkers.values()].some(a=>isDiscussionRoute(a.config.route)&&routeFamily(a.config.kind,Object.keys(a.config.grant.models)[0]!)===family))
+          const sameFamily=[...agentWorkers.values()].filter(a=>isDiscussionRoute(a.config.route)&&routeFamily(a.config.kind,Object.keys(a.config.grant.models)[0]!)===family);
+          // Native Claude (`claude-discuss`) and AGY-hosted Claude (`agy-claude-discuss`) share one 'anthropic' seat
+          // (native primary + AGY fallback); any other duplicate vendor pair is still rejected.
+          const isAnthropicAgyFallback=family==='anthropic'&&sameFamily.length===1&&
+            ((sameFamily[0]!.config.kind==='claude'&&config.kind==='agy')||(sameFamily[0]!.config.kind==='agy'&&config.kind==='claude'));
+          if(sameFamily.length&&!isAnthropicAgyFallback)
             throw Error('discussion-routes-need-distinct-vendors:'+config.route);
         }
         if(reviewPolicy&&isReviewRoute(config.route)){
@@ -1276,8 +1287,9 @@ export async function openMain(options: MainOptions) {
         const pageKey=(id:string)=>'native-document-pages:'+id;
         type PageManifest={retained:DocumentWorkerImage[];sendIds:string[]};
         const agentWorker=createAgentWorker({config,filename:join(directory,'agy.sqlite'),authority,approve,checks:options.workspace.checks,review,imageCapable:pageModel,
+          ...(options.executeAgy?{executeAgy:options.executeAgy}:{}),
           ...(openRouterAgents?{openRouter:openRouterAgents}:{}),
-          ...(options.providerUsage&&options.quotaReserve?{quotaGate:{cachePath:options.providerUsage.cachePath,maxUsedPercent:options.quotaReserve.maxUsedPercent,maxAgeMs:options.providerUsage.policy.maxAgeMs}}:{}),
+          ...(options.providerUsage?.cachePath&&options.providerUsage?.policy&&options.quotaReserve?{quotaGate:{cachePath:options.providerUsage.cachePath,maxUsedPercent:options.quotaReserve.maxUsedPercent,maxAgeMs:options.providerUsage.policy.maxAgeMs}}:{}),
           ...(config.kind!=='local'&&!isOneShotRoute(config.route)?{privacy:privacyChild}:{}),
           settings:{totalMaxConcurrent,ownerWorkId:binding.workId,...quotaCleared(m=>agentQuotaRoute(config.kind,m)),
             ...(config.kind!=='local'?{egress:privacyEgress,followUp:privacyFollowUp,...(isOneShotRoute(config.route)?{}:{sourceGate:privacySourceGate})}:{}),
@@ -1359,24 +1371,64 @@ export async function openMain(options: MainOptions) {
         ?'Every workspace write is reviewed by another vendor\'s model after the checks pass; only then is it written. Give note (what the change is for) and, when the content is derived from workspace files (a summary, report or table written from an input), list them in sources so the reviewer can check it against them. A child agent result its reviewer already approved is not reviewed again. changes-requested is final for that content: fix it and write again.'
         :'A write that repeats content a reviewer asked to change is refused; fix it first.')]}));
     }
-    /** `privacy` is the round's snapshot: every seat of one round gets the same packet whatever the switch does meanwhile. */
-    const discussants=(privacy=false,strength:Strength='standard'):Discussant[]=>[...agentWorkers.values()].filter(a=>isDiscussionRoute(a.config.route)).map(a=>{
-      const model=byStrength(a.config.grant.models,strength);
-      return {family:routeFamily(a.config.kind,model)!,route:a.config.route,model,ask:async(prompt:string,key:string,signal?:AbortSignal)=>{
-        const id=a.prefix+digest(key);
-        try{
-          await options.quotaReserve?.assert(agentQuotaRoute(a.config.kind,model));
-          privacySnapshot.set(id,privacy);
-          const result=await a.worker.dispatch({id,binding,model,prompt,role:'discussant'},signal);
-          // A tool-less seat whose process has stopped has no effect left but its usage. Record that as sent-unknown (usage
-          // stays unknown, never free) so one failed seat does not hold this vendor or Main's continuation for the owner.
-          if(result.state==='unconfirmed'&&result.localExecution?.state==='stopped')
-            try{a.worker.reconcile(id,{outcome:'sent-unknown',executionStopped:true,evidence:'automatic: tool-less discussion seat; its process stopped ('+(result.reason??'unconfirmed')+'); usage stays unknown'});}catch{/* already reconciled */}
-          if(result.state!=='completed'||typeof result.response!=='string')return {state:'unavailable' as const,reason:result.reason??result.state};
-          return {state:'answered' as const,text:result.response};
-        }catch(error){return {state:'unavailable' as const,reason:String((error as Error)?.message??error).slice(0,300)};}
-      }};
-    });
+    /** `privacy` is the round's snapshot: every seat of one round gets the same packet whatever the switch does meanwhile.
+     * Routes of the same vendor (native `claude-discuss` + fallback `agy-claude-discuss`) collapse into ONE seat so a vendor
+     * never gets two seats; native is always tried first and AGY takes over only if native is unavailable or at its reserve. */
+    const discussants=(privacy=false,strength:Strength='standard'):Discussant[]=>{
+      const byFamily=new Map<Family,typeof agentWorkers extends Map<unknown,infer V>?V[]:never>();
+      for(const a of agentWorkers.values()){
+        if(!isDiscussionRoute(a.config.route))continue;
+        const family=routeFamily(a.config.kind,byStrength(a.config.grant.models,strength))!;
+        const list=byFamily.get(family)??[];list.push(a);byFamily.set(family,list);
+      }
+      return [...byFamily.entries()].map(([family,raw])=>{
+        const candidates=[...raw].sort((a,b)=>Number(a.config.kind==='agy')-Number(b.config.kind==='agy'));
+        const primary=candidates[0]!,primaryModel=byStrength(primary.config.grant.models,strength);
+        return {family,route:primary.config.route,model:primaryModel,ask:async(prompt:string,key:string,signal?:AbortSignal)=>{
+          // Replay idempotency: if any candidate in this vendor seat already recorded an attempt for this key,
+          // reuse its completed answer or refuse to start another route while an earlier outcome is live/unknown.
+          for(const a of candidates){
+            const id=a.prefix+digest(key);
+            const existing=a.worker.attempts().find(x=>x.id===id);
+            if(!existing)continue;
+            const model=byStrength(a.config.grant.models,strength);
+            if(existing.state==='completed'){
+              const stored=a.worker.inspect(id).result;
+              if(typeof stored?.response==='string'&&stored.response.trim())
+                return {state:'answered' as const,text:stored.response,route:a.config.route,model};
+            }
+            if(['pending','running','unconfirmed'].includes(existing.state))
+              return {state:'unavailable' as const,reason:'earlier-discussion-outcome-unknown'};
+          }
+          const tried:{vendor:Family;model:string;reason:string}[]=[];
+          let lastReason='unavailable';
+          for(const a of candidates){
+            const model=byStrength(a.config.grant.models,strength);
+            const id=a.prefix+digest(key);
+            try{
+              await options.quotaReserve?.assert(agentQuotaRoute(a.config.kind,model));
+              privacySnapshot.set(id,privacy);
+              const result=await a.worker.dispatch({id,binding,model,prompt,role:'discussant'},signal);
+              // A tool-less seat whose process has stopped has no effect left but its usage. Record that as sent-unknown (usage
+              // stays unknown, never free) so one failed seat does not hold this vendor or Main's continuation for the owner.
+              if(result.state==='unconfirmed'){
+                if(result.localExecution?.state==='stopped')
+                  try{a.worker.reconcile(id,{outcome:'sent-unknown',executionStopped:true,evidence:'automatic: tool-less discussion seat; its process stopped ('+(result.reason??'unconfirmed')+'); usage stays unknown'});}catch{/* already reconciled */}
+                else
+                  // Process stop was NOT confirmed (e.g. termination-unknown): never dispatch a fallback while the primary may still be running.
+                  return {state:'unavailable' as const,reason:result.reason??'unconfirmed',...(tried.length?{tried:[...tried,{vendor:family,model,reason:result.reason??'unconfirmed'}]}:{})};
+              }
+              if(result.state==='completed'&&typeof result.response==='string'&&result.response.trim())
+                return {state:'answered' as const,text:result.response,route:a.config.route,model,...(tried.length?{tried}:{})};
+              lastReason=result.state==='completed'?'empty-answer':(result.reason??result.state);
+            }catch(error){lastReason=String((error as Error)?.message??error).slice(0,300);}
+            if(signal?.aborted)return {state:'unavailable' as const,reason:lastReason,...(tried.length?{tried}:{})};
+            tried.push({vendor:family,model,reason:lastReason});
+          }
+          return {state:'unavailable' as const,reason:lastReason,...(tried.length>1?{tried}:{})};
+        }};
+      });
+    };
     discussionAvailable=()=>discussants().length>=2;
     // ask_advisor (owner 2026-11-30): one question to one strong model of another vendor, on the discussion seats.
     const advisorPool=(vendor?:Family,strength:Strength='standard')=>advisorSeats(discussants(modes().privacy,strength),modelFamily(options.grant.provider,mainModel),vendor);

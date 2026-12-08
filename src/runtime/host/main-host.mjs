@@ -143,9 +143,9 @@ export async function loadMainHost(path){
     ?createMainConnection({provider:'anthropic',piCli:relative(config.piCli),model:'claude-opus-5-5'}).authorize:undefined;
   const nativeClaudeLaunches=[...new Map([...(agentRoutes??[]).filter(r=>r.kind==='claude').map(r=>({executable:r.executable,prefixArgs:r.prefixArgs??[]})),
     ...(config.grant.provider==='claude-cli'?[{executable:relative(config.claudeCliMain.executable),prefixArgs:[]}]:[])].map(launch=>[JSON.stringify(launch),launch])).values()];
-  // Antigravity quota windows are read through the worker grant's agy; a host with only the agy-review route reads them
-  // through that route's agy, so the Gemini reviewer is not skipped as quota-unconfigured.
-  const agyReview=(agentRoutes??[]).find(r=>r.route==='agy-review');
+  // Antigravity quota windows are read through the worker grant's agy; a host with only an agy-* agent route reads them
+  // through that route's agy, so Gemini / AGY-hosted Claude routes are not skipped as quota-unconfigured.
+  const agyReview=(agentRoutes??[]).find(r=>r.kind==='agy');
   const agyUsageSource=config.workerGrant?{executable:relative(config.workerGrant.executable),cwd:relative(config.workerGrant.cwd)}
     :agyReview?{executable:agyReview.executable,cwd:join(agyReview.stateDir,'usage-cwd')}:null;
   // The review route's grant cwd is never used by an agy reviewer, so the usage read runs in its own empty directory.
@@ -316,7 +316,7 @@ export async function loadMainHost(path){
 }
 
 const AGENT_ROUTE_KEYS=['route','kind','executable','prefixArgs','stateDir','grant','loopChecks','maxRepairs','reviewer','endpoint'];
-const AGENT_ROUTE_NAMES=['pi-agent','claude-agent','pi-review','claude-review','agy-review','local-review','pi-discuss','claude-discuss','agy-discuss'];
+const AGENT_ROUTE_NAMES=['pi-agent','claude-agent','pi-review','claude-review','agy-review','agy-claude-review','local-review','pi-discuss','claude-discuss','agy-discuss','agy-claude-discuss'];
 const REVIEW_VENDORS=['anthropic','openai','google','local'];
 function parseReviewPolicy(value){
   if(!value||typeof value!=='object'||Array.isArray(value)||Object.keys(value).some(k=>!['allPublications','order'].includes(k))||
@@ -336,7 +336,7 @@ function parseLocalReviewEndpoint(value,relative){
 function agentModelProviderAllowed(disabled,kind,model){
   const id=splitModel(model).model;
   if(kind==='claude')return providerAllowed(disabled,'anthropic');
-  if(kind==='agy')return providerAllowed(disabled,'google');
+  if(kind==='agy')return agyModelAllowed(disabled,id)&&providerAllowed(disabled,'google')&&(!id.startsWith('claude-')||providerAllowed(disabled,'anthropic'));
   if(kind==='local')return providerAllowed(disabled,'local');
   const provider=id.split('/')[0];
   if(provider!=='openrouter')return providerAllowed(disabled,provider);

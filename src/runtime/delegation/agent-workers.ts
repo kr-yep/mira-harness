@@ -20,8 +20,8 @@ import type {AgyCliExecute} from '../providers/agy-cli-main.ts';
 
 export const THINKING=['off','minimal','low','medium','high','xhigh','max'] as const;
 /** Host configuration of one child-agent route. Models are exact ids; an optional ":<thinking>" suffix pins effort. */
-export type AgentRouteName='pi-agent'|'claude-agent'|'pi-review'|'claude-review'|'agy-review'|'local-review'|
-  'pi-discuss'|'claude-discuss'|'agy-discuss';
+export type AgentRouteName='pi-agent'|'claude-agent'|'pi-review'|'claude-review'|'agy-review'|'agy-claude-review'|'local-review'|
+  'pi-discuss'|'claude-discuss'|'agy-discuss'|'agy-claude-discuss';
 export type ReviewRouteName=Extract<AgentRouteName,`${string}-review`>;
 /** Discussion-mode routes (owner 2026-11-26): one-shot, tool-less answerers like the review routes, kept apart from them so
  * a discussion never spends review calls, feeds review deadlines or leaves a review pool needing reconciliation. */
@@ -40,15 +40,15 @@ export type AgentRouteConfig={route:AgentRouteName;kind:AgentKind;
   endpoint?:{baseUrl:string;apiKeyFile:string}};
 export const agentRouteNames={'pi-agent':{tool:'pi_agent',prefix:'piagent-'},'claude-agent':{tool:'claude_agent',prefix:'claudeagent-'},
   'pi-review':{tool:'pi_review',prefix:'pireview-'},'claude-review':{tool:'claude_review',prefix:'claudereview-'},
-  'agy-review':{tool:'agy_review',prefix:'agyreview-'},'local-review':{tool:'local_review',prefix:'localreview-'},
+  'agy-review':{tool:'agy_review',prefix:'agyreview-'},'agy-claude-review':{tool:'agy_claude_review',prefix:'agyclaudereview-'},'local-review':{tool:'local_review',prefix:'localreview-'},
   'pi-discuss':{tool:'pi_discuss',prefix:'pidiscuss-'},'claude-discuss':{tool:'claude_discuss',prefix:'claudediscuss-'},
-  'agy-discuss':{tool:'agy_discuss',prefix:'agydiscuss-'}} as const;
+  'agy-discuss':{tool:'agy_discuss',prefix:'agydiscuss-'},'agy-claude-discuss':{tool:'agy_claude_discuss',prefix:'agyclaudediscuss-'}} as const;
 export const isReviewRoute=(route:AgentRouteName)=>route.endsWith('-review');
 export const isDiscussionRoute=(route:AgentRouteName):route is DiscussionRouteName=>route.endsWith('-discuss');
 /** Tool-less one-call routes: reviewers and discussion answerers. Neither has a candidate workspace or Main tools. */
 export const isOneShotRoute=(route:AgentRouteName)=>isReviewRoute(route)||isDiscussionRoute(route);
 /** Kinds that exist only as one-shot sessions, each bound to its own routes. */
-const reviewOnlyKinds:Record<ReviewKind,readonly AgentRouteName[]>={agy:['agy-review','agy-discuss'],local:['local-review']};
+const reviewOnlyKinds:Record<ReviewKind,readonly AgentRouteName[]>={agy:['agy-review','agy-claude-review','agy-discuss','agy-claude-discuss'],local:['local-review']};
 const isReviewOnlyKind=(kind:AgentKind):kind is ReviewKind=>Object.hasOwn(reviewOnlyKinds,kind);
 
 export function splitModel(id:string):{model:string;thinking?:string}{
@@ -74,7 +74,7 @@ export function assertAgentModels(config:AgentRouteConfig){
   if(!['pi','claude','agy','local'].includes(config.kind))throw Error('agent-kind-unknown:'+String(config.kind));
   if(reviewKind&&!reviewOnlyKinds[config.kind as ReviewKind].includes(config.route))
     throw Error(isOneShotRoute(config.route)?'agent-kind-route-mismatch:'+config.kind:'agent-kind-review-only:'+config.kind);
-  if(!reviewKind&&(config.route==='agy-review'||config.route==='local-review'||config.route==='agy-discuss'))throw Error('agent-kind-route-mismatch:'+config.kind);
+  if(!reviewKind&&(config.route==='agy-review'||config.route==='agy-claude-review'||config.route==='local-review'||config.route==='agy-discuss'||config.route==='agy-claude-discuss'))throw Error('agent-kind-route-mismatch:'+config.kind);
   if(config.route==='local-review')validateLocalReviewEndpoint(config.endpoint);
   else if(config.endpoint!==undefined)throw Error('agent-endpoint-only-for-local-review');
   if(reviewKind&&config.prefixArgs?.length)throw Error('review-session-has-no-prefix-args');
@@ -82,6 +82,10 @@ export function assertAgentModels(config:AgentRouteConfig){
   for(const id of Object.keys(config.grant.models)){
     if(reviewKind&&/fable/i.test(id))throw Error('agent-model-disallowed:fable');
     if(config.kind==='agy'){
+      if(config.route.startsWith('agy-claude-')){
+        if(!/^claude-(?:sonnet|opus)-\d+(?:[-.]\d+)*-(low|medium|high)$/.test(id))throw Error('agy-claude-review-model-must-be-exact-claude-id:'+id);
+        continue;
+      }
       // Exact Google Gemini ids only (same rule as the agy Main gateway); no ":thinking" suffix, the id carries the effort.
       if(!/^gemini-[a-z0-9.-]+-(low|medium|high|xhigh)$/.test(id))throw Error('agy-review-model-must-be-exact-gemini-id:'+id);
       continue;
@@ -189,7 +193,8 @@ export function createAgentWorker(o:{config:AgentRouteConfig;filename:string;aut
   if(Object.keys(c.grant.models).some(paid)&&(!o.openRouter||!Number.isSafeInteger(o.openRouter.allowanceMicros)||o.openRouter.allowanceMicros<=0))
     throw Error('openrouter-agent-needs-monthly-ledger');
   if(!isAbsolute(c.executable)||!isAbsolute(c.stateDir))throw Error('invalid-agent-route-paths');
-  if(c.kind==='agy')for(const model of Object.keys(c.grant.models))agyReviewConfig(c.executable,model);
+  const allowClaude=c.kind==='agy'&&c.route.startsWith('agy-claude-');
+  if(c.kind==='agy')for(const model of Object.keys(c.grant.models))agyReviewConfig(c.executable,model,{allowClaude});
   const reviewOnly=isOneShotRoute(c.route),frame=isDiscussionRoute(c.route)?'discussion' as const:'review' as const;
   if(reviewOnly&&(c.loopChecks?.length||c.reviewer))throw Error('review-route-has-no-loop-or-reviewer');
   if(c.reviewer&&!isReviewRoute(c.reviewer.route))throw Error('reviewer-must-use-a-review-route');
@@ -207,7 +212,7 @@ export function createAgentWorker(o:{config:AgentRouteConfig;filename:string;aut
   const createSession=(s:AgySessionOptions):AgySession=>{
     if(c.kind==='agy'||c.kind==='local'){
       // One tool-less model call per attempt; no cwd at all (agy gets its own empty private directory per call).
-      const one=new OneShotReviewSession({kind:c.kind,frame,executable:c.executable,model:s.model,endpoint:c.endpoint,conversationId:s.conversationId,
+      const one=new OneShotReviewSession({kind:c.kind,frame,executable:c.executable,model:s.model,allowClaude,endpoint:c.endpoint,conversationId:s.conversationId,
         maximumTimeoutMs:s.maximumTimeoutMs??grant.timeoutMs,beforeTurn:s.beforeTurn,nativePages:s.nativePages,onEvent:s.onEvent,
         executeAgy:o.executeAgy,postLocal:o.postLocal});
       // Same adaptive wall deadline as child reviewers (owner 2026-11-23: 「改成自適應」, after a local review of a

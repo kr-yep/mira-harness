@@ -62,11 +62,14 @@ test('the local reviewer key file must stay outside the workspace (workspace fil
   await assert.rejects(load(f,[local({endpoint:{baseUrl:'http://127.0.0.1:8000/v1',apiKeyFile:'project/qwen.key'}})]),/local-review-key-must-be-outside-workspace/);
   await assert.rejects(load(f,[local({endpoint:{baseUrl:'http://127.0.0.1:8000/v1',apiKeyFile:'project/keys/qwen.key'}})]),/local-review-key-must-be-outside-workspace/);
 });
-test('one route per route name is accepted (nine) and a tenth is rejected',async t=>{
+test('one route per route name is accepted (eleven) and a twelfth is rejected',async t=>{
   const f=fixture(t);
-  const all=[pi('pi-agent',1),claude('claude-agent',2),pi('pi-review',3),claude('claude-review',4),agy(),local(),
-    pi('pi-discuss',5),claude('claude-discuss',6),agy({route:'agy-discuss',stateDir:'agy-discuss-state'})];
-  assert.equal((await load(f,all)).options.agentRoutes.length,9);
+  const agyClaude=(route,stateDir)=>({route,executable:process.execPath,stateDir,grant:grant({'claude-sonnet-5-5-high':'agy-claude'})});
+  const all=[pi('pi-agent',1),claude('claude-agent',2),pi('pi-review',3),claude('claude-review',4),agy(),
+    agyClaude('agy-claude-review','agy-claude-review-state'),local(),
+    pi('pi-discuss',5),claude('claude-discuss',6),agy({route:'agy-discuss',stateDir:'agy-discuss-state'}),
+    agyClaude('agy-claude-discuss','agy-claude-discuss-state')];
+  assert.equal((await load(f,all)).options.agentRoutes.length,11);
   await assert.rejects(load(f,[...all,agy()]),/invalid-agent-routes/);
   await assert.rejects(load(f,[agy(),agy()]),/invalid-agent-route-name/);
   await assert.rejects(load(f,[{...agy(),route:'gemini-review'}]),/invalid-agent-route-name/);

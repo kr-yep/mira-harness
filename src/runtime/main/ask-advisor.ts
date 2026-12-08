@@ -35,7 +35,12 @@ export async function askAdvisor(o:{question:string;why:string;seats:readonly Di
   for(const seat of o.seats){
     let reason:string;
     try{const r=await seat.ask(advisorPrompt(question,why),o.key+':'+seat.family,o.signal);
-      if(r.state==='answered'&&r.text.trim()){record.answer={vendor:seat.family,model:seat.model,text:r.text};return record;}
+      if(r.state==='answered'&&r.text.trim()){
+        if(r.tried?.length)record.tried.push(...r.tried);
+        record.answer={vendor:seat.family,model:r.model??seat.model,text:r.text};return record;
+      }
+      o.signal?.throwIfAborted();
+      if(r.state==='unavailable'&&r.tried?.length){record.tried.push(...r.tried);continue;}
       reason=r.state==='unavailable'?r.reason:'empty-answer';
     }catch(error){reason=String((error as Error)?.message??error).slice(0,300);}
     // Stopped by the owner: throw rather than return, so no "nobody answered" record is stored for a replay to reuse.

@@ -25,8 +25,10 @@ export type ReviewSessionOptions={kind:ReviewKind;
   frame?:'review'|'discussion';
   /** agy: absolute native agy executable. local: unused here (the route still requires an absolute path). */
   executable:string;
-  /** Exact model id: a Gemini id whose suffix is the effort (agy), or the served model id (local). */
+  /** Exact model id: a Gemini id (or AGY-hosted Claude id when allowClaude is true) whose suffix is the effort (agy), or the served model id (local). */
   model:string;maximumTimeoutMs:number;
+  /** True only for dedicated AGY-hosted Claude routes (agy-claude-review / agy-claude-discuss); agy-review stays strictly Gemini-only. */
+  allowClaude?:boolean;
   endpoint?:LocalReviewEndpoint;conversationId?:string;
   beforeTurn?:()=>void;nativePages?:NativePageResolver;onEvent?:(event:Event)=>void;onFault?:(reason:string)=>void;
   /** Test seams; production uses the real agy runner and node:http. */
@@ -51,8 +53,16 @@ export function validateLocalReviewEndpoint(endpoint:unknown):LocalReviewEndpoin
   if(typeof endpoint.apiKeyFile!=='string'||!isAbsolute(endpoint.apiKeyFile))throw Error('local-review-key-file-must-be-absolute');
   return {baseUrl:endpoint.baseUrl as string,apiKeyFile:endpoint.apiKeyFile};
 }
-/** The agy reviewer reuses Main's gateway validation: native executable, exact Gemini id whose suffix is the effort. */
-export function agyReviewConfig(executable:string,model:string):AgyCliMainConfig{
+/** The agy reviewer reuses Main's gateway validation: native executable, exact Gemini id (or exact AGY-hosted Claude
+ * sonnet/opus id when `allowClaude` is set for `agy-claude-*` routes) whose suffix is the effort. */
+export function agyReviewConfig(executable:string,model:string,options?:{allowClaude?:boolean}):AgyCliMainConfig{
+  if(options?.allowClaude){
+    const match=typeof model==='string'?/^claude-(?:sonnet|opus)-\d+(?:[-.]\d+)*-(low|medium|high)$/.exec(model):null;
+    if(!match)throw Error('invalid-agy-claude-review-model');
+    // Reuse Main's exact executable and limit checks without relaxing validateAgyCliMainConfig for Gemini Main/review.
+    validateAgyCliMainConfig({executable,model:'gemini-4-neon-high',effort:'high',...AGY_REVIEW_LIMITS});
+    return Object.freeze({executable,model,effort:match[1] as AgyCliMainConfig['effort'],...AGY_REVIEW_LIMITS});
+  }
   const effort=/-(low|medium|high|xhigh)$/.exec(model)?.[1];
   return validateAgyCliMainConfig({executable,model,effort:effort as AgyCliMainConfig['effort'],...AGY_REVIEW_LIMITS});
 }
@@ -83,7 +93,7 @@ export class OneShotReviewSession{
     if(!['agy','local'].includes(o.kind)||!isAbsolute(o.executable)||typeof o.model!=='string'||
       !Number.isInteger(o.maximumTimeoutMs)||o.maximumTimeoutMs<100||o.maximumTimeoutMs>1800000)throw Error('invalid-review-session');
     if(o.conversationId!==undefined)throw Error('review-session-is-one-shot');
-    if(o.kind==='agy'){if(o.endpoint)throw Error('agy-review-has-no-endpoint');agyReviewConfig(o.executable,o.model);}
+    if(o.kind==='agy'){if(o.endpoint)throw Error('agy-review-has-no-endpoint');agyReviewConfig(o.executable,o.model,{allowClaude:o.allowClaude});}
     else{validateLocalReviewEndpoint(o.endpoint);if(!/^[a-z0-9][a-z0-9.-]{0,100}$/.test(o.model))throw Error('invalid-local-review-model');}
     this.o={...o};
   }
@@ -135,7 +145,7 @@ export class OneShotReviewSession{
   }
 
   private async agy(input:Pick<AgyInput,'prompt'|'timeoutMs'>,signal:AbortSignal,started:number):Promise<AgyResult>{
-    const config=agyReviewConfig(this.o.executable,this.o.model);
+    const config=agyReviewConfig(this.o.executable,this.o.model,{allowClaude:this.o.allowClaude});
     const fail=(reason:string,stdout='',stderr='',exitCode:number|null=null):AgyResult=>
       ({state:'unconfirmed',reason,wallMs:Date.now()-started,stdout:stdout.slice(-65536),stderr:stderr.slice(-16384),exitCode});
     let cwd:string|undefined;
