@@ -57,6 +57,14 @@ class LiveStreamHub {
   }
 
   recordDispatch(workId: string, job: LiveDispatchJob): void {
+    if (!this.latestDispatches.has(workId) && this.latestDispatches.size >= 32) {
+      let evictKey: string | undefined;
+      for (const [key, jobs] of this.latestDispatches.entries()) {
+        if (!jobs.some(j => j.state === 'running')) { evictKey = key; break; }
+      }
+      evictKey ??= this.latestDispatches.keys().next().value;
+      if (evictKey !== undefined) this.latestDispatches.delete(evictKey);
+    }
     const list = [...(this.latestDispatches.get(workId) ?? [])];
     const idx = list.findIndex(item => item.id === job.id);
     if (idx >= 0) list[idx] = job;

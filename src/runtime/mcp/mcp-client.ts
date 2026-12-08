@@ -1,5 +1,5 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
-import { isAbsolute } from 'node:path';
+import { dirname, isAbsolute } from 'node:path';
 import type { PrivacyVault, PrivacyRules } from '../privacy/privacy-filter.ts';
 
 export type McpServerConfig = Readonly<{
@@ -84,30 +84,75 @@ function isolatedEnv(allowlist: readonly string[]): NodeJS.ProcessEnv {
   return out;
 }
 
-const SECRET_FIELD_KEY = /(?:pass(?:word|wd)?|pwd|secret|token|api[_-]?key|auth(?:orization)?|credential|cookie|private[_-]?key)/i;
+const SECRET_FIELD_KEY = /(?:pass(?:word|wd)?|pwd|pin|secret|token|api[_-]?key|auth(?:orization)?|credential|cookie|private[_-]?key)/i;
 
-function maskValue(value: unknown, vault: PrivacyVault, rules: PrivacyRules, fieldName?: string): unknown {
+function maskValue(value: unknown, vault: PrivacyVault, rules: PrivacyRules, inSecret = false): unknown {
   if (typeof value === 'string') {
-    if (fieldName && SECRET_FIELD_KEY.test(fieldName) && value.trim().length >= 2) {
-      return vault.mask(value, { terms: [...rules.terms, value.trim()] }).text;
-    }
+    if (inSecret && value.length > 0) return '[REDACTED]';
     return vault.mask(value, rules).text;
   }
-  if (Array.isArray(value)) return value.map(item => maskValue(item, vault, rules, fieldName));
+  if (inSecret && (typeof value === 'number' || typeof value === 'boolean')) {
+    return '[REDACTED]';
+  }
+  if (Array.isArray(value)) return value.map(item => maskValue(item, vault, rules, inSecret));
   if (value && typeof value === 'object') {
     const out: Record<string, unknown> = {};
     for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
-      let safeKey = vault.mask(k, rules).text;
+      const childSecret = inSecret || SECRET_FIELD_KEY.test(k);
+      let safeKey = inSecret ? '[REDACTED_KEY]' : vault.mask(k, rules).text;
       if (Object.hasOwn(out, safeKey)) {
         let n = 2;
         while (Object.hasOwn(out, `${safeKey}_${n}`)) n++;
         safeKey = `${safeKey}_${n}`;
       }
-      out[safeKey] = maskValue(v, vault, rules, k);
+      out[safeKey] = maskValue(v, vault, rules, childSecret);
     }
     return out;
   }
   return value;
+}
+
+function assertMaskedSchemaCompatible(schema: Record<string, unknown> | undefined, value: unknown): void {
+  if (!schema || typeof schema !== 'object') return;
+  const expectedType = schema.type;
+  if (expectedType === 'number' || expectedType === 'integer') {
+    if (typeof value !== 'number') throw Error('mcp-privacy-schema-incompatible');
+  } else if (expectedType === 'boolean') {
+    if (typeof value !== 'boolean') throw Error('mcp-privacy-schema-incompatible');
+  } else if (expectedType === 'object') {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) throw Error('mcp-privacy-schema-incompatible');
+  } else if (expectedType === 'array') {
+    if (!Array.isArray(value)) throw Error('mcp-privacy-schema-incompatible');
+  }
+  if (Array.isArray(schema.enum) && !schema.enum.includes(value)) {
+    throw Error('mcp-privacy-schema-incompatible');
+  }
+  if (Object.hasOwn(schema, 'const') && schema.const !== value) {
+    throw Error('mcp-privacy-schema-incompatible');
+  }
+  if (typeof schema.pattern === 'string' && typeof value === 'string') {
+    let re: RegExp;
+    try { re = new RegExp(schema.pattern); } catch { throw Error('mcp-privacy-schema-incompatible'); }
+    if (!re.test(value)) throw Error('mcp-privacy-schema-incompatible');
+  }
+  if (Array.isArray(value) && schema.items && typeof schema.items === 'object' && !Array.isArray(schema.items)) {
+    for (const item of value) assertMaskedSchemaCompatible(schema.items as Record<string, unknown>, item);
+    return;
+  }
+  if (value && typeof value === 'object' && !Array.isArray(value)) {
+    const obj = value as Record<string, unknown>;
+    if (Array.isArray(schema.required)) {
+      for (const req of schema.required) {
+        if (typeof req === 'string' && !Object.hasOwn(obj, req)) throw Error('mcp-privacy-schema-incompatible');
+      }
+    }
+    if (schema.properties && typeof schema.properties === 'object') {
+      const props = schema.properties as Record<string, Record<string, unknown>>;
+      for (const [k, v] of Object.entries(obj)) {
+        if (Object.hasOwn(props, k)) assertMaskedSchemaCompatible(props[k], v);
+      }
+    }
+  }
 }
 
 function clipUtf8(text: string, maxBytes: number): string {
@@ -150,6 +195,7 @@ export class LocalMcpClient {
     if (this.closed) throw Error('mcp-client-closed');
     if (this.proc) return this.toolsCache;
     const proc = spawn(this.config.command, [...(this.config.args ?? [])], {
+      cwd: dirname(this.config.command),
       stdio: ['pipe', 'pipe', 'pipe'],
       shell: false,
       windowsHide: true,
@@ -159,6 +205,7 @@ export class LocalMcpClient {
 
     proc.stdout.setEncoding('utf8');
     proc.stdout.on('data', (chunk: string) => this.onData(chunk));
+    proc.stdin.on('error', err => this.failAll(Error(`mcp-stdin-error:${err.message}`)));
     proc.stderr.on('data', () => { /* keep stderr drained to prevent blocking */ });
     proc.on('error', err => this.failAll(Error(`mcp-process-error:${err.message}`)));
     proc.on('exit', (code, sig) => {
@@ -196,10 +243,12 @@ export class LocalMcpClient {
     options: { signal?: AbortSignal; privacy?: { vault: PrivacyVault; rules: PrivacyRules } } = {},
   ): Promise<McpCallResult> {
     if (this.closed || !this.proc) throw Error('mcp-not-connected');
-    if (!this.toolsCache.some(t => t.name === name)) throw Error(`mcp-unknown-tool:${name}`);
+    const toolSpec = this.toolsCache.find(t => t.name === name);
+    if (!toolSpec) throw Error(`mcp-unknown-tool:${name}`);
     const safeArgs = options.privacy
       ? (maskValue(args, options.privacy.vault, options.privacy.rules) as Record<string, unknown>)
       : args;
+    if (options.privacy) assertMaskedSchemaCompatible(toolSpec.inputSchema, safeArgs);
     const raw = await this.request('tools/call', { name, arguments: safeArgs }, options.signal) as {
       content?: Array<{ type?: string; text?: string }>;
       isError?: boolean;
@@ -207,8 +256,8 @@ export class LocalMcpClient {
     const parts = Array.isArray(raw?.content)
       ? raw.content.map(c => (c && typeof c === 'object' && typeof c.text === 'string' ? c.text : JSON.stringify(c)))
       : [typeof raw === 'string' ? raw : JSON.stringify(raw ?? {})];
-    let text = clipUtf8(parts.join('\n'), MAX_RESULT_BYTES);
-    if (options.privacy) text = options.privacy.vault.restore(text).text;
+    // Keep vault placeholders intact in privacy mode so restored secrets cannot re-enter cloud Main transcript
+    const text = clipUtf8(parts.join('\n'), MAX_RESULT_BYTES);
     return Object.freeze({ text, isError: raw?.isError === true });
   }
 
@@ -246,6 +295,7 @@ export class LocalMcpClient {
         if (!entry) return;
         this.pending.delete(id);
         clearTimeout(entry.timer);
+        this.notify('notifications/cancelled', { requestId: id, reason: 'client-aborted' });
         reject(Error('mcp-aborted'));
       };
       const timer = setTimeout(() => {
@@ -253,6 +303,7 @@ export class LocalMcpClient {
         if (!entry) return;
         this.pending.delete(id);
         signal?.removeEventListener('abort', onAbort);
+        this.notify('notifications/cancelled', { requestId: id, reason: 'request-timeout' });
         reject(Error('mcp-request-timeout'));
       }, this.config.timeoutMs ?? DEFAULT_TIMEOUT_MS);
       timer.unref();

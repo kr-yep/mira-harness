@@ -209,7 +209,30 @@ export async function loadMainHost(path){
       memory:item.memory?{...item.memory,file:relative(item.memory.file)}:undefined,
       workspace:item.workspace?{...item.workspace,root:workspaceRoot,
         checks:item.workspace.checks.map(profile=>({...profile,executable:relative(profile.executable)})),
-        ...(item.workspace.writeHooks?{writeHooks:item.workspace.writeHooks.map(hook=>({...hook,executable:relative(hook.executable)}))}:{})}:undefined};
+        ...(item.workspace.writeHooks?{writeHooks:item.workspace.writeHooks.map(hook=>{
+          if(!hook||typeof hook!=='object'||Array.isArray(hook)||typeof hook.executable!=='string'||(hook.args!==undefined&&!Array.isArray(hook.args)))throw Error('invalid-write-hook');
+          const executable=relative(hook.executable);
+          const rawHookArgs=hook.args??[];
+          const hookArgs=rawHookArgs.map(arg=>{
+            if(typeof arg!=='string')return arg;
+            const eq=arg.startsWith('-')?arg.indexOf('='):-1;
+            const val=arg.startsWith('-')?(eq>=0?arg.slice(eq+1):''):arg;
+            if(!val||(!/[\\/]/.test(val)&&!existsSync(resolve(dirname(path),val))))return arg;
+            const candidate=resolve(dirname(path),val);
+            const canonical=resolvedDestination(candidate);
+            for(const root of workspaceRoots){
+              const realRoot=realpathSync(root);
+              if(inside(candidate,realRoot)||inside(canonical,realRoot))throw Error('write-hook-arg-must-be-outside-workspace');
+            }
+            return eq>=0?arg.slice(0,eq+1)+canonical:canonical;
+          });
+          const canonicalExec=resolvedDestination(executable);
+          for(const root of workspaceRoots){
+            const realRoot=realpathSync(root);
+            if(inside(executable,realRoot)||inside(canonicalExec,realRoot))throw Error('write-hook-executable-must-be-outside-workspace');
+          }
+          return {...hook,executable:canonicalExec,args:hookArgs};
+        })}:{})}:undefined};
     for(const root of workspaceRoots){
       if(value.memory)assertMemoryLocation(value.memory.file,root);
       for(const source of skillSources)if(inside(source.path,realpathSync(root)))throw Error('skill-file-must-be-outside-workspace');
@@ -218,9 +241,27 @@ export async function loadMainHost(path){
   }
   const mcpServers=config.mcpServers===undefined?undefined:validateMcpServers(config.mcpServers.map(srv=>{
     if(!srv||typeof srv!=='object'||Array.isArray(srv)||typeof srv.command!=='string')throw Error('invalid-mcp-server-config');
-    const command=relative(srv.command);
-    for(const root of workspaceRoots)if(inside(resolvedDestination(command),realpathSync(root)))throw Error('mcp-command-must-be-outside-workspace');
-    return {...srv,command};
+    const rawCommand=relative(srv.command);
+    const command=resolvedDestination(rawCommand);
+    const rawArgs=Array.isArray(srv.args)?srv.args:[];
+    for(const root of workspaceRoots){
+      const realRoot=realpathSync(root);
+      if(inside(rawCommand,realRoot)||inside(command,realRoot))throw Error('mcp-command-must-be-outside-workspace');
+    }
+    const args=rawArgs.map(arg=>{
+      if(typeof arg!=='string')return arg;
+      const eq=arg.startsWith('-')?arg.indexOf('='):-1;
+      const val=arg.startsWith('-')?(eq>=0?arg.slice(eq+1):''):arg;
+      if(!val||(!/[\\/]/.test(val)&&!existsSync(resolve(dirname(path),val))))return arg;
+      const candidate=resolve(dirname(path),val);
+      const canonical=resolvedDestination(candidate);
+      for(const root of workspaceRoots){
+        const realRoot=realpathSync(root);
+        if(inside(candidate,realRoot)||inside(canonical,realRoot))throw Error('mcp-arg-must-be-outside-workspace');
+      }
+      return eq>=0?arg.slice(0,eq+1)+canonical:canonical;
+    });
+    return {...srv,command,args};
   }));
   const options={directory,workId:config.workId,grant:config.grant,models,authorize,thinking:config.thinking,
     ...(mcpServers?.length?{mcpServers}:{}),

@@ -3,8 +3,10 @@ import { randomUUID, createHash } from 'node:crypto';
 import { hostname } from 'node:os';
 import type { Binding } from './work-authority.ts';
 import type { MainOutcome } from './main.ts';
+import { validateImageRefs, type PastedImageRef } from '../knowledge/pasted-images.ts';
 
 export type InboxInput = { conversationId:string; clientRequestId:string; binding:Binding; message:string;attachments?:readonly InboxAttachmentSelection[];
+  images?:readonly PastedImageRef[];
   rerunOf?:string;
   /** Trusted service callback only, never decoded from an HTTP/model payload. Runs under the inbox writer. */
   executionGate?:()=>BranchActivation };
@@ -229,6 +231,7 @@ export class ServiceInbox {
         CREATE TABLE IF NOT EXISTS inbox_file_drafts(id TEXT PRIMARY KEY,conversationId TEXT NOT NULL,clientUploadId TEXT NOT NULL,
           canonical TEXT NOT NULL,metadata TEXT NOT NULL,status TEXT NOT NULL,revision INTEGER NOT NULL,UNIQUE(conversationId,clientUploadId));
         CREATE TABLE IF NOT EXISTS inbox_attachment_manifests(requestId TEXT PRIMARY KEY,manifest TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS inbox_pasted_images(requestId TEXT PRIMARY KEY,images TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS inbox_request_uploads(requestId TEXT NOT NULL,position INTEGER NOT NULL,uploadId TEXT NOT NULL,
           PRIMARY KEY(requestId,position),UNIQUE(requestId,uploadId));
         CREATE TABLE IF NOT EXISTS inbox_file_withdrawals(operationId TEXT PRIMARY KEY,conversationId TEXT NOT NULL,
@@ -261,8 +264,13 @@ export class ServiceInbox {
     // One indexed metadata query per input, including ordinary non-rerun messages.
     const item=request(row),manifest=this.db.prepare(`SELECT
       (SELECT manifest FROM inbox_attachment_manifests WHERE requestId=?) AS manifest,
-      (SELECT ofRequestId FROM inbox_rerun_intents WHERE requestId=?) AS rerunOf`).get(row.id,row.id)!;
+      (SELECT ofRequestId FROM inbox_rerun_intents WHERE requestId=?) AS rerunOf,
+      (SELECT images FROM inbox_pasted_images WHERE requestId=?) AS images`).get(row.id,row.id,row.id)!;
     if(manifest.rerunOf)item.rerunOf=String(manifest.rerunOf);
+    if(manifest.images){
+      try{const imgs=validateImageRefs(JSON.parse(String(manifest.images)));if(imgs.length)item.images=imgs;}
+      catch{throw Error('corrupt-inbox-pasted-images');}
+    }
     if(manifest.manifest===null){
       if(this.db.prepare('SELECT 1 FROM inbox_request_uploads WHERE requestId=? LIMIT 1').get(row.id))throw Error('corrupt-inbox-attachment-manifest');
       return item;
@@ -753,17 +761,20 @@ export class ServiceInbox {
       !input.message.trim()||Buffer.byteLength(input.message)>65536)throw Error('invalid-inbox-input');
     if(input.message.includes('\0'))throw Error('input-contains-nul');
     const selected=fileSelections(input.attachments);
+    const validImages=validateImageRefs(input.images);
     return this.transaction(()=>{
       const chat=this.db.prepare('SELECT workId FROM service_conversations WHERE id=?').get(input.conversationId);
       if(chat&&chat.workId!==input.binding.workId)throw Error('conversation-binding-conflict');
       const old=this.db.prepare('SELECT * FROM inbox_requests WHERE conversationId=? AND clientRequestId=?')
         .get(input.conversationId,input.clientRequestId) as Row|undefined;
       if(old){
+        const prior=this.request(old);
         if(old.workId!==input.binding.workId||old.revision!==input.binding.revision||old.message!==input.message||
-          this.request(old).rerunOf!==input.rerunOf||
-          JSON.stringify(this.request(old).attachmentManifest?.items.map(({uploadId,sha256})=>({uploadId,sha256}))??[])!==JSON.stringify(selected))
+          prior.rerunOf!==input.rerunOf||
+          JSON.stringify(prior.images??[])!==JSON.stringify(validImages)||
+          JSON.stringify(prior.attachmentManifest?.items.map(({uploadId,sha256})=>({uploadId,sha256}))??[])!==JSON.stringify(selected))
           throw Error('inbox-request-conflict');
-        return this.request(old);
+        return prior;
       }
       if(this.conversationTrashed(input.conversationId))throw Error('conversation-trashed');
       const branch=this.branch(input.conversationId),activate=branch&&!branch.activatedRequestId;
@@ -798,6 +809,7 @@ export class ServiceInbox {
       this.db.prepare("INSERT INTO inbox_requests(id,conversationId,clientRequestId,workId,revision,message,state) VALUES (?,?,?,?,?,?,'queued')")
         .run(id,input.conversationId,input.clientRequestId,input.binding.workId,input.binding.revision,input.message);
       if(input.rerunOf)this.db.prepare('INSERT INTO inbox_rerun_intents VALUES (?,?,?)').run(id,input.rerunOf,JSON.stringify(activation));
+      if(validImages.length)this.db.prepare('INSERT INTO inbox_pasted_images VALUES (?,?)').run(id,JSON.stringify(validImages));
       if(activate)this.db.prepare('UPDATE conversation_branches SET activatedRequestId=?,activation=? WHERE conversationId=?')
         .run(id,JSON.stringify(activation),input.conversationId);
       if(manifest){
@@ -870,7 +882,9 @@ export class ServiceInbox {
       return {source:this.request(row),conversation,target};
     }
     if(row.state!=='running'||row.outcome)throw Error('inbox-not-running');
-    if(this.request(row).attachmentManifest)throw Error('attachment-project-route-unsupported');
+    const req=this.request(row);
+    if(req.attachmentManifest)throw Error('attachment-project-route-unsupported');
+    if(req.images?.length)throw Error('pasted-image-project-route-unsupported');
     if(row.routedFrom)throw Error('project-route-already-forwarded');
     if(this.isPaused(row.workId))throw Error('work-paused');
     const original=this.conversation(row.conversationId);
@@ -891,6 +905,23 @@ export class ServiceInbox {
     const source=this.get(row.id),target=this.get(targetId);
     this.event('routed',source);this.event('submitted',target);
     return {source,conversation:this.conversation(id),target};
+  }
+  /** Upgrade migration: import any pre-upgrade sidecar pasted image metadata into inbox_pasted_images atomically. */
+  migrateLegacyPastedImages(lookup:(row:{id:string;conversationId:string;clientRequestId:string})=>readonly PastedImageRef[]):number{
+    return this.transaction(()=>{
+      const rows=this.db.prepare(`SELECT r.id,r.conversationId,r.clientRequestId FROM inbox_requests r
+        WHERE r.state IN ('queued','running') AND NOT EXISTS (SELECT 1 FROM inbox_pasted_images p WHERE p.requestId=r.id)`)
+        .all() as Array<{id:string;conversationId:string;clientRequestId:string}>;
+      let migrated=0;
+      const insert=this.db.prepare('INSERT OR IGNORE INTO inbox_pasted_images VALUES (?,?)');
+      for(const row of rows){
+        const refs=validateImageRefs(lookup(row));
+        if(!refs.length)continue;
+        insert.run(row.id,JSON.stringify(refs));
+        migrated++;
+      }
+      return migrated;
+    });
   }
   find(conversationId:string,clientRequestId:string):InboxRequest|undefined{
     identifier(conversationId);identifier(clientRequestId);

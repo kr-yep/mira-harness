@@ -1,5 +1,5 @@
-import {mkdirSync,writeFileSync,readFileSync,lstatSync,mkdtempSync,opendirSync,realpathSync,rmSync} from 'node:fs';
-import {resolve,join,dirname,isAbsolute,extname,sep} from 'node:path';
+import {mkdirSync,writeFileSync,lstatSync,fstatSync,openSync,readSync,closeSync,mkdtempSync,opendirSync,realpathSync,rmSync} from 'node:fs';
+import {resolve,join,dirname,isAbsolute,extname,sep,relative} from 'node:path';
 import {Type} from 'typebox';
 import {defineExtension,defineTool} from '@earendil-works/pi-durable';
 import {artifactPath,readArtifactFile,artifactBytesHash,ensureParentDirectories,writeArtifactFile} from './artifact-file.ts';
@@ -361,8 +361,7 @@ export class WorkspaceFiles {
           let backup:string|null=null;
           if(c.current!==null){
             // Never lose the owner's file: the replaced content stays recoverable outside the workspace.
-            const copy=join(this.backupDirectory,stamp,...c.path.split('/'));
-            mkdirSync(dirname(copy),{recursive:true});writeFileSync(copy,c.current,{flag:'wx'});backup=copy;
+            backup=this.writeVerifiedBackup(stamp,c.path,c.current);
           }else ensureParentDirectories(this.scope.root,c.path);
           writeArtifactFile(this.scope.root,c.path,c.bytes,c.currentHash);
           written.push({path:c.path,sha256:c.afterHash,byteLength:c.bytes.length,created:c.current===null,backup,
@@ -455,65 +454,116 @@ export class WorkspaceFiles {
     return {bytes,sha256:String(item.sha256),publicationId:recordId,fileId,revision:Number(item.revision),name:String(item.name),byteLength:bytes.length,
       ...(item.mimeType?{mimeType:'image/png' as const}:{})};
   }
+  private verifiedBackupRoot(create:boolean):string{
+    const raw=resolve(this.backupDirectory);
+    if(create)mkdirSync(raw,{recursive:true});
+    const st=lstatSync(raw);
+    if(st.isSymbolicLink()||!st.isDirectory())throw Error('unsafe-backup-directory');
+    const real=realpathSync(raw);
+    const norm=(s:string)=>process.platform==='win32'?s.toLowerCase():s;
+    if(norm(real)!==norm(raw))throw Error('unsafe-backup-directory');
+    return real;
+  }
+  private writeVerifiedBackup(stamp:string,filePath:string,bytes:Buffer):string{
+    const backupRoot=this.verifiedBackupRoot(true);
+    const segments=[stamp,...filePath.split('/')];
+    let cur=backupRoot;
+    for(const seg of segments.slice(0,-1)){
+      cur=join(cur,seg);
+      try{
+        const st=lstatSync(cur);
+        if(st.isSymbolicLink()||!st.isDirectory())throw Error('unsafe-backup-directory');
+      }catch(error){
+        if((error as NodeJS.ErrnoException).code!=='ENOENT')throw error;
+        mkdirSync(cur);
+      }
+    }
+    const target=join(cur,segments.at(-1)!);
+    writeFileSync(target,bytes,{flag:'wx'});
+    return target;
+  }
   private readVerifiedBackup(file:WriteRecord['files'][number]):Buffer|null{
-    if(!file.backup)return null;
+    if(!file.backup||!file.backupSha256)return null;
     try{
-      const backupRoot=realpathSync(resolve(this.backupDirectory));
+      const backupRoot=this.verifiedBackupRoot(false);
       const target=resolve(file.backup);
-      const stat=lstatSync(target);
-      if(!stat.isFile()||stat.isSymbolicLink()||stat.nlink!==1||stat.size>MAX_TEXT_BYTES)return null;
-      const real=realpathSync(target);
-      const rootKey=(v:string)=>process.platform==='win32'?v.toLowerCase():v;
-      if(!rootKey(real).startsWith(rootKey(backupRoot)+sep))return null;
-      const bytes=readFileSync(real);
+      const rel=relative(backupRoot,target);
+      if(!rel||rel.startsWith('..')||isAbsolute(rel))return null;
+      // Walk every intermediate segment inside backupRoot to reject parent symlinks/junctions.
+      let cur=backupRoot;
+      for(const seg of rel.split(/[\\/]/).filter(Boolean)){
+        cur=join(cur,seg);
+        if(lstatSync(cur).isSymbolicLink())return null;
+      }
+      const fd=openSync(cur,'r');
+      let bytes:Buffer;
+      try{
+        const stat=fstatSync(fd);
+        if(!stat.isFile()||stat.nlink!==1||stat.size>MAX_TEXT_BYTES)return null;
+        const real=realpathSync(cur);
+        const rootKey=(v:string)=>process.platform==='win32'?v.toLowerCase():v;
+        if(!rootKey(real).startsWith(rootKey(backupRoot)+sep))return null;
+        bytes=Buffer.alloc(stat.size);
+        let offset=0;
+        while(offset<stat.size){
+          const n=readSync(fd,bytes,offset,stat.size-offset,offset);
+          if(n<=0)break;
+          offset+=n;
+        }
+        bytes=bytes.subarray(0,offset);
+      }finally{closeSync(fd);}
       if(file.backupByteLength!==undefined&&bytes.length!==file.backupByteLength)return null;
-      if(file.backupSha256&&artifactBytesHash(bytes)!==file.backupSha256)return null;
+      if(artifactBytesHash(bytes)!==file.backupSha256)return null;
       return bytes;
     }catch{return null;}
   }
   /** Recent text diffs with backup restore metadata for the web UI. */
-  recentDiffs(limit=20){
+  recentDiffs(limit=20,valid:(revision:number)=>boolean=()=>true){
     this.authority.assertCurrent(this.binding);
-    const items:Array<{writeId:string;at:number;drafter:string;path:string;created:boolean;restorable:boolean;diff:LineDiff}>=[];
+    const items:Array<{writeId:string;at:number;drafter:string;path:string;created:boolean;restorable:boolean;currentSha256:string;matchesCurrent:boolean;diff:LineDiff}>=[];
     const records=this.writeRecords().reverse();
     for(const {id,record} of records){
+      if(!valid(record.binding.revision))continue;
       for(const file of record.files){
         if(items.length>=limit)break;
         if(file.binary||!this.writable(file.path))continue;
         const currentBytes=this.bytesAt(file.path);
         if(currentBytes===null||currentBytes.length>131072)continue;
+        const currentSha256=artifactBytesHash(currentBytes);
+        const matchesCurrent=currentSha256===file.sha256;
         let beforeText:string|null=null;
         let restorable=false;
         const verified=this.readVerifiedBackup(file);
         if(verified!==null){
-          restorable=true;
+          restorable=matchesCurrent;
           beforeText=verified.length<=131072?verified.toString('utf8'):null;
         }
-        items.push({writeId:id,at:record.at,drafter:record.drafter,path:file.path,created:file.created,restorable,
-          diff:buildLineDiff(file.created?null:beforeText,currentBytes.toString('utf8'))});
+        items.push({writeId:id,at:record.at,drafter:record.drafter,path:file.path,created:file.created,restorable,currentSha256,matchesCurrent,
+          diff:matchesCurrent?buildLineDiff(file.created?null:beforeText,currentBytes.toString('utf8')):{added:0,removed:0,truncated:false,lines:[]}});
       }
       if(items.length>=limit)break;
     }
     return items;
   }
   /** Restore a replaced file from its hidden backup copy; backs up the current version first so nothing is lost. */
-  restoreBackup(writeId:string,filePath:string){
+  restoreBackup(writeId:string,filePath:string,valid:(revision:number)=>boolean=()=>true,expectedCurrentHash?:string|null){
     this.authority.assertCurrent(this.binding);
     if(!this.writable(filePath))throw Error('workspace-path-not-writable');
     const entry=this.writeRecords().find(r=>r.id===writeId);
-    const file=entry?.record.files.find(f=>f.path===filePath);
+    if(!entry||!valid(entry.record.binding.revision))throw Error('workspace-backup-unavailable');
+    const file=entry.record.files.find(f=>f.path===filePath);
     if(!file?.backup)throw Error('workspace-backup-unavailable');
     const backupBytes=this.readVerifiedBackup(file);
     if(!backupBytes)throw Error('workspace-backup-unavailable');
     const current=this.bytesAt(filePath);
     const currentHash=current===null?null:artifactBytesHash(current);
+    if(expectedCurrentHash!==undefined&&currentHash!==expectedCurrentHash)throw Error('workspace-file-changed-on-disk');
     const at=Date.now(),stamp=new Date(at).toISOString().replace(/[:.]/g,'-')+'-'+(++this.seq);
     let priorCopy:string|null=null;
     const afterHash=artifactBytesHash(backupBytes);
     this.authority.withWriteFence(this.binding,()=>{
       if(current!==null){
-        const copy=join(this.backupDirectory,stamp,...filePath.split('/'));
-        mkdirSync(dirname(copy),{recursive:true});writeFileSync(copy,current,{flag:'wx'});priorCopy=copy;
+        priorCopy=this.writeVerifiedBackup(stamp,filePath,current);
       }else ensureParentDirectories(this.scope.root,filePath);
       writeArtifactFile(this.scope.root,filePath,backupBytes,currentHash);
     });

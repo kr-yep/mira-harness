@@ -26,7 +26,7 @@ export type LearnedTaskPreference = Readonly<{
 
 export type TaskPreferenceState = {
   learned: Record<string, LearnedTaskPreference>;
-  lastManual: Record<string, { route: string; streak: number; at: number }>;
+  lastManual: Record<string, { route: string; streak: number; at: number; lastEventId?: string; recentEventIds?: string[] }>;
 };
 
 export type TaskPreferenceStore = {
@@ -89,14 +89,19 @@ export class TaskPreferenceTracker {
     return this.state;
   }
 
-  recordSelection(taskType: string, route: string, now = Date.now()): { promoted: boolean; streak: number; learned?: LearnedTaskPreference } {
+  recordSelection(taskType: string, route: string, now = Date.now(), eventId?: string): { promoted: boolean; streak: number; deduplicated?: boolean; learned?: LearnedTaskPreference } {
     if (!/^[a-z0-9-]{1,40}$/.test(taskType) || !/^[a-z0-9_-]{1,40}$/.test(route)) {
       throw Error('invalid-task-preference');
     }
     this.reload();
     const prev = this.state.lastManual[taskType];
+    const seenIds = prev?.recentEventIds ?? (prev?.lastEventId ? [prev.lastEventId] : []);
+    if (eventId && seenIds.includes(eventId)) {
+      return { promoted: false, streak: prev?.streak ?? 0, deduplicated: true, ...(this.state.learned[taskType] ? { learned: this.state.learned[taskType] } : {}) };
+    }
     const streak = prev && prev.route === route ? prev.streak + 1 : 1;
-    this.state.lastManual[taskType] = { route, streak, at: now };
+    const nextIds = eventId ? [...seenIds, eventId].slice(-64) : seenIds;
+    this.state.lastManual[taskType] = { route, streak, at: now, ...(eventId ? { lastEventId: eventId } : {}), ...(nextIds.length ? { recentEventIds: nextIds } : {}) };
     let promoted = false;
     if (streak >= STREAK_TO_LEARN) {
       this.state.learned[taskType] = { taskType, route, learnedAt: now };
@@ -126,14 +131,15 @@ export function resolveTaskRoutingView(
   sheet: TaskRoutingSheet,
   prefs: Readonly<TaskPreferenceState>,
   routeTiers: Readonly<Record<string, QuotaEcoTier | undefined>>,
+  paidRoutes: ReadonlySet<string> = new Set(['openrouter']),
 ) {
   return sheet.tasks.map(task => {
     const learned = prefs.learned[task.id];
     const preferred = learned?.route ?? task.primary;
     const preferredTier = routeTiers[preferred];
     const ecoTier = routeTiers[task.ecoFallback];
-    // Never automatically shift a subscription route to paid OpenRouter via eco-conserve fallback (protection 2: no silent paid fallback).
-    const allowEcoFallback = task.ecoFallback !== 'openrouter';
+    // Never automatically shift a subscription route to any paid route via eco-conserve fallback (protection 2: no silent paid fallback).
+    const allowEcoFallback = !paidRoutes.has(task.ecoFallback);
     const useEco = !learned && allowEcoFallback && preferredTier === 'conserve' && task.ecoFallback !== preferred && ecoTier === 'abundant';
     const recommended = useEco ? task.ecoFallback : preferred;
     return {

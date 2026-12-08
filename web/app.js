@@ -231,8 +231,13 @@ async function openRerunPreview(item){
     }),button('取消',()=>{closeBranchPreview();$('message').focus();}));
   }catch(e){if(owns()){panel.replaceChildren(node('p',e.message),button('關閉',closeBranchPreview));}}
 }
+function matchesImageReceipt(expected,item){
+  const want=Array.isArray(expected?.images)?expected.images:[];
+  const got=Array.isArray(item?.images)?item.images:[];
+  return want.length===got.length&&want.every((img,i)=>got[i]?.imageId===img.imageId&&got[i]?.mimeType===img.mimeType&&got[i]?.name===img.name);
+}
 function accept(item){
-  if(pending&&item.clientRequestId===pending.clientRequestId&&item.message===pending.message&&pending.rerunOf===item.rerunOf&&matchesAttachmentReceipt(pending,item)){
+  if(pending&&item.clientRequestId===pending.clientRequestId&&item.message===pending.message&&pending.rerunOf===item.rerunOf&&matchesAttachmentReceipt(pending,item)&&matchesImageReceipt(pending,item)){
     inputFiles.accepted(pending.attachments);
     clearPastedImages();
     if($('message').value===pending.message)$('message').value='';rerunOf=undefined;saveRerun();clearPending();saveDraft();notice('');
@@ -706,7 +711,7 @@ async function loadWorkspaceDiffs(){
         const restoreBtn=button('還原成修改前',async()=>{
           if(!confirm('確定要把 '+d.path+' 還原成修改前的版本？（目前內容也會先自動備份，不會遺失）'))return;
           restoreBtn.disabled=true;restoreStatus.textContent='正在還原…';
-          try{await api('workspace-restore',{writeId:d.writeId,path:d.path});notice('已還原 '+d.path+'。');await loadWorkspaceDiffs();}
+          try{await api('workspace-restore',{writeId:d.writeId,path:d.path,expectedCurrentHash:d.currentSha256});notice('已還原 '+d.path+'。');await loadWorkspaceDiffs();}
           catch(e){restoreStatus.textContent=e.message;restoreBtn.disabled=false;}
         });
         card.append(restoreBtn,restoreStatus);
@@ -954,7 +959,8 @@ async function connected(){
     const follow=allowRouteFollow&&update.kind==='routed'&&item.state==='routed'&&item.route?.conversationId&&
       previous&&['queued','running'].includes(previous.state)&&latest?.id===item.id&&
       !busy&&!pending&&!switching&&!creatingConversation&&!actionBusy&&!onSidePage()&&!presentation.isOpen()&&!$('work-details').open&&!$('message').value;
-    accept(item);if(item.state!=='running')clearLiveDelta();render();$('connection').textContent='已連線';
+    const wasRunning=previous?.state==='running';
+    accept(item);if(['answered','blocked','routed'].includes(item.state)&&(wasRunning||![...items.values()].some(it=>it.state==='running')))clearLiveDelta();render();$('connection').textContent='已連線';
     if(follow)void switchConversation(item.route.conversationId);
   });
   events.addEventListener('delta',event=>{
@@ -1285,7 +1291,7 @@ async function expandSlashCommand(raw){
   if(cmd==='discuss'){
     if(!body)throw Error('請在 /discuss 後面輸入要多模型討論的問題。');
     if(current?.conversationsEnabled&&selectedConversation&&!current?.modes?.discussion){
-      try{await api('conversations/modes',{conversationId:selectedConversation,discussion:true});}catch{}
+      await api('conversations/modes',{conversationId:selectedConversation,discussion:true});
     }
     return '[多模型討論模式：請針對以下問題啟動匿名多模型討論並比較各席結論後再回答。]\n\n'+body;
   }
@@ -1299,7 +1305,7 @@ async function expandSlashCommand(raw){
   return '[整理接續摘要：請把以上對話的目標、已做決定、已改動的檔案與尚未完成事項整理成一份精簡接續摘要，方便另開乾淨對話接續（原對話完整保留）。]'+(body?'\n\n補充重點：'+body:'');
 }
 $('message').addEventListener('input',()=>{renderSlashMenu();presentation.resizeComposer();try{saveDraft();}catch{error('草稿尚未保存到瀏覽器；重新整理前請先複製內容。');}});
-let pastedImages=[],imageUploadsPending=0;
+let pastedImages=[],imageUploadsPending=0,reservedImageSlots=0;
 function clearPastedImages(){
   for(const img of pastedImages)try{if(img.previewUrl)URL.revokeObjectURL(img.previewUrl);}catch{}
   pastedImages=[];renderPastedImages();
@@ -1326,9 +1332,9 @@ async function readFileAsBase64(file){
 async function attachImageFiles(fileList){
   const files=[...fileList].filter(f=>/^image\/(png|jpeg|webp)$/i.test(f.type)||/\.(png|jpe?g|webp)$/i.test(f.name||''));
   if(!files.length)return;
-  if(pastedImages.length+files.length>4){error('每則訊息最多附加 4 張圖片。');return;}
+  if(pastedImages.length+reservedImageSlots+files.length>4){error('每則訊息最多附加 4 張圖片。');return;}
   const epoch=sessionEpoch,conv=selectedConversation;
-  imageUploadsPending++;
+  imageUploadsPending++;reservedImageSlots+=files.length;
   try{
     for(const file of files){
       if(epoch!==sessionEpoch||conv!==selectedConversation)return;
@@ -1338,12 +1344,14 @@ async function attachImageFiles(fileList){
         if(epoch!==sessionEpoch||conv!==selectedConversation)return;
         const saved=await api('images',{dataBase64,name:file.name||'screenshot.png'});
         if(epoch!==sessionEpoch||conv!==selectedConversation)return;
+        if(pastedImages.some(img=>img.imageId===saved.imageId))continue;
+        if(pastedImages.length>=4)continue;
         const previewUrl=typeof URL!=='undefined'&&typeof URL.createObjectURL==='function'?URL.createObjectURL(file):'';
         pastedImages.push({imageId:saved.imageId,mimeType:saved.mimeType,name:saved.name,previewUrl});
         renderPastedImages();
       }catch(e){if(epoch===sessionEpoch&&conv===selectedConversation)error('圖片上傳失敗：'+e.message);}
     }
-  }finally{imageUploadsPending=Math.max(0,imageUploadsPending-1);}
+  }finally{imageUploadsPending=Math.max(0,imageUploadsPending-1);reservedImageSlots=Math.max(0,reservedImageSlots-files.length);}
 }
 $('message').addEventListener('paste',event=>{
   const files=[...(event.clipboardData?.files??[])].filter(f=>/^image\/(png|jpeg|webp)$/i.test(f.type));
@@ -1556,17 +1564,23 @@ $('login-form').addEventListener('submit',async event=>{event.preventDefault();t
 $('composer').addEventListener('submit',async event=>{
   event.preventDefault();if(busy||creatingConversation||!current)return;let message=$('message').value;if(!message.trim()){if(inputFiles.hasSelection())error('請說明要用附加檔案完成的工作，再送出訊息。');return;}
   if(!pending&&(inputFiles.blocked()||imageUploadsPending>0)){error('請先等檔案與圖片保存完成，再送出訊息。');return;}
-  if(!pending&&message.trim().startsWith('/')){
-    try{message=await expandSlashCommand(message);$('message').value=message;renderSlashMenu();}
-    catch(e){error(e.message);return;}
-  }
-  if(pending&&pending.message!==message){error('請先確認上一則訊息有沒有保存成功，或按「放棄重試」後再送出新的內容。');return;}
-  if(!pending){let attachments;try{attachments=inputFiles.attachments();}catch(e){error(e.message);return;}
-    const images=pastedImages.map(({imageId,mimeType,name})=>({imageId,mimeType,name}));
-    pending={clientRequestId:crypto.randomUUID(),message,revision:current.revision,...(rerunOf?{rerunOf}:{}),...(attachments.length?{attachments}:{}),...(images.length?{images}:{})};}
-  try{localStorage.setItem(storageKey,JSON.stringify(pending));}catch{error('瀏覽器無法保存重試紀錄，請允許此網站使用本機儲存空間。');return;}
-  busy=true;draft();$('send').disabled=true;error('');
-  try{accept(await api('messages',pending));render();nightNote();$('chat-scroll').scrollTop=$('chat-scroll').scrollHeight;await refresh();if(current?.conversationsEnabled)await loadConversations();}catch(e){error(e.message);}
+  const submitEpoch=sessionEpoch,submitConv=selectedConversation;
+  busy=true;$('send').disabled=true;error('');
+  try{
+    if(!pending&&message.trim().startsWith('/')){
+      message=await expandSlashCommand(message);
+      if(submitEpoch!==sessionEpoch||submitConv!==selectedConversation||!current)return;
+      if(inputFiles.blocked()||imageUploadsPending>0){error('請先等檔案與圖片保存完成，再送出訊息。');return;}
+      $('message').value=message;renderSlashMenu();
+    }
+    if(pending&&pending.message!==message){error('請先確認上一則訊息有沒有保存成功，或按「放棄重試」後再送出新的內容。');return;}
+    if(!pending){let attachments;attachments=inputFiles.attachments();
+      const images=pastedImages.map(({imageId,mimeType,name})=>({imageId,mimeType,name}));
+      pending={clientRequestId:crypto.randomUUID(),message,revision:current.revision,...(rerunOf?{rerunOf}:{}),...(attachments.length?{attachments}:{}),...(images.length?{images}:{})};}
+    try{localStorage.setItem(storageKey,JSON.stringify(pending));}catch{error('瀏覽器無法保存重試紀錄，請允許此網站使用本機儲存空間。');return;}
+    draft();
+    accept(await api('messages',pending));render();nightNote();$('chat-scroll').scrollTop=$('chat-scroll').scrollHeight;await refresh();if(current?.conversationsEnabled)await loadConversations();
+  }catch(e){if(submitEpoch===sessionEpoch)error(e.message);}
   finally{busy=false;$('send').disabled=!!current?.trashed;draft();}
 });
 $('discard').onclick=()=>{if(confirm('放棄重試？已送出的工作不會取消。')){rerunOf=undefined;saveRerun();clearPastedImages();clearPending();$('message').value='';presentation.resizeComposer();try{saveDraft();error('');}catch{error('清除草稿尚未保存到瀏覽器。');}}};

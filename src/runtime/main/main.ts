@@ -24,7 +24,7 @@ import type {ReviewVerdict} from './checked-session.ts';
 import {FAMILIES,isFamily,modelFamily,runReviewChain,type ChainVerdict,type Family} from './review-chain.ts';
 import {LocalWorker,type LocalWorkerGrant,type LocalWorkerConnection} from '../delegation/local-worker.ts';
 import {isLocalMainModel} from '../providers/local-main-connection.ts';
-import {liveStreamHub,withLiveWorkContext} from '../host/live-stream.ts';
+import {liveStreamHub} from '../host/live-stream.ts';
 import {LocalMcpClient,validateMcpServers,type McpServerConfig} from '../mcp/mcp-client.ts';
 import {localWorkerTools} from '../delegation/local-worker-tools.ts';
 import type { WorkerAttempt, SubscriptionWorker } from '../delegation/subscription-worker.ts';
@@ -353,8 +353,17 @@ export async function openMain(options: MainOptions) {
     const sections=Object.fromEntries(Object.entries(m.sections).filter(([name])=>!PERSONAL_SECTIONS.includes(name)));
     return {...m,sections} as typeof m;
   })};
+  const isLocalMain=options.grant.provider==='local-openai';
+  const supportsImages=Boolean(isLocalMain&&options.models.getModel(options.grant.provider,mainModel)?.input.includes('image'));
+  // Pasted images stay local-only by default: strip historical images when Main is cloud or a text-only local model.
+  const withoutUnsupportedPastedImages=(context:Context):Context=>supportsImages?context:{...context,messages:context.messages.map(m=>{
+    if(m.role!=='user'||typeof m.content==='string')return m;
+    if(!m.content.some(part=>part.type==='image'))return m;
+    const notice=isLocalMain?'[先前貼圖已省略，目前本機模型不支援看圖]':'[本機貼圖已省略，不送往雲端]';
+    return {...m,content:m.content.map(part=>part.type==='image'?{type:'text' as const,text:notice}:part)};
+  })};
   const prepareRequest=(_id:string,_binding:Binding,context:Context,supplied?:SimpleStreamOptions)=>
-    ({context:withoutPersonalSections(withoutRecall(context)),supplied:{...supplied,...(mainThinking==='off'?{}:{reasoning:mainThinking})}});
+    ({context:withoutUnsupportedPastedImages(withoutPersonalSections(withoutRecall(context))),supplied:{...supplied,...(mainThinking==='off'?{}:{reasoning:mainThinking})}});
   const continuations=new MainContinuations(journal,authority,binding);
   let memory:ContextMemory|undefined;let diary:MiraDiary|undefined;
   let topics:ReturnType<typeof conversationTopicTools>|undefined;
@@ -688,22 +697,35 @@ export async function openMain(options: MainOptions) {
           ...(routerWorker?{worker:routerWorker.resources(observedAt),routes:options.openRouterWorker!.grant.routes}:{})}};
       const ecoTiers:Record<string,QuotaEcoTier>={local:'abundant'};
       const maxUsed=options.quotaReserve?.maxUsedPercent??DEFAULT_MAX_USED_PERCENT;
-      const tierFor=(quota:QuotaRoute|undefined):QuotaEcoTier=>!quota?'abundant':usageView?quotaEcoTier(reserveDecision(usageView,quota,maxUsed),maxUsed):'reserved';
+      const conserveBand=taskRoutingSheet.ecoPolicy.conserveBandPercent;
+      const tierFor=(quota:QuotaRoute|undefined):QuotaEcoTier=>!quota?'abundant':usageView?quotaEcoTier(reserveDecision(usageView,quota,maxUsed),maxUsed,conserveBand):'reserved';
+      const paidRoutes=new Set<string>(['openrouter']);
+      const isPaidOnlyRoute=(route:string)=>{
+        const entry=agentWorkers.get(route);if(!entry)return false;
+        const models=Object.keys(entry.config.grant.models);
+        return models.length>0&&models.every(m=>splitModel(m).model.startsWith('openrouter/'));
+      };
+      const hasPaidModel=(route:string)=>{
+        const entry=agentWorkers.get(route);if(!entry)return false;
+        return Object.keys(entry.config.grant.models).some(m=>splitModel(m).model.startsWith('openrouter/'));
+      };
+      for(const route of agentWorkers.keys())if(hasPaidModel(route))paidRoutes.add(route);
+      // Only mark OpenRouter abundant when live account credits are freshly observed > 0 AND local ledger (if configured) has headroom.
+      const orObs=usageView?.routes.openrouter;
+      const orLiveUsd=orObs?.state==='observed'&&!orObs.stale?orObs.credits?.keyLimitRemainingUsd:null;
+      const orLedgerUsd=openRouterBudget?.resources().availableUsd;
+      const orAbundant=typeof orLiveUsd==='number'&&orLiveUsd>0&&(!openRouterBudget||(typeof orLedgerUsd==='number'&&orLedgerUsd>0));
       if(options.workerGrant)ecoTiers.agy=tierFor('agy');
-      if(agentWorkers.has('pi-agent'))ecoTiers['pi-agent']=tierFor('openai');
-      if(agentWorkers.has('claude-agent'))ecoTiers['claude-agent']=tierFor('claude');
-      // Only mark OpenRouter abundant when actually connected AND remaining USD is freshly observed > 0 (never assume availableUsd:null is abundant).
-      if(routerWorker||options.grant.provider==='openrouter'){
-        const avail=openRouterBudget?.resources().availableUsd;
-        ecoTiers.openrouter=typeof avail==='number'&&avail>0?'abundant':'reserved';
-      }
-      return {...result,ecoTiers,taskRouting:resolveTaskRoutingView(taskRoutingSheet,taskPrefs.snapshot(),ecoTiers),modelGuidance:modelSelectionGuide(result.workers,observedAt)};
+      if(agentWorkers.has('pi-agent'))ecoTiers['pi-agent']=isPaidOnlyRoute('pi-agent')?(orAbundant?'abundant':'reserved'):tierFor('openai');
+      if(agentWorkers.has('claude-agent'))ecoTiers['claude-agent']=isPaidOnlyRoute('claude-agent')?(orAbundant?'abundant':'reserved'):tierFor('claude');
+      if(routerWorker||options.grant.provider==='openrouter')ecoTiers.openrouter=orAbundant?'abundant':'reserved';
+      return {...result,ecoTiers,taskRouting:resolveTaskRoutingView(taskRoutingSheet,taskPrefs.snapshot(),ecoTiers,paidRoutes),modelGuidance:modelSelectionGuide(result.workers,observedAt)};
     };
     const assertProjectRouteSafe=(request:string)=>{
       if(inputFiles?.hasInput(continuations.input(request)?.rootRequestId??request))throw Error('input-file-project-route-unsupported');
       authority.assertCurrent(binding);assertPolicy();
       const root=continuations.input(request)?.rootRequestId??request;
-      if(journal.get('request-has-images:'+conversationKey+':'+root))throw Error('pasted-image-project-route-unsupported');
+      if(journal.get('request-has-images:'+work.id+':'+root))throw Error('pasted-image-project-route-unsupported');
       if(!options.projectRouting?.canRoute(root))throw Error('project-routing-unavailable-for-input');
       if(workers().some(w=>w.attempts().some(a=>a.workId===binding.workId&&['running','pending','unconfirmed'].includes(a.state)))||
         authority.unresolvedRequests(binding.workId).length)
@@ -793,10 +815,12 @@ export async function openMain(options: MainOptions) {
         return {output:[{type:'text' as const,text:JSON.stringify({ok:true,count:args.steps.length})}]};}
     }),defineTool({
       name:'record_task_preference',description:'Record when the owner explicitly chooses a route for a task category; 2 consecutive identical choices become the learned long-term preference.',
-      replay:'safe',executionMode:'sequential',
+      replay:'unsafe',executionMode:'sequential',
       parameters:Type.Object({taskType:Type.String({minLength:1,maxLength:40}),route:Type.String({minLength:1,maxLength:40})},{additionalProperties:false}),
       async execute(args){authority.assertCurrent(binding);assertPolicy();
-        const res=taskPrefs.recordSelection(args.taskType,args.route);
+        const active=journal.get<string>(activeKey);
+        const eventId=active?(continuations.input(active)?.rootRequestId??active):undefined;
+        const res=taskPrefs.recordSelection(args.taskType,args.route,Date.now(),eventId);
         return {output:[{type:'text' as const,text:JSON.stringify(res)}]};}
     }),...(options.providerUsage?[defineTool({
       name:'refresh_provider_usage',description:'Refresh quota readings when read_resources shows them missing or stale.',
@@ -1463,34 +1487,38 @@ export async function openMain(options: MainOptions) {
     }
     if(options.mcpServers?.length){
       const serverConfigs=validateMcpServers(options.mcpServers);
+      const mcpToolNames=new Set<string>();
       for(const cfg of serverConfigs){
         const client=new LocalMcpClient(cfg);
         scope.onDispose('resource','mcp:'+cfg.id,()=>client.close());
         const discovered=await client.connect();
         if(discovered.length){
-          const sanitizeSchema=(raw:Record<string,unknown>)=>{
-            const out:Record<string,unknown>={type:'object',properties:{},additionalProperties:true};
-            if(raw.properties&&typeof raw.properties==='object'&&!Array.isArray(raw.properties))out.properties=structuredClone(raw.properties);
-            if(Array.isArray(raw.required)&&raw.required.every(r=>typeof r==='string'))out.required=[...raw.required];
-            if(typeof raw.additionalProperties==='boolean')out.additionalProperties=raw.additionalProperties;
-            return out as unknown as ReturnType<typeof Type.Object>;
+          // Preserve full JSON Schema ($defs, anyOf/oneOf/allOf, root constraints) so complex MCP tool schemas validate faithfully.
+          const preserveSchema=(raw:Record<string,unknown>)=>{
+            const cloned=structuredClone(raw);
+            if(cloned.type===undefined)cloned.type='object';
+            if(cloned.type==='object'&&cloned.properties===undefined)cloned.properties={};
+            return cloned as unknown as ReturnType<typeof Type.Object>;
           };
-          registry.install(defineExtension({
-            name:'mcp:'+cfg.id,
-            tools:discovered.map(spec=>defineTool({
-              name:`mcp_${cfg.id}_${spec.name.replace(/[^A-Za-z0-9_]/g,'_')}`.slice(0,64),
+          const tools=discovered.map(spec=>{
+            const toolName=`mcp_${cfg.id}_${spec.name.replace(/[^A-Za-z0-9_]/g,'_')}`.slice(0,64);
+            if(mcpToolNames.has(toolName))throw Error(`mcp-tool-name-collision:${toolName}`);
+            mcpToolNames.add(toolName);
+            return defineTool({
+              name:toolName,
               description:`[MCP ${cfg.id}] ${spec.description}`,
               replay:cfg.readOnly===true?'safe':'unsafe',
               executionMode:'sequential',
-              parameters:sanitizeSchema(spec.inputSchema),
-              async execute(args){
+              parameters:preserveSchema(spec.inputSchema),
+              async execute(args,_api,context){
                 authority.assertCurrent(binding);assertPolicy();
                 const privacy=modes().privacy?{vault,rules:privacyRules}:undefined;
-                const result=await client.callTool(spec.name,args as Record<string,unknown>,{...(privacy?{privacy}:{})});
+                const result=await client.callTool(spec.name,args as Record<string,unknown>,{...(privacy?{privacy}:{}),...(context.abortSignal?{signal:context.abortSignal}:{})});
                 return {output:[{type:'text' as const,text:result.isError?`[MCP error] ${result.text}`:result.text}]};
               },
-            })),
-          }));
+            });
+          });
+          registry.install(defineExtension({name:'mcp:'+cfg.id,tools}));
         }
       }
     }
@@ -1501,7 +1529,7 @@ export async function openMain(options: MainOptions) {
     scope.onDispose('session','harness',()=>harness?.close(ctx));
     harness = await Harness.open(await openNodeSqliteStorage(join(durableDirectory,'durable.sqlite')), {
       models:options.grant.provider==='openai-codex'?withCodexWebSocketRecovery(options.models):options.models, registry:modelBoundaryRegistry(registry,runtimeId,authority,
-        (models, id, next) => withLiveWorkContext(binding.workId,()=>journal.guard(models,authority,id,next,Object.assign(async(signal?:AbortSignal,request?:Parameters<MainAuth>[1])=>{
+        (models, id, next) => journal.guard(models,authority,id,next,Object.assign(async(signal?:AbortSignal,request?:Parameters<MainAuth>[1])=>{
           // Owner reserve (2026-11-07): Main's own subscription window is checked before each send as well.
           await options.quotaReserve?.assert(quotaRouteFor(options.grant.provider));
           // The request goes along: a paid route (OpenRouter) reserves its worst-case cost from it, and settles it afterwards.
@@ -1534,7 +1562,7 @@ export async function openMain(options: MainOptions) {
             return {...prepared,supplied:{...prepared.supplied,maxTokens:generationSelection.selectedOutputTokens}};
           }
           return prepared;
-        })),assertPolicy,name=>{
+        }),assertPolicy,name=>{
           historyRecovery?.assertTool(name);
           const request=journal.get<string>(activeKey);
           if(request&&journal.get('context-change:'+conversationKey+':'+request))throw Error('context-handoff-requested');
@@ -1593,7 +1621,7 @@ export async function openMain(options: MainOptions) {
         historyReady:!historyRecovery||historyRecovery.status().ready};
     };
     return {
-      conversationId:conversation.id, binding, authority, journal,
+      conversationId:conversation.id, binding, authority, journal, supportsImages,
       branchSnapshot,
       /** Read-only views of the work authority for the service layer, which gets MainPort, not the authority. */
       readInputWithdrawal:(operationId:string)=>authority.inputWithdrawal(operationId),
@@ -1730,8 +1758,8 @@ export async function openMain(options: MainOptions) {
       /** Local Qwen worker calls running in this process; the host keeps the local model up while any run. */
       localWorkersRunning:()=>localWorker?.liveJobs??0,
       outputFiles:()=>{authority.assertCurrent(binding);assertPolicy();return {enabled:!!workspace,items:workspace?.outputFiles(oldPublications(),historyValid)??[]};},
-      workspaceDiffs:()=>{authority.assertCurrent(binding);assertPolicy();return {enabled:!!workspace,items:workspace?.recentDiffs()??[]};},
-      restoreWorkspaceFile:(writeId:string,filePath:string)=>{authority.assertCurrent(binding);assertPolicy();if(!workspace)throw Error('workspace-disabled');return workspace.restoreBackup(writeId,filePath);},
+      workspaceDiffs:()=>{authority.assertCurrent(binding);assertPolicy();return {enabled:!!workspace,items:workspace?.recentDiffs(20,historyValid)??[]};},
+      restoreWorkspaceFile:(writeId:string,filePath:string,expectedCurrentHash?:string|null)=>{authority.assertCurrent(binding);assertPolicy();if(!workspace)throw Error('workspace-disabled');return workspace.restoreBackup(writeId,filePath,historyValid,expectedCurrentHash);},
       outputRead:(publicationId:string,fileId:string)=>{authority.assertCurrent(binding);assertPolicy();
         if(!workspace)throw Error('output-files-disabled');return workspace.readOutputFile(publicationId,fileId,oldPublications(),historyValid);},
       refreshProviderUsage:async()=>{authority.assertCurrent(binding);assertPolicy();return options.providerUsage?options.providerUsage.refresh():{enabled:false};},
@@ -1770,6 +1798,7 @@ export async function openMain(options: MainOptions) {
         if(closing)throw Error('main-closing');
         if (!/^[\w-]{1,120}$/.test(requestId) || !message.trim() || Buffer.byteLength(message)>65536) throw new Error('invalid-main-input');
         if (busy) throw new Error('main-busy');
+        if (images?.length && !supportsImages) throw new Error('model-images-unsupported');
         authority.assertCurrent(binding); signal?.throwIfAborted();
         const isNewInput=journal.get('input:'+conversationKey+':'+requestId)===undefined;
         if(isNewInput){
@@ -1866,7 +1895,7 @@ export async function openMain(options: MainOptions) {
             note=parts.join('\n');journal.fixed(noteKey,{text:note});
           }
           const userContent=images?.length?[{type:'text' as const,text:message+'\n\n'+note},...images]:message+'\n\n'+note;
-          if(images?.length)journal.put('request-has-images:'+conversationKey+':'+requestId,true);
+          if(images?.length)journal.put('request-has-images:'+work.id+':'+(continuations.input(requestId)?.rootRequestId??requestId),true);
           const submission = await conversation.submit({type:'input',content:userContent,requestId},ctx);
           if (signal?.aborted) abort();
           const settled = await Promise.race([submission.wait(ctx),handoffFailure,...(capacityFailure?[capacityFailure]:[])]);

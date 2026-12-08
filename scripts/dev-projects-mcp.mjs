@@ -1,5 +1,5 @@
 import readline from 'node:readline';
-import { readdirSync, readFileSync, lstatSync, realpathSync, existsSync } from 'node:fs';
+import { readdirSync, lstatSync, fstatSync, openSync, readSync, closeSync, realpathSync, existsSync } from 'node:fs';
 import { resolve, join, extname, sep, relative } from 'node:path';
 
 /**
@@ -34,38 +34,61 @@ function isSafeSegment(name) {
   return true;
 }
 
-function resolveAllowedFile(relPath, rootIndex = 0) {
+function resolveAllowedPath(relPath, rootIndex = 0, { expectFile = true } = {}) {
   if (typeof relPath !== 'string' || !relPath.trim() || relPath.includes('\0')) throw Error('invalid-path');
   const root = roots[rootIndex];
   if (!root) throw Error('root-not-configured');
   const parts = relPath.replace(/\\/g, '/').split('/').filter(Boolean);
   if (!parts.length || parts.some(p => p === '.' || p === '..' || !isSafeSegment(p))) throw Error('path-not-allowed');
-  // Walk every segment to reject intermediate symlinks / junctions before reading
+  // Walk every segment to reject intermediate symlinks / junctions before opening
   let cur = root;
   for (const seg of parts) {
     cur = join(cur, seg);
-    if (!existsSync(cur)) throw Error('file-not-found');
+    if (!existsSync(cur)) throw Error(expectFile ? 'file-not-found' : 'subdir-not-found');
     if (lstatSync(cur).isSymbolicLink()) throw Error('path-not-allowed');
   }
   const stat = lstatSync(cur);
-  if (!stat.isFile() || stat.isSymbolicLink() || stat.size > MAX_FILE_BYTES) throw Error('file-not-readable');
+  if (expectFile) {
+    if (!stat.isFile() || stat.isSymbolicLink() || stat.nlink !== 1 || stat.size > MAX_FILE_BYTES) throw Error('file-not-readable');
+  } else {
+    if (!stat.isDirectory() || stat.isSymbolicLink()) throw Error('subdir-not-allowed');
+  }
   const real = realpathSync(cur);
   if (!isInside(real, root)) throw Error('path-outside-root');
   // Re-check every resolved canonical segment against secret/hidden/alias rules
   const realParts = relative(root, real).replace(/\\/g, '/').split('/').filter(Boolean);
   if (!realParts.length || realParts.some(p => p === '.' || p === '..' || !isSafeSegment(p))) throw Error('path-not-allowed');
-  return real;
+  return { real, stat };
 }
 
-function readmeSummary(dir) {
+function readBoundedVerifiedFile(filePath, expectedStat, maxBytes = MAX_FILE_BYTES) {
+  const fd = openSync(filePath, 'r');
+  try {
+    const st = fstatSync(fd);
+    // Bind opened file descriptor identity (dev/ino) to the verified lstat target to eliminate swap races
+    if (!st.isFile() || st.nlink !== 1 || st.size > maxBytes || st.dev !== expectedStat.dev || st.ino !== expectedStat.ino) {
+      throw Error('file-not-readable');
+    }
+    const buf = Buffer.alloc(st.size);
+    let offset = 0;
+    while (offset < st.size) {
+      const n = readSync(fd, buf, offset, st.size - offset, offset);
+      if (n <= 0) break;
+      offset += n;
+    }
+    return buf.subarray(0, offset);
+  } finally {
+    closeSync(fd);
+  }
+}
+
+function readmeSummary(rootIndex, relDir) {
   for (const name of ['README.md', 'README.zh-TW.md', 'AGENTS.md']) {
-    const file = join(dir, name);
     try {
-      const s = lstatSync(file);
-      if (s.isFile() && !s.isSymbolicLink() && s.size <= 65536) {
-        const line = readFileSync(file, 'utf8').split(/\r?\n/).map(l => l.trim()).find(Boolean) ?? '';
-        return line.slice(0, 120);
-      }
+      const { real, stat } = resolveAllowedPath(`${relDir}/${name}`, rootIndex, { expectFile: true });
+      const raw = readBoundedVerifiedFile(real, stat, 65536);
+      const line = raw.toString('utf8').split(/\r?\n/).map(l => l.trim()).find(Boolean) ?? '';
+      return line.slice(0, 120);
     } catch {}
   }
   return '';
@@ -85,12 +108,12 @@ function listProjects() {
           if (sub.isDirectory() && !sub.isSymbolicLink() && isSafeSegment(sub.name)) subDirs.push(sub.name);
         }
       } catch {}
-      const directReadme = readmeSummary(full);
+      const directReadme = readmeSummary(rootIndex, entry.name);
       if (directReadme || !subDirs.length) {
         items.push({ rootIndex, path: entry.name, ...(directReadme ? { summary: directReadme } : {}) });
       } else {
         for (const sub of subDirs.slice(0, 40)) {
-          const summary = readmeSummary(join(full, sub));
+          const summary = readmeSummary(rootIndex, `${entry.name}/${sub}`);
           items.push({ rootIndex, path: `${entry.name}/${sub}`, ...(summary ? { summary } : {}) });
         }
       }
@@ -104,8 +127,8 @@ function readProjectFile(args) {
   const rootIndex = Number.isInteger(args.rootIndex) ? args.rootIndex : 0;
   const startLine = Number.isInteger(args.startLine) && args.startLine >= 1 ? args.startLine : 1;
   const maxLines = Number.isInteger(args.maxLines) && args.maxLines >= 1 && args.maxLines <= 300 ? args.maxLines : 150;
-  const real = resolveAllowedFile(String(args.path ?? ''), rootIndex);
-  const raw = readFileSync(real);
+  const { real, stat } = resolveAllowedPath(String(args.path ?? ''), rootIndex, { expectFile: true });
+  const raw = readBoundedVerifiedFile(real, stat, MAX_FILE_BYTES);
   const text = new TextDecoder('utf-8', { fatal: true }).decode(raw);
   if (text.includes('\0')) throw Error('binary-file-not-supported');
   const lines = text.split('\n');
@@ -123,9 +146,8 @@ function searchProjects(args) {
   const rootIndex = Number.isInteger(args.rootIndex) ? args.rootIndex : 0;
   const root = roots[rootIndex];
   if (!root) throw Error('root-not-configured');
-  const subdir = typeof args.subdir === 'string' && args.subdir.trim() ? args.subdir.trim().replace(/\\/g, '/') : '';
-  const base = subdir ? resolve(root, ...subdir.split('/').filter(p => p && p !== '.' && p !== '..' && isSafeSegment(p))) : root;
-  if (!existsSync(base) || !isInside(realpathSync(base), root)) throw Error('subdir-not-allowed');
+  const subdir = typeof args.subdir === 'string' && args.subdir.trim() ? args.subdir.trim() : '';
+  const base = subdir ? resolveAllowedPath(subdir, rootIndex, { expectFile: false }).real : root;
 
   const matches = [];
   let visited = 0;
@@ -138,15 +160,26 @@ function searchProjects(args) {
       if (entry.isSymbolicLink() || !isSafeSegment(entry.name)) continue;
       const full = join(dir, entry.name);
       visited++;
-      if (entry.isDirectory()) { walk(full, depth + 1); continue; }
+      if (entry.isDirectory()) {
+        try {
+          const st = lstatSync(full);
+          if (st.isSymbolicLink()) continue;
+          const realDir = realpathSync(full);
+          if (!isInside(realDir, root)) continue;
+          const relParts = relative(root, realDir).replace(/\\/g, '/').split('/').filter(Boolean);
+          if (relParts.some(p => !isSafeSegment(p))) continue;
+          walk(realDir, depth + 1);
+        } catch {}
+        continue;
+      }
       if (!entry.isFile() || !TEXT_EXTS.has(extname(entry.name).toLowerCase())) continue;
       try {
-        const st = lstatSync(full);
-        if (st.size > MAX_FILE_BYTES) continue;
-        const lines = readFileSync(full, 'utf8').split('\n');
+        const rel = relative(root, full).replace(/\\/g, '/');
+        const { real, stat } = resolveAllowedPath(rel, rootIndex, { expectFile: true });
+        const lines = readBoundedVerifiedFile(real, stat, MAX_FILE_BYTES).toString('utf8').split('\n');
         for (let i = 0; i < lines.length; i++) {
           if (lines[i].toLowerCase().includes(needle)) {
-            matches.push({ rootIndex, path: relative(root, full).replace(/\\/g, '/'), line: i + 1, text: lines[i].slice(0, 240) });
+            matches.push({ rootIndex, path: relative(root, real).replace(/\\/g, '/'), line: i + 1, text: lines[i].slice(0, 240) });
             if (matches.length >= 40) return;
           }
         }
@@ -197,6 +230,7 @@ rl.on('line', line => {
   if (!line.trim()) return;
   let msg;
   try { msg = JSON.parse(line); } catch { return; }
+  if (!msg || typeof msg !== 'object' || Array.isArray(msg)) return;
   if (msg.method === 'notifications/initialized') return;
   const reply = result => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result }) + '\n');
   if (msg.method === 'initialize') {

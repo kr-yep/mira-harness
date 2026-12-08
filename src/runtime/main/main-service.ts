@@ -6,6 +6,7 @@ import { ServiceInbox, conversationSearchTerms, type ServiceConversation, type I
 import {branchSourceBlockers,type BranchSourceSnapshot} from './branch-source.ts';
 import {InputFileStore,type InputFileProvider} from '../knowledge/input-file-store.ts';
 import {PastedImageStore,validateImageRefs,type PastedImageRef} from '../knowledge/pasted-images.ts';
+import {liveStreamHub} from '../host/live-stream.ts';
 import {decodeTextUpload,type DecodePolicy} from '../knowledge/input-file-format.ts';
 import {validateDocumentInputPolicy,type DocumentInputPolicy} from '../documents/document-input-format.ts';
 import type {RecoveryDecision} from './main-recovery.ts';
@@ -69,6 +70,12 @@ export class MainService {
     }
     this.options={...options,...(options.inputFiles?{inputFiles:structuredClone(options.inputFiles)}:{})};this.inbox=new ServiceInbox(options.inboxFile);
     this.imageStore=new PastedImageStore(join(dirname(options.inboxFile),'pasted-images'));
+    this.inbox.migrateLegacyPastedImages(row=>{
+      try{
+        const byReq=this.imageStore.refsForRequest(row.id);
+        return byReq.length?byReq:this.imageStore.refsForClient(row.conversationId,row.clientRequestId);
+      }catch{return [];}
+    });
     this.projectBindings=structuredClone(options.projects??[]);
   }
   projects(){return {items:this.projectBindings.map(entry=>({id:entry.id,title:entry.title,
@@ -377,23 +384,30 @@ export class MainService {
       }}finally{this.recoveringFileWithdrawals=false;}
     return {completed,needsInspection};
   }
-  saveImage(dataBase64:string,name:string){
+  saveImage(conversationId:string,dataBase64:string,name:string){
     if(this.stopping)throw Error('service-stopping');
-    return this.imageStore.save(dataBase64,name);
+    if(typeof conversationId!=='string'||!/^[\w-]{1,120}$/.test(conversationId))throw Error('invalid-inbox-id');
+    // Multi-conversation hosts register every chat; single-conversation mode uses a fixed id without a table row.
+    try{
+      this.inbox.conversation(conversationId);
+      if(this.inbox.conversationTrashed(conversationId))throw Error('conversation-trashed');
+    }catch(error){
+      if(error instanceof Error&&error.message==='conversation-trashed')throw error;
+      if(this.inbox.conversations().items.length>0)throw error;
+    }
+    return this.imageStore.save(dataBase64,name,conversationId);
   }
   async submit(conversationId:string,clientRequestId:string,workId:string,message:string,expectedRevision?:number,attachments?:readonly InboxAttachmentSelection[],rerunOf?:string,images?:readonly PastedImageRef[]){
     if(this.stopping)throw Error('service-stopping');
     if(attachments?.length&&!this.options.inputFiles)throw Error('input-files-not-enabled');
     const validImages=validateImageRefs(images);
-    if(validImages.some(ref=>!this.imageStore.has(ref)))throw Error('pasted-image-not-found');
+    if(validImages.some(ref=>!this.imageStore.hasForConversation(conversationId,ref)))throw Error('pasted-image-not-found');
     const old=this.inbox.find(conversationId,clientRequestId);
     if(old){
       if(old.attachmentManifest&&!this.options.inputFiles)throw Error('input-files-not-enabled');
-      const priorImages=this.imageStore.refsForClient(conversationId,clientRequestId);
-      if(digest(priorImages)!==digest(validImages))throw Error('inbox-request-conflict');
       if(old.binding.workId!==workId||old.message!==message||(expectedRevision!==undefined&&old.binding.revision!==expectedRevision))throw Error('inbox-request-conflict');
-      // The Inbox owns canonical selection validation, order, and exact retry identity.
-      this.inbox.submit({conversationId,clientRequestId,binding:old.binding,message,attachments,rerunOf});
+      // The Inbox owns canonical selection & image validation, order, and exact retry identity atomically.
+      this.inbox.submit({conversationId,clientRequestId,binding:old.binding,message,attachments,rerunOf,...(validImages.length?{images:validImages}:{})});
       this.wake();
       if(!old.outcome)return old;
       const outcome=await this.inspect(workId,main=>{
@@ -421,9 +435,8 @@ export class MainService {
     const main=await this.main(workId);
     if(this.stopping||this.transitions.has(workId))throw Error('service-state-changed');
     if(expectedRevision!==undefined&&main.binding.revision!==expectedRevision)throw Error('stale-service-revision');
-    const input={conversationId,clientRequestId,binding:main.binding,message,attachments,rerunOf};
-    // Bind pasted images durably BEFORE inbox submit/wake so submitWithLineage cannot race ahead of image availability.
-    if(validImages.length)this.imageStore.bindClient(conversationId,clientRequestId,validImages);
+    if(validImages.length&&main.supportsImages===false)throw Error('model-images-unsupported');
+    const input={conversationId,clientRequestId,binding:main.binding,message,attachments,rerunOf,...(validImages.length?{images:validImages}:{})};
     const branch=this.inbox.branch(conversationId);
     const item=rerunOf||branch&&!branch.activatedRequestId?await this.submitWithLineage(input):this.inbox.submit(input);
     this.changed();this.wake();return item;
@@ -435,7 +448,7 @@ export class MainService {
       const claim=this.inbox.claimNext(this.executorId,[...this.transitions.keys()]);
       if(!claim)return;
       const abort=new AbortController();
-      const promise=this.execute(claim,abort.signal).finally(()=>{this.jobs.delete(claim.request.id);this.wake();
+      const promise=this.execute(claim,abort.signal).finally(()=>{this.jobs.delete(claim.request.id);liveStreamHub.clearSteps(claim.request.binding.workId);this.wake();
         if(!this.jobs.size)this.localModel?.settled();this.changed();});
       this.jobs.set(claim.request.id,{workId:claim.request.binding.workId,abort,promise});
       this.changed();
@@ -471,8 +484,7 @@ export class MainService {
           const status=main.status();
           main.assertContinuationSafe();
           if(status.active&&!status.active.finished)throw Error('main-needs-reconciliation-or-amendment');
-          const clientImages=this.imageStore.forClient(item.conversationId,item.clientRequestId);
-          const images=clientImages.length?clientImages:this.imageStore.forRequest(item.id);
+          const images=item.images?.length?this.imageStore.load(item.images):[];
           outcome=await main.run(phase.requestId,phase.message,signal,images.length?images:undefined);
         }
         signal.throwIfAborted();
@@ -557,9 +569,9 @@ export class MainService {
   usage(workId:string){return this.inspect(workId,main=>({usage:main.usage()}));}
   outputFiles(workId:string){return this.inspect(workId,main=>main.outputFiles());}
   workspaceDiffs(workId:string){return this.inspect(workId,main=>main.workspaceDiffs());}
-  restoreWorkspaceFile(workId:string,writeId:string,filePath:string){
+  restoreWorkspaceFile(workId:string,writeId:string,filePath:string,expectedCurrentHash?:string|null){
     if(this.inbox.running().length)throw Error('workspace-restore-while-running');
-    return this.inspect(workId,main=>{if(this.inbox.running().length)throw Error('workspace-restore-while-running');return main.restoreWorkspaceFile(writeId,filePath);});
+    return this.inspect(workId,main=>{if(this.inbox.running().length)throw Error('workspace-restore-while-running');return main.restoreWorkspaceFile(writeId,filePath,expectedCurrentHash);});
   }
   refreshProviderUsage(workId:string){return this.inspect(workId,main=>main.refreshProviderUsage());}
   outputRead(workId:string,publicationId:string,fileId:string){return this.inspect(workId,main=>main.outputRead(publicationId,fileId));}

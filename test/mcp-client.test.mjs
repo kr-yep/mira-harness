@@ -85,7 +85,7 @@ test('LocalMcpClient discovers tools, isolates env, applies PrivacyVault, and en
     assert.equal(parsed1.sawSecret, false, 'Unlisted secret env var must NOT leak to MCP subprocess');
     assert.equal(parsed1.allowedVal, 'explicitly-allowed');
 
-    // 2. PrivacyVault masking outbound & restoring inbound
+    // 2. PrivacyVault masking outbound & keeping placeholders masked inbound (no cloud re-egress)
     let savedEntries = [];
     const vault = new PrivacyVault({ load: () => savedEntries, save: entries => { savedEntries = entries; } });
     const rules = { terms: ['SecretProjectAlpha'] };
@@ -95,11 +95,9 @@ test('LocalMcpClient discovers tools, isolates env, applies PrivacyVault, and en
       { privacy: { vault, rules } },
     );
     const parsed2 = JSON.parse(res2.text);
-    // Notice: after vault.restore(), the returned text has the original terms back,
-    // AND vault.size proves masking actually occurred before crossing stdio!
     assert.ok(vault.size >= 2, 'PrivacyVault should have masked email and private term');
-    assert.match(parsed2.receivedText, /alice@example\.com/);
-    assert.match(parsed2.receivedText, /SecretProjectAlpha/);
+    assert.ok(!parsed2.receivedText.includes('alice@example.com'), 'Masked email must remain redacted on return');
+    assert.ok(!parsed2.receivedText.includes('SecretProjectAlpha'), 'Masked term must remain redacted on return');
 
     // 3. Timeout enforcement
     await assert.rejects(() => client.callTool('slow_op', {}), /mcp-request-timeout/);

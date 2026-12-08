@@ -7,6 +7,7 @@ import { RecoveryLedger, type RecoveryDecision } from './main-recovery.ts';
 import {initializeCallWindows,validateCallWindow,callUsage,recordCallWindow,type CallWindow} from '../usage/call-window.ts';
 import type {WorkUsageRecord} from '../usage/work-usage.ts';
 import {requestContextShape} from './request-context-shape.ts';
+import {withLiveWorkContext} from '../host/live-stream.ts';
 
 export type MainGrant = { id: string; provider: string; model: string; expiresAt: number; maxCalls: number; window?:CallWindow };
 /** Runs just before each Main send; a throw means nothing was sent. A paid route also gets the request (to reserve its
@@ -230,7 +231,8 @@ export class MainJournal {
           authority.assertCurrent(binding); supplied?.signal?.throwIfAborted();
           if(this.now()>=this.grant.expiresAt)throw Error('main-grant-expired');
           sent = true;
-          const incoming = models.streamSimple(model, context, { ...supplied, ...auth, maxRetries: 0, deferred: false });
+          const incoming = withLiveWorkContext(binding.workId, () =>
+            models.streamSimple(model, context, { ...supplied, ...auth, maxRetries: 0, deferred: false }));
           for await (const event of incoming) if (event.type !== 'done' && event.type !== 'error') outgoing.push(event);
           const message = await incoming.result();
           this.fixed('transport:'+id,{message});

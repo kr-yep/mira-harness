@@ -359,15 +359,17 @@ export async function serveMainWeb(options:Options){
       const input=await body(req,6*1024*1024);
       if(Object.keys(input).some(key=>!['dataBase64','name'].includes(key))||typeof input.dataBase64!=='string'||
         (input.name!==undefined&&typeof input.name!=='string'))throw new HttpError(400,'invalid-image-upload');
-      json(res,201,service.saveImage(input.dataBase64,typeof input.name==='string'?input.name:''));return;
+      json(res,201,service.saveImage(conversationId,input.dataBase64,typeof input.name==='string'?input.name:''));return;
     }
     if(method==='GET'&&url.pathname==='/api/outputs'){json(res,200,await service.outputFiles(workId));return;}
     if(method==='GET'&&url.pathname==='/api/workspace-diffs'){json(res,200,await service.workspaceDiffs(workId));return;}
     if(method==='POST'&&url.pathname==='/api/workspace-restore'){
       const input=await body(req);
-      if(Object.keys(input).some(k=>!['writeId','path'].includes(k))||typeof input.writeId!=='string'||!/^artifact-[a-f0-9]{64}$/.test(input.writeId)||
-        typeof input.path!=='string'||!input.path||input.path.length>240)throw new HttpError(400,'invalid-workspace-restore');
-      json(res,200,await service.restoreWorkspaceFile(workId,input.writeId,input.path));return;
+      if(Object.keys(input).some(k=>!['writeId','path','expectedCurrentHash'].includes(k))||typeof input.writeId!=='string'||!/^artifact-[a-f0-9]{64}$/.test(input.writeId)||
+        typeof input.path!=='string'||!input.path||input.path.length>240||
+        !Object.hasOwn(input,'expectedCurrentHash')||
+        (input.expectedCurrentHash!==null&&(typeof input.expectedCurrentHash!=='string'||!/^[a-f0-9]{64}$/.test(input.expectedCurrentHash))))throw new HttpError(400,'invalid-workspace-restore');
+      json(res,200,await service.restoreWorkspaceFile(workId,input.writeId,input.path,input.expectedCurrentHash as string|null));return;
     }
     if(method==='GET'&&url.pathname==='/api/outputs/download'){
       const publicationId=url.searchParams.get('publicationId')??'',fileId=url.searchParams.get('fileId')??'';
@@ -531,14 +533,14 @@ export async function serveMainWeb(options:Options){
   const server=createServer((req,res)=>{void handle(req,res).catch(error=>{
     if(res.headersSent){res.end();return;}
     const known=error instanceof HttpError,code=error instanceof Error?error.message:'';
-    const conflict=['branch-request-conflict','conversation-creation-kind-conflict','branch-source-unavailable','branch-source-input-unfinished','branch-source-busy','branch-source-unsettled','branch-source-changed','branch-native-work-unsettled','branch-native-termination-unconfirmed','branch-source-runtime-unqualified','rerun-source-unfinished-or-routed','rerun-already-pending','conversation-search-changed','conversation-title-changed','conversation-work-active','conversation-trashed','stale-service-revision','inbox-request-conflict','conversation-project-conflict','work-transition-in-progress','service-state-changed','memory-view-changed','topic-view-changed','memory-edit-stale','memory-edit-while-running',
+    const conflict=['branch-request-conflict','conversation-creation-kind-conflict','branch-source-unavailable','branch-source-input-unfinished','branch-source-busy','branch-source-unsettled','branch-source-changed','branch-native-work-unsettled','branch-native-termination-unconfirmed','branch-source-runtime-unqualified','rerun-source-unfinished-or-routed','rerun-already-pending','conversation-search-changed','conversation-title-changed','conversation-work-active','conversation-trashed','stale-service-revision','inbox-request-conflict','conversation-project-conflict','work-transition-in-progress','service-state-changed','memory-view-changed','topic-view-changed','memory-edit-stale','memory-edit-while-running','main-busy','workspace-restore-while-running','workspace-file-changed-on-disk','workspace-file-changed-before-write',
       'file-revision-conflict','file-draft-conflict','file-withdrawal-conflict','file-not-accepted','file-not-draft','file-withdrawal-resolution-conflict','file-unavailable','file-withdrawal-pending'].includes(code);
     const invalid=['invalid-branch-selection','invalid-branch-cursor','branch-cutoff-outside-source','branch-selection-outside-cutoff','branch-draft-too-large-select-fewer-requirements','rerun-outside-conversation','invalid-conversation-query','invalid-conversation-pin','input-contains-nul','invalid-conversation-title','invalid-inbox-id','invalid-inbox-input','invalid-conversation-project','invalid-memory-query','invalid-memory-id','invalid-memory-edit','memory-edit-sensitive','invalid-conversation-cursor','invalid-topic-query',
       'invalid-inbox-attachments','invalid-file-id','invalid-file-revision','invalid-file-preview-query','invalid-input-file-envelope','invalid-input-file-base64','invalid-input-file-name',
-      'invalid-input-file-media-type','unsupported-input-file-format','input-file-not-utf8-text','input-files-not-enabled','invalid-pasted-images','invalid-image-upload','unsupported-image-format'].includes(code);
+      'invalid-input-file-media-type','unsupported-input-file-format','input-file-not-utf8-text','input-files-not-enabled','invalid-pasted-images','invalid-image-upload','unsupported-image-format','model-images-unsupported','pasted-image-project-route-unsupported','workspace-path-not-writable'].includes(code);
     const missing=['conversation-input-not-found','memory-disabled','memory-not-in-scope','stale-memory-version','conversation-not-found','conversation-project-not-configured','conversation-topic-source-unavailable','topics-disabled',
-      'file-draft-not-found','input-file-unavailable','input-file-byte-identity-conflict','pasted-image-not-found'].includes(code);
-    const large=code==='input-file-too-large';
+      'file-draft-not-found','input-file-unavailable','input-file-byte-identity-conflict','pasted-image-not-found','workspace-backup-unavailable'].includes(code);
+    const large=code==='input-file-too-large'||code==='pasted-image-storage-full'||code==='pasted-image-too-large';
     // An unexpected failure is written to the host log (local only), so a broken page can be traced without a debugger.
     if(!known&&!large&&!conflict&&!invalid&&!missing)console.error('host-operation-failed',req.method,(req.url??'').split('?')[0],error instanceof Error?error.stack:String(error));
     json(res,known?error.status:large?413:conflict?409:invalid?400:missing?404:500,{error:known||large||conflict||invalid||missing?code:'host-operation-failed',
