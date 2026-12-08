@@ -1,6 +1,7 @@
 import {spawn,type ChildProcessWithoutNullStreams} from 'node:child_process';
 import {randomUUID} from 'node:crypto';
 import {isAbsolute,join} from 'node:path';
+import {fileURLToPath} from 'node:url';
 import {mkdirSync,readFileSync,writeFileSync,renameSync} from 'node:fs';
 import {classifyAgyFailure,type AgyInput,type AgyResult,type SpawnAgy} from './agy-process.ts';
 import {OwnedAgyProcess,type LocalExecution,type LocalProcessOptions} from './agy-local-process.ts';
@@ -28,9 +29,12 @@ export type ChildLiveness={events:number;maxGapMs:number;gapsMs:number[];stallWi
  * much would pay for a summary that removes almost nothing. */
 const COMPACT_MIN_GROWTH=32_000;
 export type ChildResult=AgyResult&{liveness?:ChildLiveness;actualCostUsd?:number;costReported?:boolean};
+export type ChildTierHelpers={advisor?:string;fast?:string};
 export type ChildSessionOptions={kind:ChildKind;
   /** Absolute program; for pi the node binary, with the Pi CLI path in prefixArgs. */
   executable:string;prefixArgs?:string[];cwd:string;model:string;thinking?:string;
+  /** Host-granted same-provider tier helpers (e.g. Astra/Luna for Pi Sol, Fable advisor for Claude Sonnet). Never enabled on reviewers or paid routes. */
+  tierHelpers?:ChildTierHelpers;
   /** Reviewer children: no tools at all; the host puts the candidate files in the prompt. */
   noTools?:boolean;
   /** Tool-less role: a reviewer (default) or a discussion answerer (discussion mode); selects the Claude system prompt. */
@@ -130,23 +134,42 @@ export class ChildAgentSession {
     const path=this.ledgerPath();writeFileSync(path+'.tmp',JSON.stringify(l));renameSync(path+'.tmp',path);this.expectsLedger=true;
   }
 
+  private piTierExtensionPath(){return fileURLToPath(new URL('./pi-child-tier-extension.ts',import.meta.url));}
+  private activeTierHelpers():ChildTierHelpers|undefined{
+    if(this.o.noTools||this.paid||!this.o.tierHelpers)return undefined;
+    const {advisor,fast}=this.o.tierHelpers;
+    if(!advisor&&!fast)return undefined;
+    return {advisor,fast};
+  }
   private args():string[]{
     const id=this.conversationId!;
-    if(this.o.kind==='pi')return [...(this.o.prefixArgs??[]),'--mode','rpc','--model',this.o.thinking?`${this.o.model}:${this.o.thinking}`:this.o.model,
-      ...(this.o.noTools?['--no-tools']:['--tools',childTools.pi]),'--no-extensions','--no-skills','--no-prompt-templates','--no-themes','--no-mcp','--no-context-files','--no-approve',
-      '--session-dir',join(this.o.stateDir,'pi-sessions'),'--session-id',id];
+    const helpers=this.activeTierHelpers();
+    if(this.o.kind==='pi'){
+      const piTools=this.o.noTools?['--no-tools']:['--tools',[childTools.pi,...(helpers?.advisor?['ask_advisor']:[]),...(helpers?.fast?['explore_fast']:[])].join(',')];
+      const piExt=helpers?['-e',this.piTierExtensionPath()]:[];
+      return [...(this.o.prefixArgs??[]),'--mode','rpc','--model',this.o.thinking?`${this.o.model}:${this.o.thinking}`:this.o.model,
+        ...piTools,'--no-extensions',...piExt,'--no-skills','--no-prompt-templates','--no-themes','--no-mcp','--no-context-files','--no-approve',
+        '--session-dir',join(this.o.stateDir,'pi-sessions'),'--session-id',id];
+    }
+    const claudeAdvisor=helpers?.advisor;
+    const claudeSettings={disableAllHooks:true,switchModelsOnFlag:false,
+      availableModels:claudeAdvisor?[this.o.model,claudeAdvisor]:[this.o.model],
+      ...(claudeAdvisor?{advisorModel:claudeAdvisor}:{}),
+      fallbackModel:[]};
     return [...(this.o.prefixArgs??[]),'-p','--input-format','stream-json','--output-format','stream-json','--verbose','--include-partial-messages',
       '--model',this.o.model,...(this.o.thinking?['--effort',this.o.thinking]:[]),
       ...(this.o.noTools?['--tools','','--permission-mode','default','--setting-sources','','--system-prompt',this.o.frame==='discussion'?CLAUDE_DISCUSSANT_SYSTEM:CLAUDE_REVIEWER_SYSTEM]
         // Drafters do not load the owner's CLAUDE.md / AGENTS.md either: their task comes only from the brief.
         :['--tools',childTools.claude,'--allowedTools',childTools.claude,'--permission-mode','acceptEdits','--setting-sources','']),
-      '--strict-mcp-config','--mcp-config','{"mcpServers":{}}','--settings',JSON.stringify({disableAllHooks:true,switchModelsOnFlag:false,availableModels:[this.o.model],fallbackModel:[]}),'--disable-slash-commands',
+      '--strict-mcp-config','--mcp-config','{"mcpServers":{}}','--settings',JSON.stringify(claudeSettings),'--disable-slash-commands',
       ...(this.resumed?['--resume',id]:['--session-id',id])];
   }
   private send(value:Event){this.child!.stdin.write(JSON.stringify(value)+'\n');}
   private start(){
     mkdirSync(join(this.o.stateDir,'pi-sessions'),{recursive:true});
-    const child=this.spawnChild(this.o.executable,this.args(),{cwd:this.o.cwd,shell:false,windowsHide:true});
+    const helpers=this.o.kind==='pi'?this.activeTierHelpers():undefined;
+    const env=helpers?{...process.env,...(helpers.advisor?{MIRA_PI_ADVISOR_MODEL:helpers.advisor}:{}),...(helpers.fast?{MIRA_PI_FAST_MODEL:helpers.fast}:{})}:undefined;
+    const child=this.spawnChild(this.o.executable,this.args(),{cwd:this.o.cwd,shell:false,windowsHide:true,...(env?{env}:{})});
     this.child=child;this.local=new OwnedAgyProcess(child,this.localOptions);
     child.stdout.setEncoding('utf8');child.stderr.setEncoding('utf8');
     child.stdout.on('data',(chunk:string)=>{
@@ -197,7 +220,12 @@ export class ChildAgentSession {
       }
       if(!a)return;
       if(event.type==='tool_execution_start')this.emit({event:'tool',name:event.toolName,state:'start'});
-      else if(event.type==='tool_execution_end')this.emit({event:'tool',name:event.toolName,state:event.isError?'error':'end'});
+      else if(event.type==='tool_execution_end'){
+        if((event.toolName==='ask_advisor'||event.toolName==='explore_fast')&&object(event.result)&&object(event.result.details)&&object(event.result.details.usage)){
+          this.count(a,event.result.details.usage as Event);
+        }
+        this.emit({event:'tool',name:event.toolName,state:event.isError?'error':'end'});
+      }
       else if(event.type==='message_end'&&object(event.message)&&event.message.role==='assistant'){
         const m=event.message,u=object(m.usage)?m.usage:{};
         const reported=typeof m.provider==='string'&&typeof m.model==='string'?`${m.provider}/${m.model}`:undefined;
@@ -272,8 +300,9 @@ export class ChildAgentSession {
     if(event.subtype!=='success'||event.is_error!==false||typeof event.result!=='string'||!event.result.trim()){
       this.fail(classifyAgyFailure(String(event.result??event.error??''))??'incomplete-result');return;}
     if(!this.nativeModel){this.fail('model-unverified');return;}
-    if(event.modelUsage!==undefined&&(!object(event.modelUsage)||Object.keys(event.modelUsage).length!==1||
-      !Object.hasOwn(event.modelUsage,this.o.model))){this.fail('model-mismatch');return;}
+    const allowedClaudeModels=new Set([this.o.model,...(this.activeTierHelpers()?.advisor?[this.activeTierHelpers()!.advisor!]:[])]);
+    if(event.modelUsage!==undefined&&(!object(event.modelUsage)||!Object.keys(event.modelUsage).length||
+      Object.keys(event.modelUsage).some(k=>!allowedClaudeModels.has(k)))){this.fail('model-mismatch');return;}
     a.model=this.nativeModel;
     const u=object(event.usage)?event.usage:undefined;
     if(!u||!['input_tokens','output_tokens'].every(k=>validCount(u[k]))||

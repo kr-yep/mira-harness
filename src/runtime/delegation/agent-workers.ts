@@ -5,7 +5,7 @@ import {relative,sep} from 'node:path';
 import {createHash} from 'node:crypto';
 import {AgyWorker,type AgyGrant,type AgyAttempt,type AgySettings} from './agy-worker.ts';
 import type {AgySession,AgySessionOptions} from './agy-session.ts';
-import {ChildAgentSession,adaptiveStallWindow,adaptiveReviewDeadline,type ChildKind,type ReviewSample} from './child-agent-session.ts';
+import {ChildAgentSession,adaptiveStallWindow,adaptiveReviewDeadline,type ChildKind,type ChildTierHelpers,type ReviewSample} from './child-agent-session.ts';
 import {CheckedSession,type CheckedSessionOptions} from '../main/checked-session.ts';
 import type {CheckProfile} from '../artifacts/verification-process.ts';
 import type {WorkAuthority} from '../main/work-authority.ts';
@@ -131,6 +131,38 @@ function appendReview(path:string,model:string,sample:ReviewSample){
   const tmp=`${path}.${randomUUID()}.tmp`;writeFileSync(tmp,JSON.stringify(h));renameSync(tmp,path);
 }
 
+/** Resolve host-granted same-provider tier helpers (Astra/Luna for Pi Sol, Fable advisor for Claude) for drafting children only.
+ * Never crosses providers, never picks an ungranted model, and never enables helpers on paid OpenRouter or review/discussion routes. */
+export function resolveChildTierHelpers(kind:ChildKind,activeModel:string,grantedModels:readonly string[]):ChildTierHelpers|undefined{
+  const {model:base}=splitModel(activeModel);
+  if(base.startsWith('openrouter/'))return undefined;
+  const pick=(patterns:readonly RegExp[])=>{
+    for(const re of patterns){
+      const match=grantedModels.find(id=>re.test(id));
+      if(match)return match;
+    }
+    return undefined;
+  };
+  if(kind==='pi'&&base.startsWith('openai-codex/')){
+    const advisor=/astra/i.test(base)?undefined:pick([
+      /^openai-codex\/gpt-6\.2-astra:xhigh$/,/^openai-codex\/gpt-6\.2-astra:high$/,
+      /^openai-codex\/gpt-6-astra:xhigh$/,/^openai-codex\/gpt-6-astra:high$/,
+      /^openai-codex\/gpt-\d+(?:\.\d+)?-astra:(?:xhigh|high)$/,
+    ]);
+    const fast=/luna/i.test(base)?undefined:pick([
+      /^openai-codex\/gpt-6-luna:high$/,/^openai-codex\/gpt-6-luna:medium$/,
+      /^openai-codex\/gpt-5\.6-luna:high$/,/^openai-codex\/gpt-\d+(?:\.\d+)?-luna:(?:high|medium)$/,
+    ]);
+    return advisor||fast?{...(advisor?{advisor}:{}),...(fast?{fast}:{})}:undefined;
+  }
+  if(kind==='claude'&&/^claude-(?:sonnet|opus)-/i.test(base)){
+    const raw=pick([/^claude-fable-5-2(?::|$)/]);
+    const advisor=raw?splitModel(raw).model:undefined;
+    return advisor?{advisor}:undefined;
+  }
+  return undefined;
+}
+
 export function createAgentWorker(o:{config:AgentRouteConfig;filename:string;authority:WorkAuthority;
   approve:(attempt:AgyAttempt)=>boolean;checks:CheckProfile[];settings:AgySettings;
   imageCapable?:(model:string)=>boolean;
@@ -192,7 +224,9 @@ export function createAgentWorker(o:{config:AgentRouteConfig;filename:string;aut
     const {model,thinking}=splitModel(s.model);
     // A reviewer never starts in the source workspace: it gets an empty directory and no tools; the host sends the candidate files.
     const cwd=reviewOnly?join(c.stateDir,'review-cwd'):resolve(s.cwd);if(reviewOnly)mkdirSync(cwd,{recursive:true});
+    const tierHelpers=reviewOnly?undefined:resolveChildTierHelpers(kind,s.model,Object.keys(c.grant.models));
     const child=new ChildAgentSession({kind,executable:c.executable,prefixArgs:c.prefixArgs,cwd,model,thinking,noTools:reviewOnly,
+      ...(tierHelpers?{tierHelpers}:{}),
       ...(reviewOnly?{frame}:{}),
       beforeTurn:s.beforeTurn,
       nativePages:s.nativePages,imageInput:o.imageCapable?.(s.model)===true,
