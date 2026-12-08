@@ -202,7 +202,7 @@ export async function serveMainWeb(options:Options){
       status.main.workers.some(worker=>['running','pending','unconfirmed','quota-exhausted','rate-limited'].includes(worker.state));
     return {workId,conversationId,...(options.conversations?{title:service.inbox.conversation(conversationId).title,sourceCursor:service.inbox.sourceCursor(),
       project:service.projectForWork(workId),projectsEnabled:service.projects().items.length>0}:{}),revision:status.main.binding.revision,paused:status.paused,
-      inputs:await service.inputs(workId,100),routes:await service.routesView(workId),inputFiles:service.files(conversationId),running:status.running.length,liveSteps:liveStreamHub.stepsFor(workId),power:options.powerStatus?.(),...(currentReserve!==undefined?{reservePercent:currentReserve}:{}),...(options.setReservePercent?{reserveEditable:true}:{}),...(options.mainRoutes?{mainRoutesEnabled:true}:{}),localModel:service.localModelState,reminders:await service.memoryReminders(workId),diary:await service.latestDiary(workId),
+      inputs:await service.inputs(workId,100),routes:await service.routesView(workId),inputFiles:service.files(conversationId),running:status.running.length,liveSteps:liveStreamHub.stepsFor(workId),liveDispatches:liveStreamHub.dispatchesFor(workId),power:options.powerStatus?.(),...(currentReserve!==undefined?{reservePercent:currentReserve}:{}),...(options.setReservePercent?{reserveEditable:true}:{}),...(options.mainRoutes?{mainRoutesEnabled:true}:{}),localModel:service.localModelState,reminders:await service.memoryReminders(workId),diary:await service.latestDiary(workId),
       ...(status.main.routedContext?{routedContext:{...status.main.routedContext,
         turns:status.main.routedContext.turns.map(turn=>({...turn,sourceConversationId:service.inbox.conversationForWork(turn.sourceWorkId??status.main.routedContext!.source.workId).id})),
         sourceConversationId:service.inbox.conversationForWork(status.main.routedContext.source.workId).id}}:{}),
@@ -435,6 +435,8 @@ export async function serveMainWeb(options:Options){
           if(!res.write(`event: delta\ndata: ${JSON.stringify(ev)}\n\n`))res.end();
         }else if(ev.kind==='steps'){
           if(!res.write(`event: steps\ndata: ${JSON.stringify(ev.steps)}\n\n`))res.end();
+        }else if(ev.kind==='dispatch'){
+          if(!res.write(`event: dispatch\ndata: ${JSON.stringify(ev.jobs)}\n\n`))res.end();
         }
       });
       const timer=setInterval(()=>{if(session.expires<=Date.now())res.end();else if(!res.write(': keepalive\n\n'))res.end();},20000);timer.unref();

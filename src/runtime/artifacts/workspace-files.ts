@@ -48,6 +48,7 @@ export class WorkspaceFiles {
   private review:WriteReview|undefined;
   private seq=0;
   private turn='';
+  private consecutiveFailures=0;
   constructor(authority:WorkAuthority,journal:MainJournal,binding:Binding,scope:WorkspaceScope,stateDirectory:string,execute:typeof runCheck=runCheck){
     this.authority=authority;this.journal=journal;this.binding={...binding};this.execute=execute;
     this.checksDirectory=join(stateDirectory,'checks');this.backupDirectory=join(stateDirectory,'.file-history');
@@ -324,7 +325,12 @@ export class WorkspaceFiles {
     const notWritten=changes.map(c=>c.path);
     // (c) Checks on a temporary copy of the workspace with the new content.
     const checked=await this.runChecks(changes,o.signal);
-    if(checked)return {written:[],notWritten,check:checked};
+    if(checked){
+      this.consecutiveFailures++;
+      const escalate=this.consecutiveFailures>=2?{escalationRecommended:true,consecutiveFailures:this.consecutiveFailures,
+        escalationHint:`工作區寫入檢查已連續失敗 ${this.consecutiveFailures} 次；建議立即改派雲端代理（Codex / Gemini / Claude）或開啟跨廠討論，不要原地重複硬試。`}:{};
+      return {written:[],notWritten,check:checked,...escalate};
+    }
     // (d) Review of exactly this result.
     let review:Record<string,unknown>|undefined;
     if(this.review){
@@ -336,7 +342,12 @@ export class WorkspaceFiles {
       });
       const outcome=await this.review({changes:reviewChanges,checks:this.scope.checks.map(p=>p.id),
         ...(o.note!==undefined?{note:o.note}:{}),...(o.sources?.length?{sources:o.sources}:{}),drafter:o.drafter,currentHash:path=>this.hashAt(path),signal:o.signal});
-      if(!outcome.ok)return {written:[],notWritten,review:outcome.review};
+      if(!outcome.ok){
+        this.consecutiveFailures++;
+        const escalate=this.consecutiveFailures>=2?{escalationRecommended:true,consecutiveFailures:this.consecutiveFailures,
+          escalationHint:`跨廠審查已連續退回 ${this.consecutiveFailures} 次；建議改派更強的雲端代理或開啟多模型討論釐清硬傷。`}:{};
+        return {written:[],notWritten,review:outcome.review,...escalate};
+      }
       review=outcome.review;
     }
     // (e) Write, under the authority's writer fence, after comparing each file again (a review can take minutes).
@@ -359,6 +370,7 @@ export class WorkspaceFiles {
       }
     });
     if(written.length){
+      this.consecutiveFailures=0;
       this.journal.put('workspace-write:'+this.binding.workId+':'+stamp,{binding:{...this.binding},at,drafter:o.drafter,...(this.turn?{requestId:this.turn}:{}),files:written,review:review??null} satisfies WriteRecord);
       for(const file of written)this.remember(file.path,file.sha256);
     }

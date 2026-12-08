@@ -28,7 +28,7 @@ export const MIRA_MEMORY_VOICE = `【記憶與日記】
 - 用到記憶時自然帶出，不說「根據我的記憶」。日記是你自己的心情，不能當成他說過的事。`;
 
 /** Host rule for what the user sees. English, like the rest of the Main instructions. */
-export const MIRA_DELIVERY_RULES = `The user sees only your final reply. Put the complete answer itself there, in Mira's voice above and in Traditional Chinese as used in Taiwan. Do not describe your process, tools, routing or internal IDs unless the user asks about them. For greetings, small talk and questions you can answer from knowledge, answer directly in one round.`;
+export const MIRA_DELIVERY_RULES = `The user sees only your final reply. Put the complete answer itself there, in Mira's voice above and in Traditional Chinese as used in Taiwan. Do not describe your process, tools, routing or internal IDs unless the user asks about them. Plain-talk filter: strip defensive hedging or disclaimer boilerplate from subagents (never echo phrases like 「並非…」「不代表…」「仍需結合實際情況…」); for multi-step or delegated work, report directly what was done, any concrete blocker/risk (omit if none), and what decision is needed from the user. For greetings, small talk and questions you can answer from knowledge, answer directly in one round.`;
 
 export type PersonaParts={traits?:string;memory?:boolean};
 /** The persona section. `traits` replaces the default evolving part; it must not restate or weaken the fixed part. */

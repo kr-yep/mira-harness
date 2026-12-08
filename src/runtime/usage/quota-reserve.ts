@@ -5,7 +5,20 @@ import type {ProviderUsageMonitor,ProviderUsageSnapshot,ProviderUsageAdmissionSn
  * This is a spending boundary: the owner sets the reserve in the host config (quotaReservePercent, owner 2026-12-02);
  * it is never adapted automatically. */
 export const DEFAULT_MAX_USED_PERCENT=80;
+export const DEFAULT_CONSERVE_BAND_PERCENT=20;
+export type QuotaEcoTier='abundant'|'conserve'|'reserved';
 export type ReserveDecision={ok:true;route:QuotaRoute;windows:{id:string;usedPercent:number}[]}|{ok:false;route:QuotaRoute;reason:string};
+
+/** Three-tier quota posture:
+ * - 'reserved': at or above maxUsedPercent (or unobservable) — hard stop.
+ * - 'conserve': within conserveBandPercent of the reserve wall — prefer abundant/local routes for routine work.
+ * - 'abundant': ample quota headroom. */
+export function quotaEcoTier(decision:ReserveDecision,maxUsedPercent=DEFAULT_MAX_USED_PERCENT,conserveBandPercent=DEFAULT_CONSERVE_BAND_PERCENT):QuotaEcoTier{
+  if(!decision.ok||!decision.windows.length)return 'reserved';
+  const worstUsed=Math.max(...decision.windows.map(w=>w.usedPercent));
+  const conserveAt=Math.max(0,maxUsedPercent-conserveBandPercent);
+  return worstUsed>=conserveAt?'conserve':'abundant';
+}
 
 export function reserveDecision(snapshot:ProviderUsageAdmissionSnapshot,route:QuotaRoute,maxUsedPercent=DEFAULT_MAX_USED_PERCENT):ReserveDecision{
   if(!Number.isFinite(maxUsedPercent)||maxUsedPercent<=0||maxUsedPercent>100)throw Error('invalid-quota-reserve');

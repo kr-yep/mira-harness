@@ -6,16 +6,30 @@ export type LiveStep = Readonly<{
   status: 'pending' | 'in_progress' | 'done' | 'failed';
 }>;
 
+export type LiveDispatchJob = Readonly<{
+  id: string;
+  route: string;
+  model: string;
+  role: string;
+  state: 'running' | 'completed' | 'failed';
+  reason?: string;
+  ecoTier?: string;
+  startedAt: number;
+  finishedAt?: number;
+}>;
+
 export type LiveEvent =
   | Readonly<{ kind: 'delta'; channel: 'text' | 'thinking'; text: string; workId?: string; reset?: boolean }>
   | Readonly<{ kind: 'delta-done'; workId?: string }>
-  | Readonly<{ kind: 'steps'; workId: string; steps: readonly LiveStep[] }>;
+  | Readonly<{ kind: 'steps'; workId: string; steps: readonly LiveStep[] }>
+  | Readonly<{ kind: 'dispatch'; workId: string; jobs: readonly LiveDispatchJob[] }>;
 
 type Listener = (event: LiveEvent) => void;
 
 class LiveStreamHub {
   private readonly listeners = new Set<Listener>();
   private readonly latestSteps = new Map<string, readonly LiveStep[]>();
+  private readonly latestDispatches = new Map<string, LiveDispatchJob[]>();
 
   subscribe(listener: Listener): () => void {
     this.listeners.add(listener);
@@ -30,6 +44,20 @@ class LiveStreamHub {
     for (const listener of this.listeners) {
       try { listener(event); } catch { /* listener failure must never break inference */ }
     }
+  }
+
+  recordDispatch(workId: string, job: LiveDispatchJob): void {
+    const list = [...(this.latestDispatches.get(workId) ?? [])];
+    const idx = list.findIndex(item => item.id === job.id);
+    if (idx >= 0) list[idx] = job;
+    else list.push(job);
+    const trimmed = list.slice(-8);
+    this.latestDispatches.set(workId, trimmed);
+    this.emit({ kind: 'dispatch', workId, jobs: trimmed });
+  }
+
+  dispatchesFor(workId: string): readonly LiveDispatchJob[] {
+    return this.latestDispatches.get(workId) ?? [];
   }
 
   stepsFor(workId: string): readonly LiveStep[] {

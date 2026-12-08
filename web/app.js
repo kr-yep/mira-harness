@@ -55,7 +55,7 @@ Object.assign(errors,{
   'rerun-source-unfinished-or-routed':'這則訊息還沒結束，或已轉交到其他對話，請到轉交後的對話查看。',
   'work-transition-in-progress':'Mira 正在更新這項工作，請稍候再試。',
   'service-state-changed':'狀態剛有變動；這次沒有開始新的工作，草稿仍保留。'});
-const inputFiles=createInputFiles({document,api,context:()=>[sessionEpoch,current?.workId,selectedConversation],storage:localStorage,uuid:()=>crypto.randomUUID(),onError:message=>error(message)});
+const inputFiles=createInputFiles({document,api,context:()=>[sessionEpoch,current?.workId,selectedConversation],storage:localStorage,uuid:()=>crypto.randomUUID(),onError:message=>error(message),onImageFiles:files=>attachImageFiles(files)});
 function error(message){$('error').textContent=message;$('error').hidden=!message;}
 function notice(message){$('notice').textContent=message;$('notice').hidden=!message;}
 /** Upcoming schedule items from personal memory on the welcome page (Mira cannot message the owner at a set time). */
@@ -510,8 +510,12 @@ function renderResources(resources,state){
     const subRows=[];
     for(const row of rows){
       const line=node('div','','quota-row');
-      const head=node('p','','quota-head');head.append(node('span',row.label,'quota-name'),
-        node('span',row.used===null?'讀不到':'剩 '+Math.round(100-row.used)+'%'+(row.resetsAt?'，'+untilText(row.resetsAt):''),'quota-value'));
+      const head=node('p','','quota-head');
+      const nameEl=node('span',row.label,'quota-name');
+      const valEl=node('span',row.used===null?'讀不到':'剩 '+Math.round(100-row.used)+'%'+(row.resetsAt?'，'+untilText(row.resetsAt):''),'quota-value');
+      const conserving=row.used!==null&&row.used>=Math.max(0,100-reserve-20)&&row.used<100-reserve;
+      if(conserving)valEl.append(node('span','省電','eco-badge'));
+      head.append(nameEl,valEl);
       const b=bar(row.used,reserve,row.stale);
       subRows.push({used:row.used,bar:b});
       line.append(head,b);
@@ -588,6 +592,32 @@ function renderAttention(region,state){
   }
   if(stopped)part.append(node('p','上一輪停在一半，要先在你的電腦上看看做到哪裡。'));
   region.append(part);
+}
+function renderLiveDispatch(jobs,workers){
+  const box=$('live-dispatch');if(!box)return;
+  const merged=[];const seen=new Set();
+  for(const w of Array.isArray(workers)?workers:[]){
+    if(!['running','pending'].includes(w.state))continue;
+    seen.add(w.id);
+    merged.push({id:w.id,route:w.route??w.pool??'worker',model:w.requestedModel??w.reportedModel??'',role:w.role??'子代理',state:'running'});
+  }
+  for(const j of Array.isArray(jobs)?jobs:[]){
+    if(seen.has(j.id))continue;
+    merged.push(j);
+  }
+  const activeOrRecent=merged.filter(j=>j.state==='running'||(j.finishedAt&&Date.now()-j.finishedAt<120000));
+  if(!activeOrRecent.length){box.hidden=true;box.replaceChildren();return;}
+  box.replaceChildren();box.hidden=false;
+  box.append(node('p','即時派工看板','live-steps-title'));
+  const cards=node('div','','dispatch-cards');
+  const badge={running:'執行中',completed:'已完成',failed:'失敗'};
+  for(const j of activeOrRecent.slice(-6)){
+    const card=node('span','','dispatch-card dispatch-'+(j.state??'running'));
+    const label=`${j.role||'工單'} · ${j.route}${j.model?'（'+j.model.split('/').pop()+'）':''} · ${badge[j.state]??j.state}${j.reason?'：'+j.reason:''}`;
+    card.textContent=label;
+    cards.append(card);
+  }
+  box.append(cards);
 }
 function renderLiveSteps(steps){
   const box=$('live-steps');if(!box)return;
@@ -871,7 +901,7 @@ const readState=coalescedRead(readContext,refreshOnce);
 function refresh(){if(!csrf||!current)return Promise.resolve();return readState();}
 async function refreshOnce(owns){
   const issued=modesEpoch+1;
-  const state=await api('state',undefined,false,owns);if(!owns())return;current=state;inputFiles.update(state.inputFiles);renderResources(state.resources,state);renderLiveSteps(state.liveSteps);renderModes(state,issued);
+  const state=await api('state',undefined,false,owns);if(!owns())return;current=state;inputFiles.update(state.inputFiles);renderResources(state.resources,state);renderLiveDispatch(state.liveDispatches,state.workers);renderLiveSteps(state.liveSteps);renderModes(state,issued);
   observeSearchSource(state.sourceCursor);
   const settled=state.inputs.filter(item=>!['queued','running'].includes(item.state)).length;
   if(memoryOpen&&lastSettled!==undefined&&settled!==lastSettled&&$('memory-detail').hidden)void browseMemory();
@@ -906,7 +936,7 @@ async function connected(){
   const epoch=sessionEpoch,issued=modesEpoch+1;let state;
   try{state=await api('state');}catch(e){if(e.code!=='conversation-not-found'||!selectedConversation)throw e;
     selectedConversation='';localStorage.removeItem('mira-conversation');state=await api('state');}
-  if(epoch!==sessionEpoch)return;current=state;renderResources(state.resources,state);renderLiveSteps(state.liveSteps);renderModes(state,issued);renderRoutedContext(state.routedContext);storageKey='mira-pending:'+state.workId;
+  if(epoch!==sessionEpoch)return;current=state;renderResources(state.resources,state);renderLiveDispatch(state.liveDispatches,state.workers);renderLiveSteps(state.liveSteps);renderModes(state,issued);renderRoutedContext(state.routedContext);storageKey='mira-pending:'+state.workId;
   selectedConversation=state.conversationId??'';inputFiles.bind(state);
   try{pending=JSON.parse(localStorage.getItem(storageKey)??'null')??undefined;}catch{pending=undefined;}
   rerunOf=pending?.rerunOf??localStorage.getItem('mira-rerun:'+state.workId)??undefined;
@@ -939,6 +969,10 @@ async function connected(){
   events.addEventListener('steps',event=>{
     if(epoch!==sessionEpoch||sourceConversation!==selectedConversation)return;
     try{renderLiveSteps(JSON.parse(event.data));}catch{}
+  });
+  events.addEventListener('dispatch',event=>{
+    if(epoch!==sessionEpoch||sourceConversation!==selectedConversation)return;
+    try{renderLiveDispatch(JSON.parse(event.data),current?.workers);}catch{}
   });
   events.onopen=()=>{if(epoch===sessionEpoch&&sourceConversation===selectedConversation){$('connection').textContent='已連線';pollRefresh();if(readSwitch()&&current?.mainRoutesEnabled)void loadMainRoutes(true);}};events.onerror=()=>{allowRouteFollow=false;if(epoch===sessionEpoch&&sourceConversation===selectedConversation)disconnected();};
   await refresh();
@@ -1283,7 +1317,7 @@ async function readFileAsBase64(file){
   return btoa(bin);
 }
 async function attachImageFiles(fileList){
-  const files=[...fileList].filter(f=>/^image\/(png|jpeg|webp)$/i.test(f.type));
+  const files=[...fileList].filter(f=>/^image\/(png|jpeg|webp)$/i.test(f.type)||/\.(png|jpe?g|webp)$/i.test(f.name||''));
   if(!files.length)return;
   if(pastedImages.length+files.length>4){error('每則訊息最多附加 4 張圖片。');return;}
   for(const file of files){
@@ -1302,13 +1336,6 @@ $('message').addEventListener('paste',event=>{
   if(!files.length)return;
   event.preventDefault();void attachImageFiles(files);
 });
-if($('attach-image')&&$('image-picker')){
-  $('attach-image').onclick=()=>$('image-picker').click();
-  $('image-picker').onchange=event=>{
-    const files=event.target.files;if(files?.length)void attachImageFiles(files);
-    event.target.value='';
-  };
-}
 
 const memoryLabels={active:'使用中',candidate:'待確認',retracted:'已撤回',preference:'偏好',policy:'規範',fact:'事實',decision:'決定',hypothesis:'假設',
   'user-statement':'你說的','source-observation':'來源觀察','assistant-inference':'Mira 記的',reported:'已記錄陳述，未獨立查證','source-checked':'已確認引文來源',

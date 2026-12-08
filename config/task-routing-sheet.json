@@ -1,0 +1,67 @@
+{
+  "schemaVersion": 1,
+  "updatedAt": "2026-12-09",
+  "note": "Loose-leaf task routing sheet: swap models or route preferences here without editing workflow docs. OpenRouter is used only when explicitly configured; never automatic paid fallback.",
+  "ecoPolicy": {
+    "conserveBandPercent": 20,
+    "rule": "When a subscription vendor enters 'conserve' (remaining within reserve+20%), prefer abundant routes or local/configured-eco routes for routine work and save the conserving vendor for high-stakes review or hard tasks."
+  },
+  "tasks": [
+    {
+      "id": "chat-quick",
+      "label": "日常問答與簡短整理",
+      "primary": "local",
+      "ecoFallback": "local",
+      "escalation": "pi-agent",
+      "review": "none"
+    },
+    {
+      "id": "vision-local",
+      "label": "截圖與圖片解讀",
+      "primary": "local",
+      "ecoFallback": "local",
+      "escalation": "claude-agent",
+      "review": "none"
+    },
+    {
+      "id": "single-file-edit",
+      "label": "單檔小修與筆記更新",
+      "primary": "local",
+      "ecoFallback": "local",
+      "escalation": "pi-agent",
+      "review": "cross-vendor-standard"
+    },
+    {
+      "id": "bulk-extract",
+      "label": "大量資料抽取、分類、長文初稿",
+      "primary": "local",
+      "ecoFallback": "openrouter",
+      "escalation": "agy",
+      "review": "none"
+    },
+    {
+      "id": "creative-writing",
+      "label": "創意企劃、腳本與長文潤稿",
+      "primary": "agy",
+      "ecoFallback": "openrouter",
+      "escalation": "claude-agent",
+      "review": "cross-vendor-standard"
+    },
+    {
+      "id": "multi-file-code",
+      "label": "跨檔寫程式、除錯、跑測試",
+      "primary": "pi-agent",
+      "ecoFallback": "agy",
+      "escalation": "claude-agent",
+      "review": "cross-vendor-standard"
+    },
+    {
+      "id": "high-stakes-review",
+      "label": "高風險決策、架構審查、安全與金錢核對",
+      "primary": "cross-vendor-top",
+      "ecoFallback": "cross-vendor-standard",
+      "escalation": "discussion",
+      "review": "cross-vendor-top"
+    }
+  ]
+}

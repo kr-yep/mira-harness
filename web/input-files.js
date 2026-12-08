@@ -11,8 +11,10 @@ export function matchesAttachmentReceipt(pending,item){
  return /^[a-f0-9]{64}$/.test(manifest?.hash??'')&&manifest.items?.length===selected.length&&
   selected.every((file,index)=>file.uploadId===manifest.items[index].uploadId&&file.sha256===manifest.items[index].sha256);
 }
-export function createInputFiles({document,api,context,storage,uuid,onError,onChange}){
+export function createInputFiles({document,api,context,storage,uuid,onError,onChange,onImageFiles}){
  const $=id=>document.getElementById(id),rows=new Map();let key='',selected=[],uploads=[],operations={},epoch=0,request=0,listRequest=0,locked=false,mutating=false,policy={};
+ const IMAGE_EXTS=['.png','.jpg','.jpeg','.webp'];
+ const isImageFile=file=>/^image\/(png|jpeg|webp)$/i.test(file?.type||'')||IMAGE_EXTS.includes('.'+String(file?.name||'').split('.').pop().toLowerCase());
  const node=(tag,text)=>{const n=document.createElement(tag);n.textContent=text;return n;};
  const control=(text,fn,disabled=false)=>{const n=node('button',text);n.type='button';n.disabled=disabled;n.onclick=fn;return n;};
  const token=()=>JSON.stringify([epoch,context()]);
@@ -21,14 +23,15 @@ export function createInputFiles({document,api,context,storage,uuid,onError,onCh
  const blocked=()=>locked||mutating||uploads.length>0;
  const selectable=file=>file&&['draft','accepted'].includes(file.status)&&!file.withdrawalPending&&!operations[file.uploadId];
  const filePolicy=name=>name.toLowerCase().endsWith('.pdf')?policy.documents:policy;
- const extensions=()=>[...(policy.allowedExtensions??[]),...(policy.documents?.allowedExtensions??[])];
+ const extensions=()=>[...(policy.allowedExtensions??[]),...(policy.documents?.allowedExtensions??[]),...(onImageFiles?IMAGE_EXTS:[])];
  const rejectedUpload=new Set(['invalid-json','invalid-file-draft-query','invalid-file-id','invalid-input-file-envelope','invalid-input-file-base64','invalid-input-file-name','invalid-input-file-media-type','unsupported-input-file-format','input-file-not-utf8-text','input-file-not-pdf-header','input-files-not-enabled','input-file-too-large','input-too-large']);
  function render(){
-  $('input-file-picker').disabled=!policy.enabled||locked||mutating;
+  $('input-file-picker').disabled=(!policy.enabled&&!onImageFiles)||locked||mutating;
   $('input-file-picker').accept=extensions().join(',');
   const size=bytes=>bytes>=1024*1024?`${Math.round(bytes/1024/1024*10)/10} MB`:`${Math.round(bytes/1024)} KB`;
-  if($('input-file-label'))$('input-file-label').textContent=policy.documents?'選擇 PDF 或文字檔':'選擇文字檔';
-  $('input-file-policy').textContent=policy.enabled?`${policy.documents?`PDF（每檔 ${size(policy.documents.maxBytes)} 內）、`:''}文字檔 ${(policy.allowedExtensions??[]).join('、')}（每檔 ${size(policy.maxBytes)} 內）。選檔後先保存，按「送出」才交給 Mira。${policy.documents?'PDF 由本機 Docling 解析。':'這段對話僅接受文字檔；可另開支援 PDF 的對話。'}`:'目前還不能加入檔案。';
+  if($('input-file-label'))$('input-file-label').textContent=onImageFiles?(policy.documents?'選擇檔案（PDF、文字檔或圖片）':'選擇文字檔或圖片'):(policy.documents?'選擇 PDF 或文字檔':'選擇文字檔');
+  const imgHint=onImageFiles?'圖片 .png、.jpg、.webp（每張 4 MB 內，亦可直接 Ctrl+V 貼上）。':'';
+  $('input-file-policy').textContent=policy.enabled?`${policy.documents?`PDF（每檔 ${size(policy.documents.maxBytes)} 內）、`:''}文字檔 ${(policy.allowedExtensions??[]).join('、')}（每檔 ${size(policy.maxBytes)} 內）${imgHint?'、'+imgHint:'。'}選檔後先保存，按「送出」才交給 Mira。${policy.documents?'PDF 由本機 Docling 解析。':'這段對話僅接受文字檔與圖片；可另開支援 PDF 的對話。'}`:(imgHint||'目前還不能加入檔案。');
   const list=$('input-file-list');list.replaceChildren();
   for(const upload of uploads){const row=node('div',`${upload.name}（${upload.size} bytes）${upload.file?'上傳結果尚待確認':'請重新選取原檔'}`);row.className='input-file';
    if(upload.file)row.append(control('重試上傳',()=>uploadOne(upload),locked||mutating));row.append(control('檢查保存結果',()=>reload().catch(e=>onError(e.message)),locked||mutating));list.append(row);}
@@ -60,7 +63,9 @@ export function createInputFiles({document,api,context,storage,uuid,onError,onCh
   }catch(e){if(owner===token()){const rejected=!sent||rejectedUpload.has(e.code);if(rejected){uploads=uploads.filter(item=>item!==upload);save();}onError((!rejected?'檔案未確認保存；文字沒有送出。':'檔案格式或內容不符合要求，未保存。')+e.message);}}finally{if(owner===token()){mutating=false;render();}}
  }
  async function choose(){if(locked||mutating)return;const owner=token(),files=Array.from($('input-file-picker').files??[]);$('input-file-picker').value='';
-  for(const file of files){if(owner!==token())return;const ext='.'+file.name.split('.').pop().toLowerCase(),format=filePolicy(file.name);if(!policy.enabled||!extensions().includes(ext)||!format||file.size>format.maxBytes){onError('請選取此對話允許的檔案格式與大小。');continue;}
+  const imgFiles=onImageFiles?files.filter(isImageFile):[],docFiles=onImageFiles?files.filter(f=>!isImageFile(f)):files;
+  if(imgFiles.length)await onImageFiles(imgFiles);
+  for(const file of docFiles){if(owner!==token())return;const ext='.'+file.name.split('.').pop().toLowerCase(),format=filePolicy(file.name);if(!policy.enabled||!extensions().includes(ext)||!format||file.size>format.maxBytes){onError('請選取此對話允許的檔案格式與大小。');continue;}
    let upload=uploads.find(item=>!item.file&&item.name===file.name&&item.size===file.size);
    if(!upload){upload={clientUploadId:uuid(),name:file.name,size:file.size};uploads.push(upload);}upload.file=file;if(!save()){uploads=uploads.filter(item=>item!==upload);render();return;}await uploadOne(upload);}
   render();

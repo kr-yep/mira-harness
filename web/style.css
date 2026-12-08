@@ -137,6 +137,13 @@ summary::after{content:"";width:6px;height:6px;border-right:1.5px solid currentC
 .escalate-box span{font-size:12px;color:var(--muted);margin-right:4px}
 .live-steps{margin:0 0 8px;padding:8px 12px;border:1px solid var(--line);border-radius:8px;background:var(--surface);font-size:13px}
 .live-steps[hidden]{display:none}
+.live-dispatch{margin:0 0 8px;padding:8px 12px;border:1px solid var(--line);border-radius:8px;background:var(--surface);font-size:12px}
+.live-dispatch[hidden]{display:none}
+.dispatch-cards{display:flex;flex-wrap:wrap;gap:6px;margin-top:4px}
+.dispatch-card{display:inline-flex;align-items:center;gap:6px;padding:4px 8px;border:1px solid var(--line);border-radius:6px;background:var(--sunken)}
+.dispatch-running{border-color:var(--accent);color:var(--accent-strong)}
+.dispatch-failed{border-color:var(--warn);color:var(--warn)}
+.eco-badge{display:inline-block;margin-left:6px;padding:0 5px;border-radius:4px;font-size:11px;font-weight:600;background:var(--accent-soft);color:var(--accent-strong)}
 .live-steps-title{margin:0 0 6px;font-size:12px;font-weight:700;color:var(--muted)}
 .live-steps ul{list-style:none;margin:0;padding:0;display:grid;gap:4px}
 .live-step{display:flex;align-items:baseline;gap:8px}
