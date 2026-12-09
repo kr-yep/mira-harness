@@ -1,8 +1,7 @@
-import {constants,closeSync,copyFileSync,fchmodSync,fstatSync,lstatSync,mkdirSync,mkdtempSync,openSync,opendirSync,
-  readSync,renameSync,rmdirSync,unlinkSync,writeFileSync,type Stats} from 'node:fs';
+import {appendFileSync,cpSync,lstatSync,mkdirSync,mkdtempSync,opendirSync,readFileSync,renameSync,rmSync,
+  unlinkSync,writeFileSync,type Stats} from 'node:fs';
 import {dirname,isAbsolute,join,parse,relative,resolve,sep} from 'node:path';
 import {randomUUID} from 'node:crypto';
-import {Script,createContext} from 'node:vm';
 import {Type} from 'typebox';
 import {defineExtension,defineTool} from '@earendil-works/pi-durable';
 import {applyReplacements,type Replacement} from '../artifacts/exact-edits.ts';
@@ -30,11 +29,8 @@ export type MachineToolsOptions={
 const MAX_FILE=1024*1024, PAGE_BYTES=32768, SEARCH_BYTES=48*1024, MAX_VISITED=4096, MAX_SCANNED=16*MAX_FILE;
 const auditName='permission-audit.jsonl';
 const textDecoder=new TextDecoder('utf-8',{fatal:true,ignoreBOM:true});
-const pathKey=(path:string)=>process.platform==='win32'?path.toLowerCase():path;
 const errno=(error:unknown)=>(error as NodeJS.ErrnoException)?.code;
 const refusal=(code:string):never=>{throw Error(code);};
-const sameFile=(a:Stats,b:Stats)=>a.dev===b.dev&&a.ino===b.ino&&a.birthtimeMs===b.birthtimeMs&&
-  a.size===b.size&&a.mtimeMs===b.mtimeMs&&a.ctimeMs===b.ctimeMs&&a.mode===b.mode&&a.nlink===b.nlink;
 
 function auditRow(line:string,workId:string):PermissionAuditEntry|undefined {
   try{
@@ -46,33 +42,11 @@ function auditRow(line:string,workId:string):PermissionAuditEntry|undefined {
   }catch{/* Ignore malformed and incomplete lines. */}
 }
 
-/** Read from the tail so a state refresh does not load the entire append-only log. */
 export function readPermissionAudit(auditFile:string,workId:string,limit=20):PermissionAuditEntry[] {
   if(!Number.isSafeInteger(limit)||limit<=0)return [];
-  let fd:number;
-  try{fd=openSync(auditFile,'r');}catch(error){if(errno(error)==='ENOENT')return [];throw error;}
-  try{
-    const found:PermissionAuditEntry[]=[],block=Buffer.alloc(8192);
-    let end=fstatSync(fd).size,tail=Buffer.alloc(0);
-    while(end>0){
-      const start=Math.max(0,end-block.length);
-      const size=readSync(fd,block,0,end-start,start);
-      const chunk=Buffer.concat([block.subarray(0,size),tail]);
-      let lineEnd=chunk.length;
-      for(let i=chunk.length-1;i>=0;i--){
-        if(chunk[i]!==10)continue;
-        const entry=auditRow(chunk.subarray(i+1,lineEnd).toString('utf8'),workId);
-        if(entry)found.push(entry);
-        if(found.length===limit)return found.reverse();
-        lineEnd=i;
-      }
-      tail=chunk.subarray(0,lineEnd);
-      end=start;
-    }
-    const first=auditRow(tail.toString('utf8'),workId);
-    if(first)found.push(first);
-    return found.reverse();
-  }finally{closeSync(fd);}
+  let content:string;
+  try{content=readFileSync(auditFile,'utf8');}catch(error){if(errno(error)==='ENOENT')return [];throw error;}
+  return content.split('\n').map(line=>auditRow(line,workId)).filter(entry=>entry!==undefined).slice(-limit);
 }
 
 function pathTarget(path:string,policy:PermissionPolicy) {
@@ -83,25 +57,10 @@ function pathTarget(path:string,policy:PermissionPolicy) {
   return {path:destination,stat:lstatSync(root+leaf,{throwIfNoEntry:false})};
 }
 
-function fileBytes(path:string,stat:Stats|undefined) {
-  if(!stat?.isFile()||stat.nlink!==1)return refusal('not-regular-file');
-  if(stat.size>MAX_FILE)return refusal('file-too-large');
-  const fd=openSync(path,constants.O_RDONLY|(constants.O_NOFOLLOW??0)|(constants.O_NONBLOCK??0));
-  try{
-    if(!sameFile(stat,fstatSync(fd)))return refusal('path-changed');
-    const bytes=Buffer.alloc(stat.size+1);
-    let size=0;
-    while(size<bytes.length){
-      const count=readSync(fd,bytes,size,bytes.length-size,null);
-      if(!count)break;
-      size+=count;
-    }
-    if(size!==stat.size||!sameFile(stat,fstatSync(fd)))return refusal('path-changed');
-    return bytes.subarray(0,size);
-  }finally{closeSync(fd);}
-}
 function textFile(path:string,stat:Stats|undefined) {
-  const bytes=fileBytes(path,stat);
+  if(!stat?.isFile())return refusal('not-regular-file');
+  if(stat.size>MAX_FILE)return refusal('file-too-large');
+  const bytes=readFileSync(path);
   if(bytes.includes(0))return refusal('binary-file');
   try{return {bytes,text:textDecoder.decode(bytes)};}catch{return refusal('binary-file');}
 }
@@ -161,9 +120,6 @@ function matchingLines(text:string,pattern:RegExp|string,limit:number,caseSensit
   }
   return matches;
 }
-// The same scanner runs with a deadline when a model supplies a regular expression.
-const regexSearch=new Script('('+matchingLines.toString()+')(text,pattern,limit,true)');
-
 function search(path:string,stat:Stats,args:{query:string;regex?:boolean;caseSensitive?:boolean;maxMatches?:number},
     canEnter:(path:string)=>boolean) {
   const limit=args.maxMatches??50;
@@ -172,29 +128,17 @@ function search(path:string,stat:Stats,args:{query:string;regex?:boolean;caseSen
     try{pattern=new RegExp(args.query,args.caseSensitive?'u':'iu');}
     catch{return refusal('invalid-regex');}
   }
-  const regexContext=pattern instanceof RegExp?createContext({pattern}):undefined;
-  let regexBudget=500;
   const matches:{path:string;line:number;text:string}[]=[];
   let scanned=0;
   const scan=(file:string,info:Stats|undefined)=>{
-    if(!info?.isFile()||info.nlink!==1||info.size>MAX_FILE)return true;
+    if(!info?.isFile()||info.size>MAX_FILE)return true;
     if(scanned+info.size>MAX_SCANNED)return false;
     scanned+=info.size;
     let text:string;
     try{text=textFile(file,info).text;}
     catch(error){if(stat.isDirectory()||(error as Error).message==='binary-file')return true;throw error;}
     const remaining=limit-matches.length+1;
-    let found:ReturnType<typeof matchingLines>;
-    if(regexContext){
-      const timeLeft=Math.floor(regexBudget);
-      if(timeLeft<1)return refusal('regex-timeout');
-      Object.assign(regexContext,{text,limit:remaining});
-      const started=performance.now();
-      try{found=regexSearch.runInContext(regexContext,{timeout:Math.min(100,timeLeft)});}
-      catch(error){if(errno(error)==='ERR_SCRIPT_EXECUTION_TIMEOUT')return refusal('regex-timeout');throw error;}
-      finally{regexBudget-=performance.now()-started;}
-    }else found=matchingLines(text,pattern,remaining,args.caseSensitive===true);
-    for(const match of found)matches.push({path:file,...match});
+    for(const match of matchingLines(text,pattern,remaining,args.caseSensitive===true))matches.push({path:file,...match});
     return matches.length<=limit;
   };
   const truncated=stat.isDirectory()?walk(path,(file,kind)=>{
@@ -221,81 +165,49 @@ function backupLocation(stateDirectory:string,path:string) {
   return backup;
 }
 
-function replaceFile(path:string,content:Buffer,stat:Stats) {
+function replaceFile(path:string,content:Buffer) {
   const temp=join(dirname(path),'.mira-write-'+randomUUID()+'.tmp');
-  const fd=openSync(temp,'wx',stat.mode);
+  let written=false;
   try{
-    try{
-      writeFileSync(fd,content,{flush:true});
-      fchmodSync(fd,stat.mode);
-    }finally{closeSync(fd);}
-    if(!sameFile(stat,lstatSync(path)))return refusal('path-changed');
+    writeFileSync(temp,content,{flag:'wx',flush:true});
+    written=true;
     renameSync(temp,path);
-  }finally{
-    try{unlinkSync(temp);}catch(error){if(errno(error)!=='ENOENT')throw error;}
+  }catch(error){
+    if(written||errno(error)!=='EEXIST'){
+      try{unlinkSync(temp);}catch(cleanupError){if(errno(cleanupError)!=='ENOENT')throw cleanupError;}
+    }
+    throw error;
   }
 }
 
 function deletionTree(path:string,policy:PermissionPolicy) {
-  const tree:{path:string;stat:Stats}[]=[];
   const pending=[path];
+  let visited=0;
   while(pending.length){
     const target=pending.pop()!;
-    if(tree.length>=MAX_VISITED)return refusal('delete-too-many-entries');
+    if(++visited>MAX_VISITED)return refusal('delete-too-many-entries');
     if(classifyWrite(target,'delete',policy).tier==='L3')return refusal('delete-protected-entry');
     const stat=lstatSync(target);
-    if(!stat.isDirectory()&&(!stat.isFile()||stat.nlink!==1))return refusal('delete-unsupported-entry');
-    tree.push({path:target,stat});
+    if(!stat.isDirectory()&&!stat.isFile())return refusal('delete-unsupported-entry');
     if(stat.isDirectory()){
       const dir=opendirSync(target);
       try{for(let item=dir.readSync();item;item=dir.readSync()){
-        if(pending.length+tree.length>=MAX_VISITED)return refusal('delete-too-many-entries');
+        if(pending.length+visited>=MAX_VISITED)return refusal('delete-too-many-entries');
         pending.push(join(target,item.name));
       }}
       finally{dir.closeSync();}
     }
   }
-  return tree;
 }
 
-function verifyCopy(source:string,backup:string,stat:Stats) {
-  const sourceFd=openSync(source,'r');
-  try{
-    const backupFd=openSync(backup,'r');
-    try{
-      if(!sameFile(stat,fstatSync(sourceFd))||fstatSync(backupFd).size!==stat.size)return refusal('backup-verification-failed');
-      const left=Buffer.alloc(65536),right=Buffer.alloc(left.length);
-      for(let at=0;at<stat.size;){
-        const len=Math.min(left.length,stat.size-at);
-        const a=readSync(sourceFd,left,0,len,at),b=readSync(backupFd,right,0,len,at);
-        if(!a||a!==b||!left.subarray(0,a).equals(right.subarray(0,b)))return refusal('backup-verification-failed');
-      at+=a;
-      }
-      if(!sameFile(stat,fstatSync(sourceFd)))return refusal('path-changed');
-    }finally{closeSync(backupFd);}
-  }finally{closeSync(sourceFd);}
-}
-
-function moveToBackup(path:string,backup:string,tree:ReturnType<typeof deletionTree>) {
-  for(const item of tree)if(!sameFile(item.stat,lstatSync(item.path)))return refusal('path-changed');
+function moveToBackup(path:string,backup:string) {
   try{renameSync(path,backup);}
   catch(error){
     if(errno(error)!=='EXDEV')throw error;
-    for(const item of tree){
-      const target=join(backup,relative(path,item.path));
-      if(item.stat.isDirectory())mkdirSync(target,{mode:item.stat.mode});
-      else{
-        copyFileSync(item.path,target,constants.COPYFILE_EXCL);
-        verifyCopy(item.path,target,item.stat);
-      }
-    }
-    for(const item of tree)if(!sameFile(item.stat,lstatSync(item.path)))return refusal('path-changed');
-    for(const item of [...tree].reverse()){
-      if(item.stat.isDirectory())rmdirSync(item.path);
-      else unlinkSync(item.path);
-    }
+    cpSync(path,backup,{recursive:true,errorOnExist:true,force:false,verbatimSymlinks:true});
+    lstatSync(backup);
+    rmSync(path,{recursive:true,force:false});
   }
-  if(lstatSync(path,{throwIfNoEntry:false})||!lstatSync(backup,{throwIfNoEntry:false}))return refusal('backup-move-unverified');
 }
 
 function maskStrings(value:unknown,mask:(text:string)=>string):unknown {
@@ -326,18 +238,13 @@ export function machineToolsExtension(o:MachineToolsOptions) {
   async function audited(tool:ToolName,kind:ToolKind,target:string,operation:(attempt:Attempt)=>Result|Promise<Result>,cwd?:string,signal?:AbortSignal) {
     o.guard();
     const mode=o.getMode();
-    let entry:PermissionAuditEntry|undefined,auditFd:number|undefined,backupPath:string|undefined;
+    let entry:PermissionAuditEntry|undefined,backupPath:string|undefined;
     let result:Result;
     try{
       result=await operation({
         check(classification,action=kind){
           const {tier,reason}=classification,decision=decisionFor(tier,mode,action);
           entry={at:new Date().toISOString(),workId:o.workId,tool,tier,decision,mode,target,...(cwd!==undefined?{cwd}:{}),outcome:'error',reason};
-          if(auditFd===undefined){
-            const existing=lstatSync(auditFile,{throwIfNoEntry:false});
-            if(existing&&(!existing.isFile()||existing.nlink!==1))return refusal('audit-unavailable');
-            auditFd=openSync(auditFile,constants.O_WRONLY|constants.O_CREAT|constants.O_APPEND|(constants.O_NOFOLLOW??0),0o600);
-          }
           if(decision==='deny')return refusal('permission-denied');
           return decision;
         },
@@ -351,13 +258,14 @@ export function machineToolsExtension(o:MachineToolsOptions) {
       result={ok:false,error:code,...(code===message?{}:{message}),...(kind==='command'?{command:target,cwd}:{path:target}),
         ...(entry?{reason:entry.reason}:{}),...(backupPath?{backupPath}:{})};
     }
-    if(auditFd!==undefined){
+    if(entry){
       const outcome=result.ok?'success':result.timedOut||result.error==='timeout'?'timeout':
         result.aborted||result.error==='aborted'?'aborted':
         result.error==='permission-denied'||result.error==='denied'?'denied':
         result.error==='approval-unavailable'?'approval-unavailable':'error';
-      try{writeFileSync(auditFd,JSON.stringify({...entry,outcome,...(backupPath?{backupPath}:{})})+'\n');}
-      finally{closeSync(auditFd);}
+      const existing=lstatSync(auditFile,{throwIfNoEntry:false});
+      if(existing&&!existing.isFile())return refusal('audit-unavailable');
+      appendFileSync(auditFile,JSON.stringify({...entry,outcome,...(backupPath?{backupPath}:{})})+'\n',{mode:0o600});
     }
     const masked=(value:Result)=>o.maskText?maskStrings(value,o.maskText) as Result:value;
     const output=masked(result);
@@ -424,11 +332,8 @@ export function machineToolsExtension(o:MachineToolsOptions) {
       await approve({kind:'machine-write',title:'允許這次檔案寫入？',
         ...describeWriteApproval({targetPath:target.path,category:classification.category,op,editsCount:'edits' in data?data.edits.length:undefined}),
         detail:`${classification.reason}\n${target.path}\n${detail}`,scopeKey:'machine-write:'+target.path,signal});
-      const current=pathTarget(input,policy);
-      if(!current||pathKey(current.path)!==pathKey(target.path)||
-        (target.stat?(!current.stat||!sameFile(target.stat,current.stat)||!fileBytes(current.path,current.stat).equals(original!.bytes)):current.stat))
-        return refusal('path-changed');
-      if(decisionFor(classifyWrite(input,op,policy).tier,o.getMode(),'write')==='deny')return refusal('permission-denied');
+      if(decisionFor(classifyWrite(target.path,op,policy).tier,o.getMode(),'write')==='deny')return refusal('permission-denied');
+      if(original&&!lstatSync(target.path,{throwIfNoEntry:false})?.isFile())return refusal('not-regular-file');
     }
     if(!original){
       mkdirSync(dirname(target.path),{recursive:true});
@@ -438,7 +343,7 @@ export function machineToolsExtension(o:MachineToolsOptions) {
     const backupPath=backupLocation(stateDirectory,target.path);
     writeFileSync(backupPath,original.bytes,{flag:'wx',flush:true,mode:0o600});
     attempt.backup(backupPath);
-    replaceFile(target.path,content,target.stat!);
+    replaceFile(target.path,content);
     return {ok:true,path:target.path,...('edits' in data?{edits:data.edits.length}:{op}),backupPath};
   }
 
@@ -490,7 +395,6 @@ export function machineToolsExtension(o:MachineToolsOptions) {
         return audited('search_paths','read',args.path,attempt=>{
           const {path,stat}=readable(args.path,attempt);
           if(!stat.isDirectory()&&!stat.isFile())return refusal('not-file-or-directory');
-          if(stat.isFile()&&stat.nlink!==1)return refusal('not-regular-file');
           return search(path,stat,args,canRead);
         });
       },
@@ -524,14 +428,12 @@ export function machineToolsExtension(o:MachineToolsOptions) {
             await approve({kind:'machine-delete',title:'允許把這個項目移到備份？',
               ...describeDeleteApproval({targetPath:target.path,category:classification.category}),
               detail:`${classification.reason}\n${target.path}`,signal:context.abortSignal});
-            const current=pathTarget(args.path,policy);
-            if(!current?.stat||pathKey(current.path)!==pathKey(target.path)||!sameFile(target.stat,current.stat))return refusal('path-changed');
-            if(decisionFor(classifyWrite(args.path,'delete',policy).tier,o.getMode(),'write')==='deny')return refusal('permission-denied');
+            if(decisionFor(classifyWrite(target.path,'delete',policy).tier,o.getMode(),'write')==='deny')return refusal('permission-denied');
           }
-          const tree=deletionTree(target.path,policy);
+          deletionTree(target.path,policy);
           const backupPath=backupLocation(stateDirectory,target.path);
           attempt.backup(backupPath);
-          moveToBackup(target.path,backupPath,tree);
+          moveToBackup(target.path,backupPath);
           return {ok:true,path:target.path,backupPath};
         });
       },
@@ -557,11 +459,9 @@ export function machineToolsExtension(o:MachineToolsOptions) {
             o.guard();
             await approve({kind:'machine-command',title:'允許執行這次指令？',...summary,
               detail:`${classification.reason}\n${args.command}\n工作目錄：${cwd.path}`,signal:context.abortSignal});
-            const current=pathTarget(input,readPolicy);
-            if(!current?.stat?.isDirectory()||pathKey(current.path)!==pathKey(cwd.path)||
-              current.stat.dev!==cwd.stat.dev||current.stat.ino!==cwd.stat.ino)return refusal('path-changed');
-            if(!canRead(input)||decisionFor(classifyCommand(args.command,cwd.path,{...readPolicy,mainIsLocal:o.mainIsLocal}).tier,
+            if(!canRead(cwd.path)||decisionFor(classifyCommand(args.command,cwd.path,{...readPolicy,mainIsLocal:o.mainIsLocal}).tier,
               o.getMode(),'command')==='deny')return refusal('permission-denied');
+            if(!lstatSync(cwd.path,{throwIfNoEntry:false})?.isDirectory())return refusal('invalid-cwd');
           }
           return execute({command:args.command,cwd:cwd.path,timeoutMs:args.timeoutMs,signal:context.abortSignal});
         },input,context.abortSignal);
