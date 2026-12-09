@@ -18,24 +18,41 @@ export function validateQwenTopology(containers,network){
   if(!ports.length||ports.some(p=>p.HostIp!=='127.0.0.1'||p.HostPort!=='18020')||
     !proxy.NetworkSettings.Networks['qwen-vllm-internal'])throw Error('Qwen 代理不是指定的本機入口。');
 }
+function isDockerSocketPermissionError(error){
+  const details=`${error?.stderr??''}\n${error?.message??''}`;
+  return /docker\.sock/i.test(details)&&/permission denied/i.test(details);
+}
 export async function manageQwenService(action,p,{execute=run,probe=ready,keeper=keepAlive,acquire=acquireHostControl,pause=delay,now=Date.now}={}){
   if(!p.qwenService)return {state:'externally-managed'};
   const s=p.qwenService;
   if(s.distribution!=='Ubuntu-24.04'||typeof s.stateFile!=='string'||!isAbsolute(s.stateFile)||
     (s.createScript!==undefined&&(typeof s.createScript!=='string'||!/^[A-Za-z]:[\\/]/.test(s.createScript)||!/\.sh$/.test(s.createScript))))
     throw Error('invalid-qwen-service-profile');
-  const docker=async(...args)=>JSON.parse((await execute('wsl.exe',['-d',s.distribution,'--','docker',...args],
-    {windowsHide:true,timeout:90000,maxBuffer:1024*1024})).stdout);
-  const command=async(...args)=>execute('wsl.exe',['-d',s.distribution,'--','docker',...args],
+  let useRoot=false;
+  const wsl=async(tail,options)=>{
+    const distribution=['-d',s.distribution];
+    try{return await execute('wsl.exe',useRoot?[...distribution,'-u','root',...tail]:[...distribution,...tail],options);}
+    catch(error){
+      if(useRoot||!isDockerSocketPermissionError(error))throw error;
+      useRoot=true;
+      return execute('wsl.exe',[...distribution,'-u','root',...tail],options);
+    }
+  };
+  const command=(...args)=>wsl(['--','docker',...args],
     {windowsHide:true,timeout:90000,maxBuffer:1024*1024});
+  const docker=async(...args)=>JSON.parse((await command(...args)).stdout);
   const names=['qwen-vllm','qwen-vllm-proxy','home-vlm-vlm-1'];
   // Any of the three may be absent: `delegate --stop-local` removes the Qwen pair and Gemma was retired (owner 2026-11-22).
   // List first, inspect only what exists, and keep the [model, proxy, gemma] positions with null for an absent one.
   const inventory=async(retry=true)=>{
     const present=new Set(String((await command('ps','-a','--format','{{.Names}}')).stdout).split(/\s+/).filter(Boolean));
     const found=names.filter(n=>present.has(n));let inspected=[];
-    // A container removed between the listing and inspect (e.g. by `delegate --stop-local`) makes inspect fail: list once more.
-    if(found.length)try{inspected=await docker('inspect',...found);}catch(error){if(retry)return inventory(false);throw error;}
+    // Re-list once if a container disappeared, but propagate a failed permission retry.
+    const usedRoot=useRoot;
+    if(found.length)try{inspected=await docker('inspect',...found);}catch(error){
+      if(retry&&useRoot===usedRoot&&!isDockerSocketPermissionError(error))return inventory(false);
+      throw error;
+    }
     return names.map(n=>inspected.find(c=>c.Name==='/'+n)??null);
   };
   const on=c=>!!c?.State.Running;
@@ -80,7 +97,7 @@ export async function manageQwenService(action,p,{execute=run,probe=ready,keeper
       if(owned.length)await command('stop','--time','30',...owned);
       const restore=!!prior.restoreGemma&&!!current[2];
       if(restore)await command('start','home-vlm-vlm-1');
-      const gemmaKeeper=restore?await keeper('home-vlm-vlm-1',s,prior.gemmaKeeper):undefined;
+      const gemmaKeeper=restore?await keeper('home-vlm-vlm-1',s,prior.gemmaKeeper,{useRoot}):undefined;
       save({...prior,phase:'closed',gemmaKeeper});return {state:'stopped',gemmaRestored:restore};
     }
     let created=false;
@@ -93,7 +110,7 @@ export async function manageQwenService(action,p,{execute=run,probe=ready,keeper
       // Record the attempt first: if the script dies midway, the next stop can still stop what it left running.
       save({phase:'creating',ids:null,restoreGemma:false});
       console.log('Qwen 容器不存在，正在建立；不會重開 Windows。');
-      try{await execute('wsl.exe',['-d',s.distribution,'--exec','bash',script,'plain'],{windowsHide:true,timeout:900000,maxBuffer:1024*1024});}
+      try{await wsl(['--exec','bash',script,'plain'],{windowsHide:true,timeout:900000,maxBuffer:1024*1024});}
       catch(error){save({phase:'creating',ids:null,restoreGemma:false,failed:String(error?.message??error).slice(0,300)});throw error;}
       current=await inventory();created=true;
       if(!current[0]||!current[1])throw Error('Qwen 建立腳本結束後仍找不到容器；保留現場，請查看服務紀錄。');
@@ -113,7 +130,7 @@ export async function manageQwenService(action,p,{execute=run,probe=ready,keeper
       if(on(current[2]))await command('stop','--time','30','home-vlm-vlm-1');
       await command('start','qwen-vllm');await command('start','qwen-vllm-proxy');
     }
-    const keeperReceipt=await keeper('qwen-vllm',s,prior?.keeper);save({...receipt,keeper:keeperReceipt});
+    const keeperReceipt=await keeper('qwen-vllm',s,prior?.keeper,{useRoot});save({...receipt,keeper:keeperReceipt});
     if(!reused)console.log('Qwen 正在載入；不會重開 Windows。');
     const deadline=now()+10*60*1000;
     while(true){
@@ -143,17 +160,17 @@ function modelConfig(p){
   if(!readFileSync(c.server.apiKeyFile,'utf8').trim())throw Error('empty-local-model-key');
   return c;
 }
-async function keepAlive(container,s,prior){
+export async function keepAlive(container,s,prior,{useRoot=false,execute=run}={}){
   // Docker runs inside WSL; keep an attached wait process alive after the menu closes.
   const quote=value=>"'"+value.replaceAll("'","''")+"'";
   if(prior?.container===container&&Number.isSafeInteger(prior.pid)&&prior.pid>0&&typeof prior.startedAt==='string'){
-    try{const observed=await run('powershell.exe',['-NoProfile','-NonInteractive','-Command',`$p=Get-Process -Id ${prior.pid} -ErrorAction Stop; @{name=$p.ProcessName;startedAt=$p.StartTime.ToUniversalTime().ToString('o')} | ConvertTo-Json -Compress`],{windowsHide:true,timeout:10000});
+    try{const observed=await execute('powershell.exe',['-NoProfile','-NonInteractive','-Command',`$p=Get-Process -Id ${prior.pid} -ErrorAction Stop; @{name=$p.ProcessName;startedAt=$p.StartTime.ToUniversalTime().ToString('o')} | ConvertTo-Json -Compress`],{windowsHide:true,timeout:10000});
       const value=JSON.parse(observed.stdout);if(value.name==='wsl'&&value.startedAt===prior.startedAt)return prior;
     }catch{}
   }
   const log=join(dirname(s.stateFile),container+'-wait');
   const suffix=randomUUID();
-  const ps=`$p=Start-Process -FilePath wsl.exe -ArgumentList @('-d','Ubuntu-24.04','--','docker','wait',${quote(container)}) -WindowStyle Hidden -PassThru -RedirectStandardOutput ${quote(log+'-'+suffix+'.stdout.log')} -RedirectStandardError ${quote(log+'-'+suffix+'.stderr.log')}; @{pid=$p.Id;startedAt=$p.StartTime.ToUniversalTime().ToString('o')} | ConvertTo-Json -Compress`;
-  const result=await run('powershell.exe',['-NoProfile','-NonInteractive','-Command',ps],{windowsHide:true,timeout:15000});
+  const ps=`$p=Start-Process -FilePath wsl.exe -ArgumentList @('-d',${quote(s.distribution)},${useRoot?"'-u','root',":''}'--','docker','wait',${quote(container)}) -WindowStyle Hidden -PassThru -RedirectStandardOutput ${quote(log+'-'+suffix+'.stdout.log')} -RedirectStandardError ${quote(log+'-'+suffix+'.stderr.log')}; @{pid=$p.Id;startedAt=$p.StartTime.ToUniversalTime().ToString('o')} | ConvertTo-Json -Compress`;
+  const result=await execute('powershell.exe',['-NoProfile','-NonInteractive','-Command',ps],{windowsHide:true,timeout:15000});
   const value=JSON.parse(result.stdout);if(!Number.isSafeInteger(value.pid)||value.pid<=0||typeof value.startedAt!=='string')throw Error('qwen-keepalive-unconfirmed');return {...value,container};
 }

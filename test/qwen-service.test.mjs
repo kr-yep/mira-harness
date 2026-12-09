@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {mkdtempSync,writeFileSync,readFileSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';import {join} from 'node:path';import {spawn} from 'node:child_process';import {once} from 'node:events';
-import {manageQwenService} from '../scripts/qwen-service.mjs';
+import {keepAlive,manageQwenService} from '../scripts/qwen-service.mjs';
 import {acquireHostControl} from '../src/runtime/host/host-control.mjs';
 const network={Name:'qwen-vllm-internal',Internal:true};
 function fixture(t){
@@ -13,8 +13,10 @@ function fixture(t){
  const names=['qwen-vllm','qwen-vllm-proxy','home-vlm-vlm-1'];
  const containers=names.map((name,i)=>({Id:'container-'+i,Name:'/'+name,State:{Running:i===2,Status:i===2?'running':'exited'},
   NetworkSettings:{Networks:{'qwen-vllm-internal':{}}},HostConfig:{PortBindings:i===1?{'80/tcp':[{HostIp:'127.0.0.1',HostPort:'18020'}]}:{}}}));
- const calls=[],hooks={};let locked=false;
- const execute=async(_exe,args)=>{assert.ok(locked,'inventory and mutations must happen under lease');
+ const calls=[],wslCalls=[],keeperOptions=[],hooks={};let locked=false;
+ const execute=async(exe,args)=>{assert.ok(locked,'inventory and mutations must happen under lease');
+  assert.equal(exe,'wsl.exe');wslCalls.push(args);hooks.wsl?.(args);
+  if(args[2]==='-u'){assert.equal(args[3],'root');args=[...args.slice(0,2),...args.slice(4)];}
   if(args[3]==='bash'){assert.equal(args[2],'--exec','the launcher runs without shell parsing');calls.push(['create',...args.slice(4)]);
    if(hooks.create)return hooks.create();for(const i of [0,1]){Object.assign(containers[i],{gone:false,Id:'created-'+i});
    assert.equal(containers[2].State.Running&&!containers[2].gone,false,'no GPU overlap');containers[i].State.Running=true;containers[i].State.Status='running';}return {stdout:''};}
@@ -29,13 +31,13 @@ function fixture(t){
    containers[i].State.Running=a[0]==='start';containers[i].State.Status=a[0]==='start'?'running':'exited';}
   return {stdout:''};};
  const dependencies={execute,acquire:async()=>{assert.equal(locked,false);locked=true;return {close:async()=>{locked=false;}};},
-  probe:async()=>{assert.ok(containers[0].State.Running&&containers[1].State.Running);},keeper:async(container,_s,prior)=>{calls.push(['keeper',container]);return {pid:123,container,startedAt:'fixture',prior:prior?.pid};},pause:async()=>{}};
+  probe:async()=>{assert.ok(containers[0].State.Running&&containers[1].State.Running);},keeper:async(container,_s,prior,options)=>{calls.push(['keeper',container]);keeperOptions.push([container,options]);return {pid:123,container,startedAt:'fixture',prior:prior?.pid};},pause:async()=>{}};
  const save=phase=>writeFileSync(p.qwenService.stateFile,JSON.stringify({phase,ids:containers.map(c=>c.Id),restoreGemma:true}));
  const script=join(dir,'start-vllm.patched.sh');writeFileSync(script,'');
  const withScript={...p,qwenService:{...p.qwenService,createScript:script}};
  const mapped=script.replace(/\\/g,'/').replace(/^([A-Za-z]):\//,(_,d)=>'/mnt/'+d.toLowerCase()+'/');
  const events=()=>readFileSync(p.qwenService.stateFile+'.events.jsonl','utf8').trim().split('\n').map(l=>JSON.parse(l));
- return {dir,p,config,containers,calls,hooks,dependencies,save,withScript,mapped,events,read:()=>JSON.parse(readFileSync(p.qwenService.stateFile)),setLocked:v=>{locked=v;}};
+ return {dir,p,config,containers,calls,wslCalls,keeperOptions,hooks,dependencies,save,withScript,mapped,events,read:()=>JSON.parse(readFileSync(p.qwenService.stateFile)),setLocked:v=>{locked=v;}};
 }
 test('owned startup and shutdown stop the other GPU model first and preserve lifecycle events',async t=>{
  const f=fixture(t);assert.equal((await manageQwenService('start',f.p,f.dependencies)).state,'ready');
@@ -159,4 +161,94 @@ test('Gemma reappearing after an owned start without it does not block, and a li
  assert.equal((await manageQwenService('stop',f.p,f.dependencies)).state,'stopped');
  f.hooks.inspectFail=1;assert.equal((await manageQwenService('start',f.p,f.dependencies)).state,'ready');
  f.hooks.inspectFail=2;await assert.rejects(manageQwenService('stop',f.p,f.dependencies),/No such object/);
+});
+
+const socketDenied='permission denied while trying to connect to the docker API at unix:///var/run/docker.sock';
+const distro=['-d','Ubuntu-24.04'];
+const rootDistro=[...distro,'-u','root'];
+
+test('status, start and stop retain root after a Docker socket permission error',async t=>{
+ for(const [action,deniedCommand,state,container] of [
+  ['status','ps','exited'],['start','network','ready','qwen-vllm'],['stop','stop','stopped','home-vlm-vlm-1'],
+ ])await t.test(action,async t=>{
+  const f=fixture(t);
+  if(action==='status')f.setLocked(true);
+  if(action==='stop')f.save('ready');
+  f.hooks.wsl=args=>{
+   if(args[4]===deniedCommand){
+    if(action==='start')throw Error(socketDenied.toUpperCase());
+    throw Object.assign(Error('WSL exited 1'),{stderr:socketDenied});
+   }
+  };
+  const result=await manageQwenService(action,f.p,f.dependencies);
+  assert.equal(result.state,state);
+  if(action==='stop')assert.equal(result.gemmaRestored,true);
+  const denied=f.wslCalls.findIndex(args=>args[4]===deniedCommand);
+  assert.notEqual(denied,-1);
+  const [first,retry,...rest]=f.wslCalls.slice(denied);
+  assert.deepEqual(retry,[...rootDistro,...first.slice(2)]);
+  assert.ok(rest.length>0);
+  for(const args of rest)assert.deepEqual(args.slice(0,4),rootDistro);
+  assert.deepEqual(f.keeperOptions,container?[[container,{useRoot:true}]]:[]);
+ });
+});
+
+test('create uses root after Docker or the launcher reports a socket permission error',async t=>{
+ for(const deniedCommand of ['ps','bash'])await t.test(deniedCommand,async t=>{
+  const f=fixture(t);
+  for(const container of f.containers)container.gone=true;
+  const createTail=['--exec','bash',f.mapped,'plain'];
+  f.hooks.wsl=args=>{
+   if((args[4]==='ps'&&deniedCommand==='ps')||(args[3]==='bash'&&deniedCommand==='bash'))
+    throw Object.assign(Error('WSL exited 1'),{stderr:socketDenied});
+  };
+  assert.deepEqual(await manageQwenService('start',f.withScript,f.dependencies),{state:'ready',reused:false});
+  const createCalls=f.wslCalls.filter(args=>args.includes('--exec'));
+  assert.deepEqual(createCalls,deniedCommand==='bash'
+   ?[[...distro,...createTail],[...rootDistro,...createTail]]
+   :[[...rootDistro,...createTail]]);
+  const afterCreate=f.wslCalls.slice(f.wslCalls.indexOf(createCalls.at(-1))+1);
+  assert.deepEqual(afterCreate.map(args=>args[6]),['ps','inspect','network']);
+  for(const args of afterCreate)assert.deepEqual(args.slice(0,4),rootDistro);
+  assert.deepEqual(f.events().filter(e=>e.phase==='creating').map(({at,...event})=>event),[
+   {phase:'creating',ids:null,restoreGemma:false},
+  ]);
+  assert.deepEqual(f.keeperOptions,[['qwen-vllm',{useRoot:true}]]);
+ });
+});
+
+test('keeper builds the exact WSL wait arguments for the selected user',async()=>{
+ const s={distribution:'Ubuntu-24.04',stateFile:join(tmpdir(),'service.json')};
+ for(const useRoot of [false,true]){
+  const execute=async(exe,args)=>{
+   assert.equal(exe,'powershell.exe');
+   assert.deepEqual(args.slice(0,3),['-NoProfile','-NonInteractive','-Command']);
+   assert.equal(args[3].match(/Start-Process -FilePath wsl\.exe -ArgumentList (@\([^)]*\))/)?.[1],useRoot
+    ?"@('-d','Ubuntu-24.04','-u','root','--','docker','wait','qwen-vllm')"
+    :"@('-d','Ubuntu-24.04','--','docker','wait','qwen-vllm')");
+   return {stdout:'{"pid":123,"startedAt":"fixture"}'};
+  };
+  assert.deepEqual(await keepAlive('qwen-vllm',s,undefined,{useRoot,execute}),{pid:123,startedAt:'fixture',container:'qwen-vllm'});
+ }
+});
+
+test('unrelated errors propagate and a failed root retry ends the Docker call',async t=>{
+ const ps=['--','docker','ps','-a','--format','{{.Names}}'];
+ for(const message of ['Docker daemon unavailable at /var/run/docker.sock','permission denied opening the config file']){
+  const f=fixture(t);f.setLocked(true);
+  const error=Error(message);f.hooks.wsl=()=>{throw error;};
+  await assert.rejects(manageQwenService('status',f.p,f.dependencies),error);
+  assert.deepEqual(f.wslCalls,[[...distro,...ps]]);
+ }
+ for(const message of [socketDenied,'Cannot connect to the Docker daemon']){
+  const f=fixture(t);f.setLocked(true);
+  const inspect=['--','docker','inspect',...f.containers.map(c=>c.Name.slice(1))];
+  const rootError=Error(message);
+  f.hooks.wsl=args=>{
+   if(args[4]==='inspect')throw Error(socketDenied);
+   if(args[6]==='inspect')throw rootError;
+  };
+  await assert.rejects(manageQwenService('status',f.p,f.dependencies),error=>error===rootError);
+  assert.deepEqual(f.wslCalls,[[...distro,...ps],[...distro,...inspect],[...rootDistro,...inspect]]);
+ }
 });
