@@ -2,6 +2,7 @@ import {execFile,spawn} from 'node:child_process';
 import {promisify} from 'node:util';
 import {readFileSync,writeFileSync,existsSync,mkdirSync,renameSync,appendFileSync,openSync,closeSync} from 'node:fs';
 import {dirname,join,resolve,isAbsolute} from 'node:path';
+import {fileURLToPath} from 'node:url';
 import {randomUUID} from 'node:crypto';
 import {setTimeout as delay} from 'node:timers/promises';
 import {acquireHostControl} from '../src/runtime/host/host-control.mjs';
@@ -139,9 +140,25 @@ async function defaultCheckFirewall(executable,deps={}){
   });
 }
 
-async function defaultLaunchProcess({executable,args,env,logBase}){
+async function defaultLaunchProcess({executable,args,env,apiKeyFile,logBase}){
   mkdirSync(dirname(logBase),{recursive:true});
   const suffix=randomUUID();
+  if(process.platform==='win32'){
+    const launchArgs=[...args,...(apiKeyFile?['--api-key-file',apiKeyFile]:[])];
+    const log=logBase+'-'+suffix+'.log';
+    const payload=Buffer.from(JSON.stringify({executable,args:launchArgs,cwd:dirname(executable),log})).toString('base64');
+    const broker=fileURLToPath(new URL('./windows-host-broker.ps1',import.meta.url));
+    const ps=join(process.env.SystemRoot??'C:\\Windows','System32','WindowsPowerShell','v1.0','powershell.exe');
+    const brokerOut=await run(ps,['-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',broker,'-Payload',payload],{windowsHide:true,timeout:60000,maxBuffer:65536});
+    const receipt=JSON.parse(String(brokerOut.stdout));
+    if(!Number.isSafeInteger(receipt?.pid)||receipt.pid<=0||receipt.independent!==true)
+      throw Error('windows-llama-launch-unconfirmed');
+    const out=await runPowerShell(`$p=Get-Process -Id ${receipt.pid} -ErrorAction Stop; @{pid=$p.Id;startedAt=$p.StartTime.ToUniversalTime().ToString('o')} | ConvertTo-Json -Compress`);
+    const value=JSON.parse(String(out.stdout));
+    if(!Number.isSafeInteger(value.pid)||value.pid<=0||typeof value.startedAt!=='string')
+      throw Error('windows-llama-launch-unconfirmed');
+    return value;
+  }
   const outFd=openSync(logBase+'-'+suffix+'.stdout.log','a');
   const errFd=openSync(logBase+'-'+suffix+'.stderr.log','a');
   let child;
@@ -152,11 +169,7 @@ async function defaultLaunchProcess({executable,args,env,logBase}){
   }finally{
     closeSync(outFd);closeSync(errFd);
   }
-  const out=await runPowerShell(`$p=Get-Process -Id ${child.pid} -ErrorAction Stop; @{pid=$p.Id;startedAt=$p.StartTime.ToUniversalTime().ToString('o')} | ConvertTo-Json -Compress`);
-  const value=JSON.parse(String(out.stdout));
-  if(!Number.isSafeInteger(value.pid)||value.pid<=0||typeof value.startedAt!=='string')
-    throw Error('windows-llama-launch-unconfirmed');
-  return value;
+  return {pid:child.pid,startedAt:new Date().toISOString()};
 }
 
 export async function manageWindowsLlama(action,p,{
@@ -200,7 +213,7 @@ export async function manageWindowsLlama(action,p,{
           if(!blocked)throw Error('Windows 防火牆尚未設定此 llama-server 的出站封鎖規則，未啟動服務。');
         }
         const args=buildWindowsLlamaArgs(s,modelCfg);
-        const launched=await launchProcess({executable:s.executable,args,env:{LLAMA_API_KEY:modelCfg.apiKey},logBase:join(dirname(s.stateFile),'windows-llama')});
+        const launched=await launchProcess({executable:s.executable,args,env:{LLAMA_API_KEY:modelCfg.apiKey},apiKeyFile:modelCfg.apiKeyFile,logBase:join(dirname(s.stateFile),'windows-llama')});
         pid=launched.pid;startedAt=launched.startedAt;
       }
       const receipt={phase:'starting',backend:'windows-llama',pid,startedAt,executable:s.executable,model:s.model};
