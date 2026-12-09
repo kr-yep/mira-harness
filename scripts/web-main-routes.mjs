@@ -4,7 +4,7 @@ import {fileURLToPath} from 'node:url';
 import {spawn} from 'node:child_process';
 import {readProfile} from './manual-host.mjs';
 import {mainRouteStatus,readMainRoutes,mainModelChoices,currentMainModel} from './main-route.mjs';
-import {manageQwenService} from './qwen-service.mjs';
+import {manageQwenService,localModelProfile} from './qwen-service.mjs';
 import {launchWindowsIndependent} from '../src/runtime/host/windows-background-host.mjs';
 
 const RECENT_MS=15*60*1000;
@@ -17,7 +17,7 @@ export function webMainRoutes(profilePath,{mode,directory,busy,launch=launchSwit
    * (owner 2026-12-07: 「讓人家自己選…做在可選擇的視窗」). */
   async function status(){
     const p=readProfile(profilePath),routes=readMainRoutes(p);
-    const rows=await observe(p,{modelService:p.qwenService?()=>manageQwenService('status',p):undefined});
+    const rows=await observe(p,{modelService:localModelProfile(p)?()=>manageQwenService('status',p):undefined});
     return Promise.all(rows.filter(row=>row.state!=='unconfigured').map(async row=>{
       const config=configOf(row.state==='current'?p.config:routes[row.id]?.config);
       const now=config?currentMainModel(row.id,config):{model:null,effort:null};

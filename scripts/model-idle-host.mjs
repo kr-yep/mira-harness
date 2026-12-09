@@ -1,6 +1,7 @@
 import {readFileSync} from 'node:fs';
 import {resolve,dirname,join} from 'node:path';
-import {manageQwenService,qwenReady,OTHER_LAUNCHER} from './qwen-service.mjs';
+import {manageQwenService,qwenReady,OTHER_LAUNCHER,localModelProfile} from './qwen-service.mjs';
+import {resolveBackendName} from './local-model-service.mjs';
 import {IdleModelRelease} from '../src/runtime/host/model-idle.ts';
 
 // OTHER_LAUNCHER is the one refusal that means "another launcher runs a verified Qwen": manageQwenService throws it
@@ -29,11 +30,12 @@ export function openModelIdle(profilePath,configPath,service,{manage=manageQwenS
   const p=JSON.parse(readFileSync(resolve(profilePath),'utf8'));
   const same=(a,b)=>process.platform==='win32'?resolve(a).toLowerCase()===resolve(b).toLowerCase():resolve(a)===resolve(b);
   if(typeof p.config!=='string'||!same(p.config,configPath))throw Error('model-profile-config-mismatch');
-  if(!p.qwenService)return undefined;
+  const svc=localModelProfile(p);
+  if(!svc||resolveBackendName(svc)==='external'||!svc.stateFile)return undefined;
   const config=JSON.parse(readFileSync(resolve(configPath),'utf8'));
   if(config.grant?.provider!=='local-openai')return undefined;
   const idle=new IdleModelRelease(qwenControl(p,manage),{busy:()=>service.activeWorkCount>0||service.localWorkersRunning>0,
-    stateFile:join(dirname(p.qwenService.stateFile),'mira-idle-gaps.json'),
+    stateFile:join(dirname(svc.stateFile),'mira-idle-gaps.json'),
     onState:state=>{log(`本機模型：${{running:'執行中',stopping:'正在讓出顯示卡',stopped:'已休息，顯示卡已讓出',starting:'正在叫醒',failed:'狀態異常'}[state]}`);
       service.localModelChanged();}});
   const detach=service.attachLocalModel({ready:()=>idle.activity(),settled:()=>idle.settled(),get state(){return idle.state;}});

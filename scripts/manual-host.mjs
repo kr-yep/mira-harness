@@ -5,7 +5,7 @@ import {spawn,spawnSync} from 'node:child_process';
 import {createInterface} from 'node:readline/promises';
 import {validateExternalOrigin} from '../src/runtime/host/web-service.ts';
 import {readHostJson} from '../src/runtime/host/main-host.mjs';
-import {manageQwenService} from './qwen-service.mjs';
+import {manageQwenService,localModelProfile} from './qwen-service.mjs';
 import {mainRouteStatus,switchMainRoute,MAIN_ROUTES} from './main-route.mjs';
 
 // Operator-owned launcher: never changes grants, credentials, Serve or power policy.
@@ -26,7 +26,7 @@ export function localMain(p){
   try{return JSON.parse(readFileSync(p.config,'utf8')).grant?.provider==='local-openai';}catch{return true;}
 }
 // With a Qwen service in the profile, the host may release the model when idle and start it again (2026-11-28).
-export const hostArgs=p=>['--config',p.config,'--access-file',p.accessFile,...(p.qwenService&&p.profilePath?['--model-profile',p.profilePath]:[])];
+export const hostArgs=p=>['--config',p.config,'--access-file',p.accessFile,...(localModelProfile(p)&&p.profilePath?['--model-profile',p.profilePath]:[])];
 /** The host manager. The profile is read once so a malformed profile is reported before anything is started. */
 export async function selectHostManager(p){
   const configPath=resolve(p.config),config=await readHostJson(configPath);
@@ -64,7 +64,7 @@ export async function switchHost(p,remote,manage,preflight=()=>verifyPrivateServ
     (current.power?.mode!==mode||current.power.state!==(remote?'requested':'system')))
     throw Error('同一網址的主機仍在執行，但電源狀態不符；沒有停止現有工作，請查看狀態。');
   // Qwen is started only when it is the Main; a cloud Main leaves the graphics card free (2026-12-02).
-  if(p.qwenService&&localMain(p)){
+  if(localModelProfile(p)&&localMain(p)){
     if(!['offline','running'].includes(current.state))throw Error('Mira 狀態未確認，未切換 GPU 服務。');
     await model('start',p);
   }
@@ -98,9 +98,9 @@ export async function stopHost(p,manage,model=manageQwenService){
   return status;
 }
 async function hostStatus(p,manage){
-  const status=await manage('status',hostArgs(p));if(!p.qwenService)return status;
+  const status=await manage('status',hostArgs(p));if(!localModelProfile(p))return status;
   try{return {...status,modelService:await manageQwenService('status',p)};}
-  catch{return {...status,modelService:{state:'unavailable',message:'無法讀取 Docker 服務狀態。'}};}
+  catch{return {...status,modelService:{state:'unavailable',message:'無法讀取本機模型服務狀態。'}};}
 }
 /** The launcher owns the access file; browsers receive only a short-lived, single-use ticket. */
 export async function localLaunchUrl(p,status,request=fetch,readAccess=readHostJson){
@@ -141,7 +141,7 @@ async function main(){
   if(!path||(extra.length&&!mainArgs)||(flag&&!['--check','--local','--remote','--status','--stop','--open','--main-status','--main'].includes(flag))||(flag==='--main'&&!mainArgs))
     throw Error('Usage: manual-host.mjs PROFILE [--check|--local|--remote|--status|--stop|--open|--main-status|--main local|openai|claude|agy|openrouter [--stop-host]]');
   const p=readProfile(resolve(path));
-  const modelService=p.qwenService?()=>manageQwenService('status',p):undefined;
+  const modelService=localModelProfile(p)?()=>manageQwenService('status',p):undefined;
   if(flag==='--main-status'){showMainRoutes(await mainRouteStatus(p,{modelService}));return;}
   const privateNetwork=(await readHostJson(p.accessFile)).mode==='private-network';
   const manage=await selectHostManager(p);

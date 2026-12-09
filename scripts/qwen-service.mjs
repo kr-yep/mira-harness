@@ -5,6 +5,7 @@ import {dirname,join,isAbsolute} from 'node:path';
 import {randomUUID} from 'node:crypto';
 import {setTimeout as delay} from 'node:timers/promises';
 import {acquireHostControl} from '../src/runtime/host/host-control.mjs';
+import {OTHER_LAUNCHER,localModelProfile,localModelReady,manageLocalModelService,registerLocalModelBackend,resolveBackendName} from './local-model-service.mjs';
 const run=promisify(execFile);
 
 // Host-owned service lifecycle only. No model prompts or qualification imports.
@@ -22,9 +23,9 @@ function isDockerSocketPermissionError(error){
   const details=`${error?.stderr??''}\n${error?.message??''}`;
   return /docker\.sock/i.test(details)&&/permission denied/i.test(details);
 }
-export async function manageQwenService(action,p,{execute=run,probe=ready,keeper=keepAlive,acquire=acquireHostControl,pause=delay,now=Date.now}={}){
-  if(!p.qwenService)return {state:'externally-managed'};
-  const s=p.qwenService;
+async function manageWslDocker(action,p,{execute=run,probe=ready,keeper=keepAlive,acquire=acquireHostControl,pause=delay,now=Date.now}={}){
+  const s=localModelProfile(p);
+  if(!s)return {state:'externally-managed'};
   if(s.distribution!=='Ubuntu-24.04'||typeof s.stateFile!=='string'||!isAbsolute(s.stateFile)||
     (s.createScript!==undefined&&(typeof s.createScript!=='string'||!/^[A-Za-z]:[\\/]/.test(s.createScript)||!/\.sh$/.test(s.createScript))))
     throw Error('invalid-qwen-service-profile');
@@ -141,10 +142,16 @@ export async function manageQwenService(action,p,{execute=run,probe=ready,keeper
     save({...receipt,phase:'ready',keeper:keeperReceipt});return {state:'ready',reused};
   }finally{await lease.close();}
 }
-/** The refusal that means another launcher runs a verified Qwen (the idle host matches it exactly). */
-export const OTHER_LAUNCHER='Qwen 由其他啟動流程管理；未接管服務。';
 /** Readiness probe of the configured local model (exported for the idle host's reuse of another launcher's model). */
-export async function qwenReady(p){return ready(p);}
+export async function qwenReady(p){
+  if(resolveBackendName(localModelProfile(p))!=='wsl-docker')return localModelReady(p);
+  return ready(p);
+}
+export {OTHER_LAUNCHER,localModelProfile};
+registerLocalModelBackend('wsl-docker',manageWslDocker);
+export async function manageQwenService(action,p,deps){
+  return manageLocalModelService(action,p,deps);
+}
 async function ready(p){
   const c=modelConfig(p);
   const key=readFileSync(c.server.apiKeyFile,'utf8').trim();

@@ -3,7 +3,7 @@ import {resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {readProfile,switchHost,selectHostManager,localMain,hostArgs} from './manual-host.mjs';
 import {switchMainRoute} from './main-route.mjs';
-import {manageQwenService} from './qwen-service.mjs';
+import {manageQwenService,localModelProfile} from './qwen-service.mjs';
 
 /** Started detached by the web host when the owner picks another Main in the page (2026-12-02).
  * Stops the host, switches the Main, and starts the host again in the same mode. If the new Main does not start,
@@ -12,7 +12,7 @@ export async function runMainSwitch(path,route,mode,log,{manage,start=switchHost
   const say=entry=>{try{appendFileSync(log,JSON.stringify({at:new Date().toISOString(),route,...entry})+'\n');}catch{/* the log is only for the page */}};
   const remote=mode==='remote';let p=readProfile(path);
   manage??=await selectHostManager(p);
-  const wasLocal=localMain(p),modelService=p.qwenService?()=>qwen('status',p):undefined;
+  const wasLocal=localMain(p),modelService=localModelProfile(p)?()=>qwen('status',p):undefined;
   say({state:'switching'});
   let result;
   try{result=await switchRoute(path,p,route,{manage,hostArgs:hostArgs(p),confirmStop:async()=>true,modelService,...(choice?{choice}:{})});}
@@ -24,7 +24,7 @@ export async function runMainSwitch(path,route,mode,log,{manage,start=switchHost
     return {state:'refused'};
   }
   p=readProfile(path);
-  if(wasLocal&&!localMain(p)&&p.qwenService){try{await qwen('stop',p);}catch{/* the card is released on the next start at the latest */}}
+  if(wasLocal&&!localMain(p)&&localModelProfile(p)){try{await qwen('stop',p);}catch{/* the card is released on the next start at the latest */}}
   try{await start(p,remote,manage);say({state:'running'});return {state:'running'};}
   catch(error){
     say({state:'start-failed',error:String(error?.message??error)});
