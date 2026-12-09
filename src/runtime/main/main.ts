@@ -4,7 +4,8 @@ import {createHash} from 'node:crypto';
 import {type Models,type ModelThinkingLevel,type Context,type SimpleStreamOptions} from '@earendil-works/pi-ai';
 import {Type} from 'typebox';
 import { BACKGROUND_CONTEXT as ctx } from '@earendil-works/chord/context';
-import {askAdvisor,advisorSeats,MAX_ADVISOR_QUESTION_CHARS,type AdviceRecord} from './ask-advisor.ts';
+import {ADVISOR_ORDER,askAdvisor,advisorSeats,MAX_ADVISOR_QUESTION_CHARS,type AdviceRecord} from './ask-advisor.ts';
+import type {CloudJudgeFn} from '../host/command-judge.ts';
 import {startDiscussion,critiqueDiscussion,finishDiscussion,anonymousView,MAX_QUESTION_CHARS,type Discussant,type DiscussionPin,type DiscussionRecord,type DiscussionReply} from './discussion.ts';
 import {randomBytes} from 'node:crypto';
 import {PrivacyVault,findPrivate,type PrivacyRules,type VaultEntry} from '../privacy/privacy-filter.ts';
@@ -287,6 +288,7 @@ export async function openMain(options: MainOptions) {
     catch{return {privacy:true,discussion:false,permissionMode:'plan'};}};
   const privacyRules:PrivacyRules=options.privacyRules??{terms:[]};
   let discussionAvailable=()=>false,advisorAvailable=()=>false;
+  let cloudJudge:CloudJudgeFn|undefined;
   const cloudMain=options.grant.provider!=='local-openai';
   const modeInstructions=()=>{const m=modes();return [
     m.privacy?'Privacy mode is ON for this conversation (owner switch). When you brief any cloud worker, reviewer, advisor or discussion, include only what the task needs: leave out personal background, history and circumstances. '
@@ -1568,6 +1570,24 @@ export async function openMain(options: MainOptions) {
         }};
       });
     };
+    if(options.agentRoutes?.length)cloudJudge=async(prompt,key,signal)=>{
+      const seats=discussants(modes().privacy,'standard');
+      const mainFamily=modelFamily(options.grant.provider,mainModel);
+      const order=ADVISOR_ORDER.filter(family=>family!==mainFamily);
+      if(mainFamily&&ADVISOR_ORDER.includes(mainFamily))order.push(mainFamily);
+      let reason='no-cloud-discussion-seat';
+      for(const family of order){
+        signal.throwIfAborted();
+        const seat=seats.find(candidate=>candidate.family===family);
+        if(!seat)continue;
+        const reply=await seat.ask(prompt,key+':'+seat.family,signal);
+        signal.throwIfAborted();
+        if(reply.state==='answered')return {state:'answered',text:reply.text,vendor:seat.family,model:reply.model??seat.model};
+        if(reply.stopFallback)return {state:'unavailable',reason:reply.reason,stopFallback:true};
+        reason=reply.reason;
+      }
+      return {state:'unavailable',reason};
+    };
     discussionAvailable=()=>discussants().length>=2;
     // ask_advisor (owner 2026-11-30): one question to one strong model of another vendor, on the discussion seats.
     const advisorPool=(vendor?:Family,strength:Strength='standard',privacy=modes().privacy)=>advisorSeats(discussants(privacy,strength),modelFamily(options.grant.provider,mainModel),vendor);
@@ -1757,6 +1777,7 @@ export async function openMain(options: MainOptions) {
         policy:options.permissions,stateDirectory:directory,workId:binding.workId,
         defaultCwd:workspace?.scope.root??process.cwd(),mainIsLocal:options.grant.provider==='local-openai',
         getMode:()=>modes().permissionMode??options.permissions?.defaultMode??'default',approvalGate:options.approvalGate,
+        judgeCommand:cloudJudge,
         guard:()=>{authority.assertCurrent(binding);assertPolicy();},
         maskText:text=>modes().privacy?vault.mask(text,privacyRules).text:text,
       }));

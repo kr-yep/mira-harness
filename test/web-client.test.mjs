@@ -59,6 +59,39 @@ async function client(route,stateOverride,initialSession=new Map(),boot={}){
 }
 const find=(element,text)=>{if(element.textContent===text&&element.onclick)return element;for(const child of element.children){const found=find(child,text);if(found)return found;}};
 
+test('approval cards explain risk and recommendation in plain text and keep the owner in control',async()=>{
+ const state={workId:'test',revision:1,inputs:[],calls:[],workers:[],paused:false,running:0,pendingApprovals:[
+  {id:'command',title:'允許執行指令？',risk:'high',recommendation:'deny',explanation:'會移除 <example>。\n請先確認。',judgeSource:'雲端判斷官（openai / gpt-test）',detail:'rm <example>'},
+  {id:'write',title:'允許寫入？',risk:'medium',recommendation:'allow',explanation:'會建立檔案。',judgeSource:'規則說明',detail:'notes.txt',scopeKey:'file'},
+  {id:'legacy',title:'允許網域？',detail:'example.org'},
+ ]};
+ const c=await client(path=>path==='/api/approvals'?{pendingApprovals:[]}:[],()=>state);
+ const approvals=c.$('live-approvals');
+ const [command,write,legacy]=approvals.children;
+ const [head,explanation,source,detail,actions]=command.children;
+ assert.deepEqual(head.children.map(child=>child.textContent),['L2 權限確認','高風險','建議拒絕','允許執行指令？']);
+ assert.equal(head.children[1].className,'approval-risk approval-risk-high');
+ assert.equal(head.children[2].className,'approval-rec approval-rec-deny');
+ assert.equal(explanation.className,'approval-explanation');
+ assert.equal(explanation.textContent,'會移除 <example>。\n請先確認。');
+ assert.equal(source.className,'approval-source subtle');
+ assert.equal(source.textContent,'雲端判斷官（openai / gpt-test）');
+ assert.equal(detail.className,'approval-detail');
+ assert.equal(detail.textContent,'rm <example>');
+ const [allow,deny]=actions.children;
+ assert.equal(allow.className,'quiet');
+ assert.equal(deny.className,'approval-deny-primary');
+ assert.equal(write.children[0].children[1].textContent,'中風險');
+ assert.equal(write.children[0].children[2].textContent,'建議允許');
+ assert.deepEqual(write.children.at(-1).children.map(button=>button.className),['approval-allow','quiet','quiet approval-deny']);
+ assert.equal(legacy.children.length,3);
+ assert.equal(legacy.children[0].children.length,2);
+ assert.equal(legacy.children.at(-1).children[0].className,'approval-allow');
+ await deny.listeners.click();
+ assert.deepEqual(JSON.parse(c.requests.find(request=>request.path==='/api/approvals').body),{id:'command',decision:'deny'});
+ assert.equal(approvals.hidden,true);
+});
+
 test('branch create response loss retries the same intent and preserves the source draft',async()=>{
  const input={id:'original',sequence:1,conversationId:'active',clientRequestId:'old',binding:{workId:'test',revision:1},state:'answered',message:'保留來源與前文限制。',outcome:{message:'原回答'}};
  let creates=0;const intents=[];

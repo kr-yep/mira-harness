@@ -5,8 +5,17 @@ export type ApprovalTier='L2';
 export type ApprovalKind='fetch-image-domain'|'workspace-command'|'machine-write'|'machine-delete'|'machine-command';
 export type ApprovalDecision='allow-once'|'allow-conversation'|'deny';
 export type ApprovalOutcome='approved'|'denied'|'timeout'|'aborted';
+export type ApprovalRisk='low'|'medium'|'high';
+export type ApprovalRecommendation='allow'|'deny';
 
-export type PendingApproval=Readonly<{
+type ApprovalSummary={
+  risk?:ApprovalRisk;
+  explanation?:string;
+  recommendation?:ApprovalRecommendation;
+  judgeSource?:string;
+};
+
+export type PendingApproval=Readonly<ApprovalSummary&{
   id:string;
   workId:string;
   tier:ApprovalTier;
@@ -18,7 +27,7 @@ export type PendingApproval=Readonly<{
   expiresAt:number;
 }>;
 
-export type ApprovalRequest=Readonly<{
+export type ApprovalRequest=Readonly<ApprovalSummary&{
   workId:string;
   kind:ApprovalKind;
   title:string;
@@ -68,6 +77,10 @@ export class ApprovalGate {
       title:req.title,
       detail:req.detail,
       ...(req.scopeKey?{scopeKey:req.scopeKey}:{}),
+      ...(req.risk!==undefined?{risk:req.risk}:{}),
+      ...(req.explanation!==undefined?{explanation:req.explanation}:{}),
+      ...(req.recommendation!==undefined?{recommendation:req.recommendation}:{}),
+      ...(req.judgeSource!==undefined?{judgeSource:req.judgeSource}:{}),
       createdAt:now,
       expiresAt:now+timeoutMs,
     };

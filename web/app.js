@@ -606,23 +606,27 @@ function renderApprovals(approvals){
   const list=Array.isArray(approvals)?approvals:[];
   if(!list.length){box.hidden=true;box.replaceChildren();return;}
   box.replaceChildren();box.hidden=false;
+  const risks=new Map([['low','低風險'],['medium','中風險'],['high','高風險']]);
+  const recommendations=new Map([['allow','建議允許'],['deny','建議拒絕']]);
   for(const item of list){
     const card=node('div','','approval-card');
     const head=node('div','','approval-header');
-    head.append(node('span','L2 權限確認','approval-badge'),node('strong',String(item.title??'需要確認操作')));
+    head.append(node('span','L2 權限確認','approval-badge'));
+    if(risks.has(item.risk))head.append(node('span',risks.get(item.risk),'approval-risk approval-risk-'+item.risk));
+    if(recommendations.has(item.recommendation))head.append(node('span',recommendations.get(item.recommendation),'approval-rec approval-rec-'+item.recommendation));
+    head.append(node('strong',String(item.title??'需要確認操作')));
     const detail=node('pre',String(item.detail??''),'approval-detail');
     const actions=node('div','','approval-actions');
+    const denyRecommended=item.recommendation==='deny';
     const decisions=[
-      ['allow-once','允許這次','approval-allow'],
+      ['allow-once','允許這次',denyRecommended?'quiet':'approval-allow'],
       ...(item.scopeKey?[['allow-conversation','這段對話都允許','quiet']]:[]),
-      ['deny','拒絕','quiet approval-deny'],
+      ['deny','拒絕',denyRecommended?'approval-deny-primary':'quiet approval-deny'],
     ];
     const buttons=[];
     for(const [decision,label,cls] of decisions){
-      const btn=document.createElement('button');
+      const btn=node('button',label,cls);
       btn.type='button';
-      if(cls)btn.className=cls;
-      btn.textContent=label;
       btn.addEventListener('click',async()=>{
         for(const b of buttons)b.disabled=true;
         try{
@@ -636,7 +640,10 @@ function renderApprovals(approvals){
       buttons.push(btn);
       actions.append(btn);
     }
-    card.append(head,detail,actions);
+    card.append(head);
+    if(item.explanation)card.append(node('p',item.explanation,'approval-explanation'));
+    if(item.judgeSource)card.append(node('p',item.judgeSource,'approval-source subtle'));
+    card.append(detail,actions);
     box.append(card);
   }
 }

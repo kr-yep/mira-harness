@@ -24,6 +24,7 @@ test('ApprovalGate handles allow-once, work-isolated conversation grants, deny, 
   const pending=gate.pendingFor('w1');
   assert.equal(pending.length,1);
   assert.equal(pending[0].tier,'L2');
+  for(const field of ['risk','explanation','recommendation','judgeSource'])assert.equal(Object.hasOwn(pending[0],field),false);
   assert.equal(gate.resolve('other',pending[0].id,'allow-once'),false);
   assert.equal(gate.resolve('w1',pending[0].id,'allow-once'),true);
   assert.equal(await p1,'approved');
@@ -52,6 +53,24 @@ test('ApprovalGate handles allow-once, work-isolated conversation grants, deny, 
   gate.cancelWork('w1');
   assert.equal(await pCancel,'aborted');
   assert.ok(updates.length>=4);
+});
+
+test('ApprovalGate carries judge metadata and publishes it without deciding for the owner',async()=>{
+  const updates=[];
+  const gate=new ApprovalGate({onUpdate:(_workId,items)=>updates.push(items)});
+  const summary={risk:'high',explanation:'會永久刪除指定檔案。',recommendation:'deny',judgeSource:'規則說明'};
+  const outcome=gate.request({workId:'w',kind:'machine-command',title:'允許指令？',detail:'rm sample.txt',...summary});
+  const [card]=gate.pendingFor('w');
+  for(const [field,value] of Object.entries(summary))assert.equal(card[field],value);
+  assert.deepEqual(updates,[[card]]);
+  assert.equal(gate.resolve('w',card.id,'allow-once'),true);
+  assert.equal(await outcome,'approved');
+
+  const legacy=gate.request({workId:'w',kind:'workspace-command',title:'允許指令？',detail:'echo ok'});
+  const [legacyCard]=gate.pendingFor('w');
+  for(const field of Object.keys(summary))assert.equal(Object.hasOwn(legacyCard,field),false);
+  assert.equal(gate.resolve('w',legacyCard.id,'deny'),true);
+  assert.equal(await legacy,'denied');
 });
 
 test('sanitizeWorkspaceEnv strips host secrets while preserving standard OS environment vars',()=>{

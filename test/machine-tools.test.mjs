@@ -10,6 +10,7 @@ import {createModels,fauxProvider,fauxAssistantMessage,fauxToolCall} from '@eare
 import {getCurrentTools} from '@earendil-works/pi-ai/utils/transcript';
 import {validateToolArguments} from '@earendil-works/pi-ai/utils/validation';
 import {ApprovalGate} from '../src/runtime/host/approval-gate.ts';
+import {AgyWorker} from '../src/runtime/delegation/agy-worker.ts';
 import {classifyWrite} from '../src/runtime/host/permission-policy.ts';
 import {PrivacyVault} from '../src/runtime/privacy/privacy-filter.ts';
 import {machineToolsExtension,readPermissionAudit} from '../src/runtime/main/machine-tools.ts';
@@ -338,22 +339,29 @@ test('approvals include exact targets and surface denial, timeout, abort and una
   const createCard=pending(gate,f.workId,'allow-once');
   assert.equal(createCard.scopeKey,'machine-write:'+created);
   assert.ok(createCard.detail.endsWith(created+'\ncreate'));
+  assert.deepEqual([createCard.risk,createCard.recommendation,createCard.judgeSource],['medium','allow','規則說明']);
+  assert.ok(createCard.explanation.includes(created));
   assert.equal((await create).op,'create');
   const edit=f.run('edit_path',{path,edits:[{find:'exact',replace:'different'}]});
-  pending(gate,f.workId,'deny');
+  assert.match(pending(gate,f.workId,'deny').explanation,/1 處內容.*備份原檔/);
   assert.equal((await edit).error,'denied');
   assert.equal(readFileSync(path,'utf8'),'exact bytes');
   const drop=f.run('delete_path',{path});
   const deleteCard=pending(gate,f.workId,'allow-once');
   assert.equal(deleteCard.kind,'machine-delete');assert.equal(deleteCard.scopeKey,undefined);
   assert.match(deleteCard.title,/備份/);assert.ok(deleteCard.detail.includes(path));
+  assert.deepEqual([deleteCard.risk,deleteCard.recommendation,deleteCard.judgeSource],['medium','allow','規則說明']);
+  assert.match(deleteCard.explanation,/移到 Mira 的備份區/);
   const deleted=await drop;
   verifyBackup(f,path,deleted.backupPath,'exact bytes');assert.equal(existsSync(path),false);
   const command='echo harmless',run=f.run('run_command',{command,cwd:f.outside,timeoutMs:1234});
+  await Promise.resolve();
   const cmdCard=pending(gate,f.workId,'allow-once');
   assert.equal(cmdCard.kind,'machine-command');assert.equal(cmdCard.scopeKey,undefined);
   assert.match(cmdCard.detail,/^[^\n]*\p{Script=Han}/u);
   assert.ok(cmdCard.detail.includes(command+'\n工作目錄：'+f.outside));
+  assert.deepEqual([cmdCard.risk,cmdCard.recommendation,cmdCard.judgeSource],['high','deny','規則說明（雲端判斷官不可用）']);
+  assert.match(cmdCard.explanation,/預設建議拒絕/);
   assert.equal((await run).ok,true);
   assert.deepEqual(f.commands[0],{command,cwd:f.outside,timeoutMs:1234,signal:undefined});
   assert.equal((await f.run('run_command',{command})).error,'timeout');
@@ -366,6 +374,43 @@ test('approvals include exact targets and surface denial, timeout, abort and una
   assert.equal(readPermissionAudit(unavailable.auditFile,unavailable.workId)[0].outcome,'approval-unavailable');
 });
 
+test('run_command only calls the cloud when requested by classification and still needs the owner to approve',async t=>{
+  const calls=[];
+  const judgeCommand=async(prompt,key)=>{
+    calls.push({prompt,key});
+    return {state:'answered',text:'{"risk":"low","recommendation":"allow","explanation":"會顯示一行文字。"}',vendor:'google',model:'gemini-test'};
+  };
+  const f=fixture(t,{judgeCommand,approvalGate:{async request(req){f.requests.push(req);return 'denied';}}});
+  assert.equal((await f.run('run_command',{command:'npm install'})).error,'denied');
+  assert.equal(f.requests[0].judgeSource,'規則說明');
+  assert.deepEqual(calls,[]);
+  assert.equal((await f.run('run_command',{command:'echo harmless'})).error,'denied');
+  assert.equal(calls.length,1);
+  assert.match(calls[0].key,/^cmd-judge:machine-test:[a-f0-9-]+$/);
+  assert.match(calls[0].prompt,/echo harmless/);
+  const cloud=f.requests[1];
+  assert.deepEqual([cloud.risk,cloud.recommendation,cloud.explanation,cloud.judgeSource],
+    ['low','allow','會顯示一行文字。','雲端判斷官（google / gemini-test）']);
+  assert.equal(f.commands.length,0);
+});
+
+test('aborting during judgement records an abort and never opens a card or runs the command',async t=>{
+  const controller=new AbortController();
+  let cloudSignal;
+  const f=fixture(t,{judgeCommand:(_prompt,_key,signal)=>{
+    cloudSignal=signal;
+    return new Promise(()=>{});
+  }});
+  const result=f.run('run_command',{command:'echo harmless'},controller.signal);
+  assert.ok(cloudSignal);
+  controller.abort(new Error('owner stopped'));
+  assert.equal((await result).error,'aborted');
+  assert.equal(cloudSignal.aborted,true);
+  assert.deepEqual(f.requests,[]);
+  assert.deepEqual(f.commands,[]);
+  assert.equal(readPermissionAudit(f.auditFile,f.workId)[0].outcome,'aborted');
+});
+
 test('target or mode changes while awaiting approval stop the operation',async t=>{
   const gate=new ApprovalGate(),f=fixture(t,{approvalGate:gate});
   const path=join(f.outside,'notes.txt');writeFileSync(path,'version one');
@@ -375,6 +420,7 @@ test('target or mode changes while awaiting approval stop the operation',async t
   assert.equal((await edit).error,'path-changed');
   assert.equal(readFileSync(path,'utf8'),'an independent version');
   const command=f.run('run_command',{command:'echo harmless'});
+  await Promise.resolve();
   f.setMode('plan');pending(gate,f.workId,'allow-once');
   assert.equal((await command).error,'permission-denied');assert.equal(f.commands.length,0);
 });
@@ -494,6 +540,87 @@ test('openMain offers machine and existing workspace tools, executes git-tracked
   assert.deepEqual(legacy.status().permissionAudit,[]);
   assert.match(mainInstructions(['run_command'],{childWebSearch:true}),/Main has no direct web search/);
   assert.doesNotMatch(mainInstructions(['run_command']),/receipt|provenance|admitted|grant|fingerprint|hash|There is no shell/i);
+});
+
+test('openMain command judge orders cloud vendors, stops on an unknown outcome, and masks local Main prompts',async t=>{
+  const claude='claude-sonnet-5-5-high',openai='openai-codex/gpt-6.1-sol:high',google='gemini-4-neon-high';
+  const mockKey='sk-proj-not-a-real-key-12345';
+  const command='echo PRIVATE-JUDGE-TERM\necho '+mockKey,explanation='會在命令列顯示文字。';
+  const reply=JSON.stringify({risk:'low',recommendation:'allow',explanation});
+  for(const {provider,unknown=false,expected} of [
+    {provider:'openai-codex',expected:[claude,google,openai]},
+    {provider:'openai-codex',unknown:true,expected:[claude]},
+    {provider:'local-openai',expected:[claude]},
+  ])await t.test(provider+(unknown?' with unknown outcome':''),async t=>{
+    const {dir,repo,state}=temp(t),attempted=[],cards=[],prompts=[];
+    writeFileSync(join(repo,'notes.txt'),'fixture');
+    const dispatch=AgyWorker.prototype.dispatch;
+    t.mock.method(AgyWorker.prototype,'dispatch',function(attempt,signal){
+      assert.equal(attempt.role,'discussant');
+      attempted.push(attempt.model);
+      if(unknown)return Promise.resolve({state:'unconfirmed',reason:'termination-unknown'});
+      if(provider==='local-openai')return dispatch.call(this,attempt,signal);
+      if(attempt.model===openai)return Promise.resolve({state:'completed',response:reply});
+      return Promise.resolve({state:'failed',reason:'fixture-unavailable'});
+    });
+    const faux=fauxProvider({provider,api:'judge-main-test',tokensPerSecond:0}),models=createModels();
+    models.setProvider(faux.provider);
+    let privacy=false;
+    const expiresAt=Date.now()+60000;
+    const approvalGate=new ApprovalGate({onUpdate(workId,items){
+      if(items.length){cards.push(items[0]);approvalGate.resolve(workId,items[0].id,'deny');}
+    }});
+    const main=await openMain({directory:state,workId:'judge-work',models,authorize:async()=>({apiKey:'test'}),
+      grant:{id:'main',provider,model:'faux-1',expiresAt,maxCalls:8},sources:[],
+      workspace:{root:repo,files:['notes.txt'],writablePaths:['notes.txt'],execution:'trusted-local',
+        checks:[{id:'noop',description:'no operation',executable:process.execPath,args:['--version'],timeoutMs:5000}]},
+      permissions:{readRoots:[dir]},approvalGate,privacyRules:{terms:['PRIVATE-JUDGE-TERM',repo]},
+      conversationModes:()=>({privacy,discussion:false}),approveAgent:()=>true,
+      agentRoutes:[
+        ['pi-discuss','pi',openai],['agy-discuss','agy',google],['agy-claude-discuss','agy',claude],
+      ].map(([route,kind,model])=>({route,kind,executable:process.execPath,stateDir:join(dir,route),
+        grant:{id:route,expiresAt,maxCalls:3,timeoutMs:5000,cwd:repo,models:{[model]:kind}}})),
+      executeAgy:async input=>{
+        const payload=JSON.parse(input.stdin).message.content;
+        prompts.push(JSON.parse(payload.match(/^Request \(JSON array\):\n(.+)$/m)[1])[0].content);
+        return {stopped:false,exitCode:0,stderr:'',stdout:[
+          {event:'init',init:{model:claude,permission_mode:'request-review',cwd:input.cwd}},
+          {event:'step_update',step_update:{step_type:'agent_response'}},
+          {event:'result',result:{status:'SUCCESS',model:claude,num_turns:1,response:JSON.stringify({text:reply}),
+            usage:{input_tokens:20,output_tokens:10,thinking_tokens:0,cache_read_tokens:0,cache_write_tokens:0,total_tokens:30}}},
+        ].map(JSON.stringify).join('\n')+'\n'};
+      },
+    });
+    privacy=provider==='local-openai';
+    try{
+      faux.setResponses([
+        fauxAssistantMessage(fauxToolCall('run_command',{command,cwd:repo}),{stopReason:'toolUse'}),
+        c=>{
+          const result=JSON.parse(c.messages.findLast(m=>m.role==='toolResult').content.find(b=>b.type==='text').text);
+          assert.equal(result.error,'denied');
+          return fauxAssistantMessage('owner denied');
+        },
+      ]);
+      assert.equal((await main.run('command','Inspect a command approval')).message,'owner denied');
+      assert.deepEqual(attempted,expected);
+      assert.equal(cards.length,1);
+      assert.equal(cards[0].judgeSource,unknown?'規則說明（雲端判斷官不可用）':
+        `雲端判斷官（${provider==='local-openai'?'anthropic / '+claude:'openai / '+openai}）`);
+      assert.equal(cards[0].recommendation,unknown?'deny':'allow');
+      assert.equal(main.status().permissionAudit.at(-1).outcome,'denied');
+      if(provider==='local-openai'){
+        assert.equal(prompts.length,1);
+        const [prompt]=prompts;
+        assert.match(prompt,/指令（資料）：\necho \[PRIVATE_\d+\]/);
+        assert.match(prompt,/執行目錄（資料）：\n\[PRIVATE_\d+\]/);
+        assert.match(prompt,/\[withheld: looks like a password or key\]/);
+        assert.ok(!prompt.includes('PRIVATE-JUDGE-TERM')&&!prompt.includes(repo));
+        assert.ok(!prompt.includes(mockKey));
+      }
+    }finally{
+      await main.close();
+    }
+  });
 });
 
 class Element {

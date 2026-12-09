@@ -7,6 +7,7 @@ import {Type} from 'typebox';
 import {defineExtension,defineTool} from '@earendil-works/pi-durable';
 import {applyReplacements,type Replacement} from '../artifacts/exact-edits.ts';
 import type {ApprovalGate,ApprovalRequest} from '../host/approval-gate.ts';
+import {describeDeleteApproval,describeWriteApproval,judgeCommand,type CloudJudgeFn} from '../host/command-judge.ts';
 import {classifyRead,classifyWrite,classifyCommand,effectiveDecision,resolvePermissionPath,isPermissionMode,
   type EffectiveDecision,type PermissionDecision,type PermissionMode,type PermissionPolicy,type Tier,type WriteOp} from '../host/permission-policy.ts';
 import {executeWorkspaceCommand} from './workspace-command.ts';
@@ -22,6 +23,7 @@ export type PermissionAuditEntry={
 export type MachineToolsOptions={
   policy:PermissionPolicy; stateDirectory:string; workId:string; defaultCwd:string; mainIsLocal:boolean;
   getMode:()=>PermissionMode; guard:()=>void; approvalGate?:ApprovalGate; maskText?:(text:string)=>string;
+  judgeCommand?:CloudJudgeFn;
   execute?:typeof executeWorkspaceCommand;
 };
 
@@ -321,7 +323,7 @@ export function machineToolsExtension(o:MachineToolsOptions) {
   const strict={additionalProperties:false};
   const decisionFor=(tier:Tier,mode:PermissionMode,kind:ToolKind)=>effectiveDecision(tier,mode,{mainIsLocal:o.mainIsLocal,kind});
 
-  async function audited(tool:ToolName,kind:ToolKind,target:string,operation:(attempt:Attempt)=>Result|Promise<Result>,cwd?:string) {
+  async function audited(tool:ToolName,kind:ToolKind,target:string,operation:(attempt:Attempt)=>Result|Promise<Result>,cwd?:string,signal?:AbortSignal) {
     o.guard();
     const mode=o.getMode();
     let entry:PermissionAuditEntry|undefined,auditFd:number|undefined,backupPath:string|undefined;
@@ -343,8 +345,9 @@ export function machineToolsExtension(o:MachineToolsOptions) {
         backup(path){backupPath=path;},
       });
     }catch(error){
-      const message=error instanceof Error?error.message:String(error);
-      const code=errno(error)??message.split(': ',1)[0]!;
+      const aborted=signal?.aborted&&error===signal.reason;
+      const message=aborted?'aborted':error instanceof Error?error.message:String(error);
+      const code=aborted?'aborted':errno(error)??message.split(': ',1)[0]!;
       result={ok:false,error:code,...(code===message?{}:{message}),...(kind==='command'?{command:target,cwd}:{path:target}),
         ...(entry?{reason:entry.reason}:{}),...(backupPath?{backupPath}:{})};
     }
@@ -419,6 +422,7 @@ export function machineToolsExtension(o:MachineToolsOptions) {
     if(decision==='ask'){
       const detail='edits' in data?`精確替換 ${data.edits.length} 處`:op;
       await approve({kind:'machine-write',title:'允許這次檔案寫入？',
+        ...describeWriteApproval({targetPath:target.path,category:classification.category,op,editsCount:'edits' in data?data.edits.length:undefined}),
         detail:`${classification.reason}\n${target.path}\n${detail}`,scopeKey:'machine-write:'+target.path,signal});
       const current=pathTarget(input,policy);
       if(!current||pathKey(current.path)!==pathKey(target.path)||
@@ -518,6 +522,7 @@ export function machineToolsExtension(o:MachineToolsOptions) {
           if(!nested||(!isAbsolute(nested)&&nested!=='..'&&!nested.startsWith('..'+sep)))return refusal('delete-protected-entry');
           if(decision==='ask'){
             await approve({kind:'machine-delete',title:'允許把這個項目移到備份？',
+              ...describeDeleteApproval({targetPath:target.path,category:classification.category}),
               detail:`${classification.reason}\n${target.path}`,signal:context.abortSignal});
             const current=pathTarget(args.path,policy);
             if(!current?.stat||pathKey(current.path)!==pathKey(target.path)||!sameFile(target.stat,current.stat))return refusal('path-changed');
@@ -545,7 +550,12 @@ export function machineToolsExtension(o:MachineToolsOptions) {
           const classification=classifyCommand(args.command,cwd.path,{...readPolicy,mainIsLocal:o.mainIsLocal});
           const decision=attempt.check(classification);
           if(decision==='ask'){
-            await approve({kind:'machine-command',title:'允許執行這次指令？',
+            if(!o.approvalGate)return refusal('approval-unavailable');
+            const summary=await judgeCommand({command:args.command,cwd:cwd.path,classification,mainIsLocal:o.mainIsLocal,
+              askCloud:o.judgeCommand,key:'cmd-judge:'+o.workId+':'+randomUUID(),signal:context.abortSignal});
+            if(context.abortSignal?.aborted)return refusal('aborted');
+            o.guard();
+            await approve({kind:'machine-command',title:'允許執行這次指令？',...summary,
               detail:`${classification.reason}\n${args.command}\n工作目錄：${cwd.path}`,signal:context.abortSignal});
             const current=pathTarget(input,readPolicy);
             if(!current?.stat?.isDirectory()||pathKey(current.path)!==pathKey(cwd.path)||
@@ -554,7 +564,7 @@ export function machineToolsExtension(o:MachineToolsOptions) {
               o.getMode(),'command')==='deny')return refusal('permission-denied');
           }
           return execute({command:args.command,cwd:cwd.path,timeoutMs:args.timeoutMs,signal:context.abortSignal});
-        },input);
+        },input,context.abortSignal);
       },
     }),
   ]});
