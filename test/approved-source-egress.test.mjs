@@ -127,7 +127,7 @@ test('prepared secret text fails before endpoint, credential and monetary reserv
 });
 
 test('standard private-intake Main delegates multi-source code and document work with no private packet; replay is zero effect',async t=>{
- const root=mkdtempSync(join(tmpdir(),'mira-source-egress-')),models=createModels(),faux=fauxProvider({api:'source-egress-main',tokensPerSecond:Infinity});models.setProvider(faux.provider);
+ const root=mkdtempSync(join(tmpdir(),'mira-source-egress-')),models=createModels(),faux=fauxProvider({api:'source-egress-main',tokensPerSecond:0});models.setProvider(faux.provider);
  const publicA=Buffer.from('\uFEFFexport const add = (a,b) => a+b;\r\n'),publicB=Buffer.from('An example public claim and its evidence.\n');
  const a=join(root,'PrivateOwner-a.js'),b=join(root,'PrivateOwner-b.md');writeFileSync(a,publicA);writeFileSync(b,publicB);
  const sourcePolicy={mode:'approved-source-context',blockedTerms:['PrivateOwner'],sources:[{sourceId:'private-name-a',sha256:hash(publicA)},{sourceId:'private-name-b',sha256:hash(publicB)}]};

@@ -17,7 +17,7 @@ async function fixture(t,{workspace=true}={}){
  const dir=mkdtempSync(join(tmpdir(),'mira-web-output-')),root=join(dir,'project');mkdirSync(root);
  const name='成果.md';writeFileSync(join(root,name),'original');
  writeFileSync(join(root,'check.mjs'),'import {readFileSync} from "node:fs";import assert from "node:assert/strict";assert.match(readFileSync("成果.md","utf8"),/^\\uFEFF成果 /);');
- const models=createModels(),faux=fauxProvider({api:'web-output-test',tokensPerSecond:Infinity});models.setProvider(faux.provider);
+ const models=createModels(),faux=fauxProvider({api:'web-output-test',tokensPerSecond:0});models.setProvider(faux.provider);
  let authCalls=0;
  const options={models,authorize:async()=>{authCalls++;return {apiKey:'fixture'};},sources:[],
   grant:{id:'main',provider:'faux',model:'faux-1',maxCalls:20,expiresAt:Date.now()+120000},

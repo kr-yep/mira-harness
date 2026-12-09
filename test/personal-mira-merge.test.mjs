@@ -13,7 +13,7 @@ const say=text=>fauxAssistantMessage(text,{stopReason:'stop'});
 
 test('a cloud Main reply that quotes tool-call markup is delivered; only the local server returns unparsed calls as text',async t=>{
   const directory=mkdtempSync(join(tmpdir(),'mira-markup-'));
-  const faux=fauxProvider({api:'markup',tokensPerSecond:Infinity});faux.setResponses([say('Qwen 的工具呼叫長這樣：`<function=read_file>`，後面接參數。')]);
+  const faux=fauxProvider({api:'markup',tokensPerSecond:0});faux.setResponses([say('Qwen 的工具呼叫長這樣：`<function=read_file>`，後面接參數。')]);
   const models=createModels();models.setProvider(faux.provider);
   const main=await openMain({directory,workId:'w',models,sources:[],authorize:async()=>({apiKey:'test'}),
     grant:{id:'g',provider:'faux',model:'faux-1',expiresAt:Date.now()+60000,maxCalls:10}});
@@ -27,7 +27,7 @@ test('a reply too long for the stored answer is shortened, and the host\'s 記�
   const memory={file:join(root,'memory.sqlite'),scopes:['user:owner'],dataClasses:['private'],personal:true};
   const note={id:'tea',expectedVersion:0,scope:'user',kind:'preference',title:'喜歡紅茶',statement:'使用者喜歡紅茶',
     conditions:'飲料',topics:[],origin:'user-statement',evidence:'current-request',quote:'我喜歡紅茶',reason:'偏好'};
-  const faux=fauxProvider({api:'long-reply',tokensPerSecond:Infinity});
+  const faux=fauxProvider({api:'long-reply',tokensPerSecond:0});
   faux.setResponses([fauxAssistantMessage(fauxToolCall('remember',note),{stopReason:'toolUse'}),say('紅茶'.repeat(12000))]);
   const models=createModels();models.setProvider(faux.provider);
   const main=await openMain({directory:join(root,'state'),workId:'w',models,sources:[],memory,authorize:async()=>({apiKey:'test'}),
@@ -50,7 +50,7 @@ test('recalled personal memory reaches the personal Main but not a Main the conv
   seed('old','陽台的薄荷','使用者陽台種了一盆薄荷，夏天要每天澆水，看診在榮總',now-90*86400000);
   for(let i=0;i<40;i++)seed('f'+i,'雜記 '+i,'與主題無關的長段落。'.repeat(20),now-i*1000);
   store.close();
-  const faux=fauxProvider({api:'recall-switch',models:[{id:'local-a'},{id:'cloud-b'}],tokensPerSecond:Infinity});
+  const faux=fauxProvider({api:'recall-switch',models:[{id:'local-a'},{id:'cloud-b'}],tokensPerSecond:0});
   const models=createModels();models.setProvider(faux.provider);
   const seen=[];const reply=text=>(context,_o,_s,model)=>{seen.push({model:model.id,context:JSON.stringify(context.messages)});return fauxAssistantMessage(text);};
   const open=(id,model,mem)=>openMain({directory,workId:'work',models,sources:[],authorize:async()=>({apiKey:'test'}),...(mem?{memory:mem}:{}),

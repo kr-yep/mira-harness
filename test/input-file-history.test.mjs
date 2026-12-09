@@ -27,7 +27,7 @@ test('two missing host profiles do not authorize original words or topic scopes'
 });
 
 test('Main rejects a history normalization policy that does not match its installed private provider before authorization',async t=>{
- const root=mkdtempSync(join(tmpdir(),'mira-input-history-')),models=createModels(),faux=fauxProvider({api:'input-history-invalid',tokensPerSecond:Infinity});models.setProvider(faux.provider);t.after(()=>cleanup(root));
+ const root=mkdtempSync(join(tmpdir(),'mira-input-history-')),models=createModels(),faux=fauxProvider({api:'input-history-invalid',tokensPerSecond:0});models.setProvider(faux.provider);t.after(()=>cleanup(root));
  let auth=0;const profile=inputFileProfile({directory:root,workId:'reader',policy});
  const options={directory:root,workId:'reader',sources:[],models,grant:grant(),authorize:async()=>{auth++;return {apiKey:'synthetic'};},
   historyCatalog:()=>['reader'],historyInputFilePolicy:{...policy,maxBytes:32768},inputFiles:{...profile,request:()=>undefined,available:()=>false,read:()=>{throw Error('must not read');}}};
@@ -36,7 +36,7 @@ test('Main rejects a history normalization policy that does not match its instal
 });
 
 test('standard file host imports original user words, never foreign file/reply bytes; replay and withdrawal preserve calls',async t=>{
- const root=mkdtempSync(join(tmpdir(),'mira-input-history-')),models=createModels(),faux=fauxProvider({api:'input-history-service',tokensPerSecond:Infinity});models.setProvider(faux.provider);
+ const root=mkdtempSync(join(tmpdir(),'mira-input-history-')),models=createModels(),faux=fauxProvider({api:'input-history-service',tokensPerSecond:0});models.setProvider(faux.provider);
  let auth=0,session;const options={directory:root,workId:'source',sources:[],models,grant:grant(),authorize:async()=>{auth++;return {apiKey:'synthetic'};}};
  const host={options,inputFileIntake:{directory:root,policy},projects:[],resolveProject:()=>({...options})};
  const reopen=async()=>{session=await openServiceHost('unused',undefined,{loader:async()=>host});};await reopen();

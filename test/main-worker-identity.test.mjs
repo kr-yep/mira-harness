@@ -9,7 +9,7 @@ import {openMain} from '../src/runtime/main/main.ts';
 const call=(name,args)=>fauxAssistantMessage(fauxToolCall(name,args),{stopReason:'toolUse'});
 test('actual dispatch survives reopen, legacy metadata loss, amendment and unknown revision',async t=>{
  const dir=mkdtempSync(join(tmpdir(),'mira-identity-'));
- const faux=fauxProvider({api:'identity-test',tokensPerSecond:Infinity});
+ const faux=fauxProvider({api:'identity-test',tokensPerSecond:0});
  faux.setResponses([call('start_agent',{agent:'gemini',model:'gemini-3.8-flash-medium',brief:'offline task',role:'analysis'}),
   c=>call('collect_agent',{requestId:JSON.parse(c.messages.findLast(m=>m.role==='toolResult').content[0].text).requestId,waitMs:1000}),fauxAssistantMessage('done')]);
  const models=createModels();models.setProvider(faux.provider);let calls=0;
@@ -33,7 +33,7 @@ test('actual dispatch survives reopen, legacy metadata loss, amendment and unkno
 
 test('stored attempts of the removed start_pi route stay in the database and do not stop Main from opening',async t=>{
  const dir=mkdtempSync(join(tmpdir(),'mira-old-pi-'));
- const models=createModels(),faux=fauxProvider({api:'old-pi-test',tokensPerSecond:Infinity});faux.setResponses([fauxAssistantMessage('done')]);models.setProvider(faux.provider);
+ const models=createModels(),faux=fauxProvider({api:'old-pi-test',tokensPerSecond:0});faux.setResponses([fauxAssistantMessage('done')]);models.setProvider(faux.provider);
  const options={directory:dir,workId:'identity',models,sources:[],authorize:async()=>({apiKey:'offline'}),grant:{id:'main',provider:'faux',model:'faux-1',expiresAt:Date.now()+60000,maxCalls:5},
   workerGrant:{id:'worker',expiresAt:Date.now()+60000,maxCalls:5,executable:process.execPath,cwd:dir,models:{'gemini-3.8-flash-medium':'google'},timeoutMs:1000},approveWorker:()=>true,
   piWorkerGrant:{id:'old-pi',models:{'gpt-6-sol':['high']},maxCalls:5,expiresAt:Date.now()+60000}};

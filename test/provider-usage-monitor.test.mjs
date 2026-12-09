@@ -59,7 +59,7 @@ test('closing aborts and awaits the existing quota request; it never starts a re
 test('Main reads only cached observations; explicit quota tool refresh preserves model counts and exact input replay',async t=>{
  const dir=root(t);let probes=0;
  const monitor=new ProviderUsageMonitor(join(dir,'quota.json'),async()=>{probes++;return packet(Date.now());});
- const f=fauxProvider({api:'quota-test',tokensPerSecond:Infinity});
+ const f=fauxProvider({api:'quota-test',tokensPerSecond:0});
  f.setResponses([
   fauxAssistantMessage(fauxToolCall('read_resources',{}),{stopReason:'toolUse'}),
   fauxAssistantMessage(fauxToolCall('refresh_provider_usage',{}),{stopReason:'toolUse'}),

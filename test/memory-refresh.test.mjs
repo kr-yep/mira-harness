@@ -14,7 +14,7 @@ const finish=(message='Done')=>fauxAssistantMessage(message);
 const capture={id:'language',expectedVersion:0,scope:'user:owner',kind:'preference',title:'Language',statement:'Use old-language-marker',conditions:'For replies',topics:['writing'],origin:'user-statement',evidence:'current-request',quote:'old-language-marker',reason:'User stated'};
 
 for(const mutation of ['correct','retract'])for(const quoted of [false,true])test('shared memory '+mutation+' refreshes B '+(quoted?'with explicit A quote':'with independent requirements')+' after restart',async t=>{
- const root=mkdtempSync(join(tmpdir(),'mira-memory-refresh-')),handles=[],faux=fauxProvider({api:'memory-refresh-'+mutation,tokensPerSecond:Infinity});
+ const root=mkdtempSync(join(tmpdir(),'mira-memory-refresh-')),handles=[],faux=fauxProvider({api:'memory-refresh-'+mutation,tokensPerSecond:0});
  const models=createModels();models.setProvider(faux.provider);
  const options={directory:root,models,authorize:async()=>({apiKey:'test'}),sources:[],isolatedConversationStorage:true,historyCatalog:()=>['source','reader'],
    memory:{file:join(root,'memory.sqlite'),scopes:['user:owner'],dataClasses:['private']},

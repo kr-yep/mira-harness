@@ -16,7 +16,7 @@ const last=c=>JSON.parse(c.messages.findLast(m=>m.role==='toolResult').content.f
 async function setup(t,responses,{draft='# Candidate\r\nsource value: 42\r\n',hang=false}={}){
   const dir=mkdtempSync(join(tmpdir(),'mira-main-local-'));writeFileSync(join(dir,'source.md'),'WORKER_ONLY_SOURCE_731: value 42\r\n');
   writeFileSync(join(dir,'second.md'),'second dependency');
-  const faux=fauxProvider({api:'main-local-test',tokensPerSecond:Infinity});faux.setResponses(responses);
+  const faux=fauxProvider({api:'main-local-test',tokensPerSecond:0});faux.setResponses(responses);
   const models=createModels();models.setProvider(faux.provider);
   const raw=localMainConnection({baseUrl:'http://127.0.0.1:19876/v1',model:'Qwen3.8-27B',contextWindow:8192,maxTokens:512,reasoning:'xhigh',sampling:'qwen3.8-official-v1'});
   const calls=[],counts=[];let auths=0,checks=0;

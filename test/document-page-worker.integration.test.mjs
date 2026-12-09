@@ -14,7 +14,7 @@ const last=c=>{const message=c.messages.findLast(m=>m.role==='toolResult');asser
 for(const supported of [true,false])test('targeted native page capability='+supported+'; text-only Main and no repeated image send',async t=>{
  const f=documentFixture(t),root=path.join(f.root,'workspace'),cand=path.join(f.root,'candidates');fs.mkdirSync(root);
  fs.writeFileSync(path.join(root,'note.md'),'original');
- const models=createModels(),faux=fauxProvider({api:'markdown-worker-offline',tokensPerSecond:Infinity,models:[{id:'faux-1',input:['text']}]});models.setProvider(faux.provider);
+ const models=createModels(),faux=fauxProvider({api:'markdown-worker-offline',tokensPerSecond:0,models:[{id:'faux-1',input:['text']}]});models.setProvider(faux.provider);
  const model='openai-codex/gpt-6.1-sol:medium';let written,ticket,firstTicket,markdownPath,publicationId;const imageTrace=path.join(f.root,'image-trace.jsonl');process.env.FAKE_PI_IMAGES_OUT=imageTrace;
  const catalog=new Proxy(models,{get(target,key){if(key==='getModel')return (provider,id)=>provider==='openai-codex'&&id==='gpt-6.1-sol'?{input:supported?['text','image']:['text']}:target.getModel(provider,id);
   const value=target[key];return typeof value==='function'?value.bind(target):value;}});

@@ -24,7 +24,7 @@ export async function setup(t,responses=[],project='one'){
     // Original packet only; originPath is never opened.
     writeFileSync(target,readFileSync(new URL('../'+source.path,import.meta.url)));
   }
-  const faux=fauxProvider({api:'knowledge-main',tokensPerSecond:Infinity});faux.setResponses(responses);
+  const faux=fauxProvider({api:'knowledge-main',tokensPerSecond:0});faux.setResponses(responses);
   const models=createModels();models.setProvider(faux.provider);
   const options={directory:join(root,'state'),workId:'work',models,authorize:async()=>({apiKey:'test'}),sources:[],
     project:{id:project,profileHash:digest(project)},

@@ -14,7 +14,7 @@ const result=c=>JSON.parse(c.messages.findLast(m=>m.role==='toolResult').content
 const grant=()=>({id:'shared',provider:'faux',model:'faux-1',maxCalls:45,expiresAt:Date.now()+120000});
 const cleanup=root=>{assert.ok(resolve(root).startsWith(resolve(tmpdir())+sep+'mira-history-'));rmSync(root,{recursive:true,force:true});};
 function setup(t){
- const root=mkdtempSync(join(tmpdir(),'mira-history-')),faux=fauxProvider({api:'history',tokensPerSecond:Infinity}),models=createModels();models.setProvider(faux.provider);
+ const root=mkdtempSync(join(tmpdir(),'mira-history-')),faux=fauxProvider({api:'history',tokensPerSecond:0}),models=createModels();models.setProvider(faux.provider);
  const handles=[],catalog=['source','reader'];
  const options={directory:root,grant:grant(),models,authorize:async()=>({apiKey:'test'}),sources:[],isolatedConversationStorage:true,historyCatalog:()=>catalog};
  t.after(async()=>{for(const main of handles)await main.close();cleanup(root);});

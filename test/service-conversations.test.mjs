@@ -29,7 +29,7 @@ test('conversation creation is idempotent across reopen, binding is fixed and cu
 
 test('web conversations isolate histories while new chats retain the same grant and cumulative limit across restart',async t=>{
   const root=mkdtempSync(join(tmpdir(),'mira-conversation-web-'));const contexts=[];
-  const faux=fauxProvider({api:'multi-chat',tokensPerSecond:Infinity});faux.setResponses(Array.from({length:3},()=>c=>{contexts.push(JSON.stringify(c));return finish();}));
+  const faux=fauxProvider({api:'multi-chat',tokensPerSecond:0});faux.setResponses(Array.from({length:3},()=>c=>{contexts.push(JSON.stringify(c));return finish();}));
   const models=createModels();models.setProvider(faux.provider);
   let entered,release,calls=0;const started=new Promise(resolve=>entered=resolve),held=new Promise(resolve=>release=resolve);
   const options={directory:root,models,sources:[],authorize:async()=>{if(++calls===1){entered();await held;}return {apiKey:'synthetic'};},grant:{id:'shared',provider:'faux',model:'faux-1',maxCalls:2,expiresAt:Date.now()+60000}};

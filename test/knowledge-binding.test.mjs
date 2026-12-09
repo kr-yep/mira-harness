@@ -28,7 +28,7 @@ function fixture(){
   const root=mkdtempSync(join(tmpdir(),'mira-binding-')),directory=join(root,'state'),workspace=join(root,'workspace');
   mkdirSync(directory);mkdirSync(workspace);
   for(const s of packet){const bytes=readFileSync(resolve(s.path));assert.equal(sha(bytes),s.sha256);writeFileSync(join(workspace,s.id+'.md'),bytes);}
-  const faux=fauxProvider({api:'knowledge-binding',tokensPerSecond:Infinity}),models=createModels();models.setProvider(faux.provider);
+  const faux=fauxProvider({api:'knowledge-binding',tokensPerSecond:0}),models=createModels();models.setProvider(faux.provider);
   const options={directory,workId:'binding-work',models,authorize:async()=>({apiKey:'local'}),sources:[],
     grant:{id:'local-faux',provider:'faux',model:'faux-1',expiresAt:Date.now()+600000,maxCalls:80},
     workspace:{root:workspace,files:paths,writablePaths:paths,execution:'trusted-local',

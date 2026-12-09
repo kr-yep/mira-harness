@@ -18,7 +18,7 @@ function setup(t){
   const store=new ContextMemory(memory.file),opened=[];
   t.after(async()=>{for(const main of opened)await main.close();store.close();assert.ok(resolve(root).startsWith(resolve(tmpdir())+sep+'mira-main-memory-'));rmSync(root,{recursive:true,force:true});});
   return {root,memory,store,async open(responses,id='work',extra={}){
-    const faux=fauxProvider({api:'memory-'+id,tokensPerSecond:Infinity});faux.setResponses(responses);const models=createModels();models.setProvider(faux.provider);
+    const faux=fauxProvider({api:'memory-'+id,tokensPerSecond:0});faux.setResponses(responses);const models=createModels();models.setProvider(faux.provider);
     const options={directory:join(root,id),workId:id,models,authorize:async()=>({apiKey:'test'}),sources:[],memory,
       grant:{id:'grant-'+id,provider:'faux',model:'faux-1',expiresAt:Date.now()+60000,maxCalls:15},...extra};
     let main=await openMain(options);opened.push(main);return {get main(){return main;},faux,options,async reopen(){await main.close();main=await openMain(options);opened.push(main);}};

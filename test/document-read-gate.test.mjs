@@ -14,7 +14,7 @@ const result=c=>{const m=message(c);assert.equal(m.isError,false,JSON.stringify(
 for(const childConfigured of [true,false])test('document body reading: '+(childConfigured?'a configured child route does not close direct reads':'no child configured keeps direct reading'),async t=>{
  const f=documentFixture(t),workspace=path.join(f.root,'workspace');fs.mkdirSync(workspace);
  fs.writeFileSync(path.join(workspace,'note.md'),'original');
- const models=createModels(),faux=fauxProvider({api:'document-read-gate-offline',tokensPerSecond:Infinity,models:[{id:'faux-1',input:['text']}]});models.setProvider(faux.provider);
+ const models=createModels(),faux=fauxProvider({api:'document-read-gate-offline',tokensPerSecond:0,models:[{id:'faux-1',input:['text']}]});models.setProvider(faux.provider);
  const main=await openMain({directory:f.root,workId:'work',sources:[],models,project,inputFiles:f.provider,documents:f.factory,
   authorize:async()=>({apiKey:'fixture'}),grant:{id:'main',provider:'faux',model:'faux-1',maxCalls:20,expiresAt:Date.now()+600000},
   workspace:{root:workspace,files:['note.md'],writablePaths:['note.md'],execution:'trusted-local',checks:[{id:'format',description:'fixture',executable:process.execPath,args:['-e','process.exit(0)'],timeoutMs:3000}]},

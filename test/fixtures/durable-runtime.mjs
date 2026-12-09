@@ -14,7 +14,7 @@ export async function openFixture(directory, options = {}) {
   ledger.openTask('work', { limitMicros: 100 });
   const authority = new WorkAuthority(join(directory, 'work.sqlite'));
   const work = authority.create('work');
-  const faux = fauxProvider({ api: options.api ?? 'mira-test-faux', tokensPerSecond: Infinity });
+  const faux = fauxProvider({ api: options.api ?? 'mira-test-faux', tokensPerSecond: 0 });
   faux.setResponses(options.responses ?? [fauxAssistantMessage('candidate', { responseId: 'synthetic-result' })]);
   const models = createModels(); models.setProvider(faux.provider);
   const route = options.routeFactory?.({ authority, ledger });

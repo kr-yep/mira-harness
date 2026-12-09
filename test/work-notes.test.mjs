@@ -12,7 +12,7 @@ const call=(name,args)=>fauxAssistantMessage(fauxToolCall(name,args),{stopReason
 const finish=(message='Done',evidence=[])=>fauxAssistantMessage(message);
 const result=c=>JSON.parse(c.messages.findLast(m=>m.role==='toolResult').content[0].text);
 async function fixture(t,withWorkspace=false){
- const directory=mkdtempSync(join(tmpdir(),'mira-work-notes-')),faux=fauxProvider({api:'work-notes',tokensPerSecond:Infinity}),models=createModels();models.setProvider(faux.provider);
+ const directory=mkdtempSync(join(tmpdir(),'mira-work-notes-')),faux=fauxProvider({api:'work-notes',tokensPerSecond:0}),models=createModels();models.setProvider(faux.provider);
  const path=join(directory,'source.txt');writeFileSync(path,'Current file content.');
  const options={directory,workId:'work',models,authorize:async()=>({apiKey:'test'}),sources:[{id:'source',description:'Current source',path}],
   grant:{id:'test',provider:'faux',model:'faux-1',expiresAt:Date.now()+120000,maxCalls:60}};

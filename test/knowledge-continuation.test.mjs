@@ -16,7 +16,7 @@ const seed=[reg('a'),reg('b'),reg('c'),search(),c=>finish(old+'：'+last(c).hits
 async function fixture(t){
  const root=mkdtempSync(join(tmpdir(),'mira-knowledge-cont-')),workspace=join(root,'workspace');mkdirSync(workspace);
  for(const [name,text] of Object.entries({'a.txt':'記憶驗收 '+old+'。\n','b.txt':'另一筆 B。\n','c.txt':'另一筆 C。\n','a2.txt':'記憶驗收 '+corrected+'。\n'}))writeFileSync(join(workspace,name),text);
- const faux=fauxProvider({api:'knowledge-continuation',tokensPerSecond:Infinity}),models=createModels();models.setProvider(faux.provider);
+ const faux=fauxProvider({api:'knowledge-continuation',tokensPerSecond:0}),models=createModels();models.setProvider(faux.provider);
  const config={directory:join(root,'main'),workId:'work',models,authorize:async()=>({apiKey:'test'}),sources:[],
   grant:{id:'test',provider:'faux',model:'faux-1',maxCalls:100,expiresAt:Date.now()+180000},
   workspace:{root:workspace,files:['a.txt','a2.txt','b.txt','c.txt','output.md'],writablePaths:['output.md'],execution:'trusted-local',

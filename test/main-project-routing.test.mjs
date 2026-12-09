@@ -14,7 +14,7 @@ const finish=(message='Destination completed',state='answered')=>fauxAssistantMe
 const route=()=>call('route_project',{projectId:'b',selfContained:true});
 function fixture(t){
   const root=mkdtempSync(join(tmpdir(),'mira-main-project-route-')),path=join(root,'host.json');
-  const faux=fauxProvider({api:'project-route',tokensPerSecond:Infinity}),models=createModels();models.setProvider(faux.provider);
+  const faux=fauxProvider({api:'project-route',tokensPerSecond:0}),models=createModels();models.setProvider(faux.provider);
   for(const id of ['a','b']){mkdirSync(join(root,id));writeFileSync(join(root,id,'note.txt'),id+' private project content');}
   const config={directory:'state',workId:'default',piCli:'missing.js',sources:[],
     grant:{id:'shared',provider:'openai-codex',model:'gpt-6-sol',maxCalls:20,expiresAt:Date.now()+120000},

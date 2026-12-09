@@ -9,7 +9,7 @@ const call=(name,args)=>fauxAssistantMessage(fauxToolCall(name,args),{stopReason
 const finish=()=>fauxAssistantMessage('done');
 const result=c=>JSON.parse(c.messages.findLast(m=>m.role==='toolResult').content.find(b=>b.type==='text').text);
 function setup(t){
- const root=mkdtempSync(join(tmpdir(),'mira-topics-live-')),faux=fauxProvider({api:'topic-tools',tokensPerSecond:Infinity}),models=createModels();models.setProvider(faux.provider);
+ const root=mkdtempSync(join(tmpdir(),'mira-topics-live-')),faux=fauxProvider({api:'topic-tools',tokensPerSecond:0}),models=createModels();models.setProvider(faux.provider);
  const handles=[],catalog=['source','reader','third'];
  const options={directory:root,grant:{id:'shared',provider:'faux',model:'faux-1',maxCalls:80,expiresAt:Date.now()+120000},
  models,authorize:async()=>({apiKey:'test'}),sources:[],isolatedConversationStorage:true,historyCatalog:()=>catalog};

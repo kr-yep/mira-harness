@@ -9,7 +9,7 @@ import {MainService} from '../src/runtime/main/main-service.ts';
 import {serveMainWeb} from '../src/runtime/host/web-service.ts';
 const finish=message=>fauxAssistantMessage(message);
 async function fixture(t,{unknown=false}={}){
-  const root=mkdtempSync(join(tmpdir(),'mira-web-branch-')),faux=fauxProvider({api:'branch-web-test',tokensPerSecond:Infinity});
+  const root=mkdtempSync(join(tmpdir(),'mira-web-branch-')),faux=fauxProvider({api:'branch-web-test',tokensPerSecond:0});
   faux.setResponses(unknown?[fauxAssistantMessage('',{stopReason:'error'})]:['original','branch','rerun'].map(finish));
   const models=createModels();models.setProvider(faux.provider);
   const options={directory:root,models,authorize:async()=>({apiKey:'test'}),sources:[],isolatedConversationStorage:true,

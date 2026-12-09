@@ -15,7 +15,7 @@ const forget=call('retract_memory',{id:'language',expectedVersion:1,quote:'Forge
 const request='Forget my language preference. Then list the retained requirements.';
 async function setup(t,responses=[forget,finish('Keep all work local.')],extra={}){
  const root=mkdtempSync(join(tmpdir(),'mira-continuation-')),file=join(root,'inbox.sqlite');
- const faux=fauxProvider({api:'continuation-test',tokensPerSecond:Infinity});faux.setResponses([call('remember',remember),finish('Recorded.'),...responses]);
+ const faux=fauxProvider({api:'continuation-test',tokensPerSecond:0});faux.setResponses([call('remember',remember),finish('Recorded.'),...responses]);
  const models=createModels();models.setProvider(faux.provider);
  const config={directory:join(root,'main'),workId:'work',models,sources:[],authorize:async()=>({apiKey:'test'}),
    memory:{file:join(root,'memory.sqlite'),scopes:['user:owner'],dataClasses:['private']},

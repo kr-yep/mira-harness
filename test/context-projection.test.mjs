@@ -192,7 +192,7 @@ test('unknown, changed and oversized sources stay unavailable or unprojected ins
 for(const recentGroups of [1,3])test(`real Main and Durable retain originals across restart, recall without rerunning the file read and reject old revision references (${recentGroups} recent groups)`,async t=>{
  const directory=mkdtempSync(join(tmpdir(),'mira-durable-projection-')),workspace=join(directory,'workspace');mkdirSync(workspace);
  const files=['a.txt','b.txt','c.txt','d.txt'];for(const file of files)writeFileSync(join(workspace,file),file==='a.txt'?'ORIGINAL '.repeat(1200):file);
- const faux=fauxProvider({api:'context-projection',tokensPerSecond:Infinity}),models=createModels();models.setProvider(faux.provider);
+ const faux=fauxProvider({api:'context-projection',tokensPerSecond:0}),models=createModels();models.setProvider(faux.provider);
  const options={directory,workId:'work',models,authorize:async()=>({apiKey:'test'}),sources:[],
   grant:{id:'grant',provider:'faux',model:'faux-1',expiresAt:Date.now()+120000,maxCalls:12},
   workspace:{root:workspace,files,writablePaths:files,execution:'trusted-local',checks:[{id:'check',description:'fixture',executable:process.execPath,args:['-e','process.exit(0)'],timeoutMs:1000}]}};
@@ -238,7 +238,7 @@ for(const recentGroups of [1,3])test(`real Main and Durable retain originals acr
 
 test('an existing conversation without a projection policy stays on its original input path until a new revision',async t=>{
  const directory=mkdtempSync(join(tmpdir(),'mira-durable-projection-'));
- const faux=fauxProvider({api:'legacy-projection',tokensPerSecond:Infinity}),models=createModels();models.setProvider(faux.provider);
+ const faux=fauxProvider({api:'legacy-projection',tokensPerSecond:0}),models=createModels();models.setProvider(faux.provider);
  const options={directory,workId:'work',models,authorize:async()=>({apiKey:'test'}),sources:[],
   grant:{id:'legacy',provider:'faux',model:'faux-1',expiresAt:Date.now()+60000,maxCalls:3}};
  let main=await openMain(options);

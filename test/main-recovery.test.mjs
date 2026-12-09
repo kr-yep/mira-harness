@@ -17,7 +17,7 @@ import {openMain} from '../src/runtime/main/main.ts';
 const decision=(outcome,extra={})=>({outcome,evidence:'independent host transport/process evidence',executionStopped:true,...extra});
 const complete={state:'completed',response:'candidate',conversationId:'01234567-89ab-cdef-0123-456789abcdef',numTurns:1,usage:{total_tokens:4},wallMs:1,stdout:'raw',stderr:'',exitCode:0};
 function dir(t){const d=mkdtempSync(join(tmpdir(),'mira-recovery-'));t.after(()=>rmSync(d,{recursive:true,force:true}));return d;}
-function model(responses){const f=fauxProvider({api:'recovery-test',tokensPerSecond:Infinity});f.setResponses(responses);const models=createModels();models.setProvider(f.provider);return {f,models};}
+function model(responses){const f=fauxProvider({api:'recovery-test',tokensPerSecond:0});f.setResponses(responses);const models=createModels();models.setProvider(f.provider);return {f,models};}
 const grant=()=>({id:'recovery',provider:'faux',model:'faux-1',maxCalls:3,expiresAt:Date.now()+60000});
 const finish=(message='done',evidence=[])=>fauxAssistantMessage(message);
 

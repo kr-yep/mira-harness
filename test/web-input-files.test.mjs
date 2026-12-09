@@ -11,7 +11,7 @@ import {serveMainWeb} from '../src/runtime/host/web-service.ts';
 const tool=(name,args)=>fauxAssistantMessage(fauxToolCall(name,args),{stopReason:'toolUse'});
 const last=c=>JSON.parse(c.messages.findLast(m=>m.role==='toolResult').content[0].text);
 async function fixture(t,{enabled=true,maxBytes=131072}={}){
- const root=mkdtempSync(join(tmpdir(),'mira-web-upload-')),models=createModels(),faux=fauxProvider({api:'web-upload',tokensPerSecond:Infinity});models.setProvider(faux.provider);let auth=0;
+ const root=mkdtempSync(join(tmpdir(),'mira-web-upload-')),models=createModels(),faux=fauxProvider({api:'web-upload',tokensPerSecond:0});models.setProvider(faux.provider);let auth=0;
  const grant={id:'main',provider:'faux',model:'faux-1',maxCalls:20,expiresAt:Date.now()+120000};
  const service=new MainService({inboxFile:join(root,'service.sqlite'),...(enabled?{inputFiles:{directory:root,policy:{maxBytes,allowedExtensions:['.md','.txt']}}}:{}),
   openWork:(workId,input)=>openMain({directory:root,workId,sources:[],models,grant,...input,isolatedConversationStorage:workId!=='work',authorize:async()=>{auth++;return {apiKey:'fixture'};}})});

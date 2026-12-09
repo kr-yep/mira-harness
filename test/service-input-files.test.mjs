@@ -12,7 +12,7 @@ const tool=(name,args)=>fauxAssistantMessage(fauxToolCall(name,args),{stopReason
 const finish=message=>fauxAssistantMessage(message);
 const selection=file=>({uploadId:file.uploadId,sha256:file.sha256});
 function fixture(t,{ignore=false,enabled=true}={}){
- const root=mkdtempSync(join(tmpdir(),'mira-service-input-')),models=createModels(),faux=fauxProvider({api:'service-input',tokensPerSecond:Infinity});models.setProvider(faux.provider);
+ const root=mkdtempSync(join(tmpdir(),'mira-service-input-')),models=createModels(),faux=fauxProvider({api:'service-input',tokensPerSecond:0});models.setProvider(faux.provider);
  let auth=0,service;const policy={maxBytes:65536,allowedExtensions:['.md','.txt']};
  const mainOptions={directory:root,workId:'work',models,sources:[],authorize:async()=>{auth++;return {apiKey:'fixture'};},grant:{id:'test',provider:'faux',model:'faux-1',maxCalls:30,expiresAt:Date.now()+120000}};
  const options={inboxFile:join(root,'service.sqlite'),...(enabled?{inputFiles:{directory:root,policy}}:{}),

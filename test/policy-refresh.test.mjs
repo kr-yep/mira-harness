@@ -11,7 +11,7 @@ const finish=message=>fauxAssistantMessage(message);
 
 async function setup(t){
   const directory=mkdtempSync(join(tmpdir(),'mira-policy-refresh-')),handles=[];
-  const faux=fauxProvider({api:'policy-refresh-test',tokensPerSecond:Infinity}),models=createModels();models.setProvider(faux.provider);
+  const faux=fauxProvider({api:'policy-refresh-test',tokensPerSecond:0}),models=createModels();models.setProvider(faux.provider);
   const options={directory,models,sources:[],authorize:async()=>({apiKey:'test'}),isolatedConversationStorage:true,
     grant:{id:'test',provider:'faux',model:'faux-1',maxCalls:8,expiresAt:Date.now()+60000}};
   const open=async workId=>{const main=await openMain({...options,workId});handles.push(main);return main;};

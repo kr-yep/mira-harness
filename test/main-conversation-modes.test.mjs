@@ -22,7 +22,7 @@ async function setup(t,responses,{privacy=false,discussion=false,fileText='expor
   const dir=mkdtempSync(join(tmpdir(),'mira-modes-'));const root=join(dir,'ws');mkdirSync(root);
   writeFileSync(join(root,'a.ts'),fileText);
   const source=join(dir,'source.txt');writeFileSync(source,'requirement');
-  const faux=fauxProvider({api:'main-test',tokensPerSecond:Infinity});faux.setResponses(responses);
+  const faux=fauxProvider({api:'main-test',tokensPerSecond:0});faux.setResponses(responses);
   const models=createModels();models.setProvider(faux.provider);
   const modes={privacy,discussion};
   const piOut=join(dir,'pi-prompts.jsonl'),claudeOut=join(dir,'claude-prompts.jsonl');

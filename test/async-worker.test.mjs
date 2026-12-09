@@ -83,7 +83,7 @@ test('Main reads useful independent context before worker resolves, then collect
  const source=join(f.dir,'source.txt');writeFileSync(source,'Independent requirement: preserve user edits.');
  const call=(name,args)=>fauxAssistantMessage(fauxToolCall(name,args),{stopReason:'toolUse'});
  const last=context=>JSON.parse(context.messages.findLast(m=>m.role==='toolResult').content[0].text);
- const faux=fauxProvider({api:'async-main',tokensPerSecond:Infinity});faux.setResponses([
+ const faux=fauxProvider({api:'async-main',tokensPerSecond:0});faux.setResponses([
   call('start_agent',{agent:'gemini',model,brief:'bounded independent review',role:'review'}),
   context=>{const r=last(context);requestId=r.requestId;assert.equal(r.state,'running');assert.equal(c.calls,1);return call('read_context',{id:'source'});},
   context=>{assert.match(last(context).text,/preserve user edits/);readWhileRunning=true;c.pending[0]();return call('collect_agent',{requestId,waitMs:1000});},
@@ -105,7 +105,7 @@ test('a Gemini start is refused before sending once the agy pool reaches the 20%
  const snapshot={kind:'provider-quota-observations',admission:'observation-only',state:'settled',readAt:Date.now(),clockRegressed:false,
   maxAgeMs:600000,refreshAllowedInMs:0,routes:{agy:{state:'observed',stale:false,windows:[{id:'week',usedPercent:85}]}}};
  const monitor={view:()=>snapshot,viewForAdmission:()=>snapshot,refresh:async()=>snapshot};
- const faux=fauxProvider({api:'async-main',tokensPerSecond:Infinity});faux.setResponses([
+ const faux=fauxProvider({api:'async-main',tokensPerSecond:0});faux.setResponses([
   call('start_agent',{agent:'gemini',model,brief:'bounded work'}),
   context=>{refused=JSON.stringify(context.messages.at(-1));return fauxAssistantMessage('reserve reached');}]);
  const models=createModels();models.setProvider(faux.provider);
@@ -119,7 +119,7 @@ test('a Gemini start is refused before sending once the agy pool reaches the 20%
 
 for(const operation of ['close','amend'])test('Main '+operation+' drains background work and rejects premature answered delivery',async t=>{
  const f=directory(t),c=controlled();const call=(name,args)=>fauxAssistantMessage(fauxToolCall(name,args),{stopReason:'toolUse'});
- const faux=fauxProvider({api:'lifecycle-'+operation,tokensPerSecond:Infinity});faux.setResponses([
+ const faux=fauxProvider({api:'lifecycle-'+operation,tokensPerSecond:0});faux.setResponses([
   call('start_agent',{agent:'gemini',model,brief:'bounded review'}),
   fauxAssistantMessage('premature'),
   context=>{assert.match(JSON.stringify(context.messages.at(-1)),/workers-still-running/);

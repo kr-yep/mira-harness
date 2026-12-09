@@ -15,7 +15,7 @@ import {handleServiceLine,observeService} from '../scripts/service.mjs';
 const tool=(name,args)=>fauxAssistantMessage(fauxToolCall(name,args),{stopReason:'toolUse'});
 const finish=text=>fauxAssistantMessage(text);
 function fixture(t,{authorize,worker=false,runWorker}={}){
- const root=mkdtempSync(join(tmpdir(),'mira-service-withdraw-')),models=createModels(),faux=fauxProvider({api:'withdraw-test',tokensPerSecond:Infinity});models.setProvider(faux.provider);
+ const root=mkdtempSync(join(tmpdir(),'mira-service-withdraw-')),models=createModels(),faux=fauxProvider({api:'withdraw-test',tokensPerSecond:0});models.setProvider(faux.provider);
  let service,auth=0;const policy={maxBytes:65536,allowedExtensions:['.md']};
  const grant={id:'main',provider:'faux',model:'faux-1',maxCalls:20,expiresAt:Date.now()+120000};
  let workerCalls=0;const workerOptions=worker?{workerGrant:{id:'agy',expiresAt:Date.now()+120000,maxCalls:4,executable:process.execPath,cwd:root,models:{'gemini-3.8-flash-medium':'google'},timeoutMs:1000},approveWorker:()=>true,
@@ -53,7 +53,7 @@ test('a fresh independent process recovers the pending intent without claiming o
  import {MainService} from ${JSON.stringify(new URL('../src/runtime/main/main-service.ts',import.meta.url).href)};
  import {openMain} from ${JSON.stringify(new URL('../src/runtime/main/main.ts',import.meta.url).href)};
  import {join} from 'node:path';import assert from 'node:assert/strict';
- const [root,grantJson]=process.argv.slice(1),grant=JSON.parse(grantJson),models=createModels(),faux=fauxProvider({api:'withdraw-test',tokensPerSecond:Infinity});models.setProvider(faux.provider);let auth=0;
+ const [root,grantJson]=process.argv.slice(1),grant=JSON.parse(grantJson),models=createModels(),faux=fauxProvider({api:'withdraw-test',tokensPerSecond:0});models.setProvider(faux.provider);let auth=0;
  const service=new MainService({inboxFile:join(root,'service.sqlite'),inputFiles:{directory:root,policy:{maxBytes:65536,allowedExtensions:['.md']}},
  openWork:(workId,input)=>openMain({directory:root,workId,models,sources:[],grant,...input,authorize:async()=>{auth++;throw Error('must-not-send');}})});
  try{const result=await service.recover(),state=await service.status('work');await service.waitForIdle();assert.equal(auth,0);assert.equal(faux.state.callCount,0);

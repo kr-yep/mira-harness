@@ -9,7 +9,7 @@ import {MainService} from '../src/runtime/main/main-service.ts';
 import {handleServiceLine,observeService} from '../scripts/service.mjs';
 
 function fixture(t,authorize=async()=>({apiKey:'test'})){
-  const root=mkdtempSync(join(tmpdir(),'mira-service-cli-')),faux=fauxProvider({api:'service-cli',tokensPerSecond:Infinity});
+  const root=mkdtempSync(join(tmpdir(),'mira-service-cli-')),faux=fauxProvider({api:'service-cli',tokensPerSecond:0});
   faux.setResponses(['first','second','third'].map(message=>fauxAssistantMessage(message)));
   const models=createModels();models.setProvider(faux.provider);
   const config={directory:join(root,'main'),workId:'work',models,authorize,sources:[],

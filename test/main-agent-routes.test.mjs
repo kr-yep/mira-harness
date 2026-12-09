@@ -21,7 +21,7 @@ async function setup(t,responses,{used=30,reviewer=false,unread=false,open=true}
   for(const d of [root])rmSync(d,{recursive:true,force:true});
   (await import('node:fs')).mkdirSync(root);writeFileSync(join(root,'a.ts'),'export const a=0;\n');
   const source=join(dir,'source.txt');writeFileSync(source,'requirement');
-  const faux=fauxProvider({api:'main-test',tokensPerSecond:Infinity});faux.setResponses(responses);
+  const faux=fauxProvider({api:'main-test',tokensPerSecond:0});faux.setResponses(responses);
   const models=createModels();models.setProvider(faux.provider);
   let observed=used,read=!unread;
   const unreadView=()=>({...usage(observed),state:'not-queried',routes:{openai:{state:'unavailable',stale:true,ageMs:null,windows:[]}}});

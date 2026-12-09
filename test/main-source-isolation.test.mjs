@@ -9,7 +9,7 @@ const call=(name,args)=>fauxAssistantMessage(fauxToolCall(name,args),{stopReason
 test('source receipts isolate repeated local task IDs and preserve exact replay',async t=>{
  const directory=mkdtempSync(join(tmpdir(),'mira-source-isolation-')),path=join(directory,'source.txt');
  t.after(()=>rmSync(directory,{recursive:true,force:true}));writeFileSync(path,'One admitted source');
- const faux=fauxProvider({api:'main-test',tokensPerSecond:Infinity}),models=createModels();models.setProvider(faux.provider);
+ const faux=fauxProvider({api:'main-test',tokensPerSecond:0}),models=createModels();models.setProvider(faux.provider);
  const receipts=[];
  const responses=()=>[call('read_context',{id:'source'}),context=>{
   const result=context.messages.findLast(message=>message.role==='toolResult');assert.ok(!result.isError);

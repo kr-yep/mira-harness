@@ -12,7 +12,7 @@ const finish=text=>fauxAssistantMessage(text);
 function setup(t,auth=async()=>({apiKey:'test'})){
   const root=mkdtempSync(join(tmpdir(),'mira-main-service-')),file=join(root,'service.sqlite'),providers=new Map(),configs=new Map();
   for(const workId of ['work','other']){
-    const faux=fauxProvider({api:'service-'+workId,tokensPerSecond:Infinity});
+    const faux=fauxProvider({api:'service-'+workId,tokensPerSecond:0});
     faux.setResponses([finish('first'),finish('second'),finish('third')]);providers.set(workId,faux);
     const models=createModels();models.setProvider(faux.provider);
     configs.set(workId,{directory:join(root,workId),workId,models,authorize:auth,sources:[],

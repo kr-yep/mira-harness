@@ -67,7 +67,7 @@ test('catalog refuses invalid capabilities and protects controls/state/memory ac
 });
 
 test('real service/HTTP resolve project files, sources, memory and history separately while sharing the grant across reopen',async t=>{
-  const f=fixture(t),faux=fauxProvider({api:'project-isolation',tokensPerSecond:Infinity}),models=createModels();models.setProvider(faux.provider);
+  const f=fixture(t),faux=fauxProvider({api:'project-isolation',tokensPerSecond:0}),models=createModels();models.setProvider(faux.provider);
   f.config.grant.maxCalls=10;f.save();
   const loader=async(...args)=>{const host=await loadMainHost(...args);Object.assign(host.options,{models,authorize:async()=>({apiKey:'synthetic'}),
     grant:{...host.options.grant,provider:'faux',model:'faux-1'}});return host;};

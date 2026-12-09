@@ -14,7 +14,7 @@ const last=c=>JSON.parse(c.messages.findLast(m=>m.role==='toolResult').content[0
 // Faux-only grants must not expire because other test files saturate this machine.
 // Expiry behavior is exercised below with a controlled clock and an explicit finite grant.
 async function fixture(t,{imageCapable=true,workspace=false,expiresAt=Number.MAX_SAFE_INTEGER}={}){
- const f=documentFixture(t),models=createModels(),faux=fauxProvider({api:'main-document-test',tokensPerSecond:Infinity,
+ const f=documentFixture(t),models=createModels(),faux=fauxProvider({api:'main-document-test',tokensPerSecond:0,
   models:[{id:'faux-1',input:imageCapable?['text','image']:['text']}]});models.setProvider(faux.provider);
  let main,auth=0;const contexts=[];
  const options={directory:f.root,workId:'work',sources:[],models,project,inputFiles:f.provider,documents:f.factory,

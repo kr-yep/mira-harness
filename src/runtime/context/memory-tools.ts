@@ -61,7 +61,9 @@ export function memoryTools(o:{store:ContextMemory;access:MemoryAccess;journal:M
       scope:Type.String(),kind:Type.Union(['preference','policy','fact','decision','hypothesis'].map(value=>Type.Literal(value))),
       title:Type.String({minLength:1,maxLength:160}),statement:Type.String({minLength:1,maxLength:4000}),conditions:Type.String({minLength:1,maxLength:1000}),
       topics:Type.Array(Type.String({minLength:1,maxLength:60}),{maxItems:8}),origin:Type.Union(['user-statement','source-observation','assistant-inference'].map(value=>Type.Literal(value))),
-      evidence:Type.String(),quote:Type.String({minLength:1,maxLength:4000}),reason:Type.String({minLength:1,maxLength:1000})},{additionalProperties:false}),
+      evidence:Type.String({description:"Use the literal 'current-request' to quote the user's current message, or a 'source-...' receipt ID returned by read_context."}),
+      quote:Type.String({minLength:1,maxLength:4000,description:'Copy an exact verbatim substring from the source selected by evidence.'}),
+      reason:Type.String({minLength:1,maxLength:1000})},{additionalProperties:false}),
     async execute(args,api){guard();const {evidence,quote,...given}=args,source=o.source(evidence,quote);
       // Personal memory has one owner scope; the model guessed scope names in the 2026-11-29 run and every write failed.
       const scoped=o.personal&&o.access.scopes.length===1?{...given,scope:o.access.scopes[0]!}:given;

@@ -26,7 +26,7 @@ test('context metadata counts Unicode, large arguments and media without retaini
 
 test('prepared request observation correlates with original receipt, survives reopen and adds no replay send',async()=>{
   const directory=mkdtempSync(join(tmpdir(),'mira-context-shape-'));
-  const faux=fauxProvider({tokensPerSecond:Infinity}),models=createModels();models.setProvider(faux.provider);
+  const faux=fauxProvider({tokensPerSecond:0}),models=createModels();models.setProvider(faux.provider);
   const grant={id:'main',provider:'faux',model:'faux-1',expiresAt:Date.now()+60000,maxCalls:2};
   const authority=new WorkAuthority(join(directory,'work.sqlite'));authority.create('work');authority.bind('conversation',{workId:'work',revision:1});
   let journal=new MainJournal(join(directory,'main.sqlite'),grant),auth=0,sends=0;
@@ -47,7 +47,7 @@ test('prepared request observation correlates with original receipt, survives re
 
 test('real Main SDK records offered schemas and preserves zero-effect outcome replay',async()=>{
   const directory=mkdtempSync(join(tmpdir(),'mira-main-shape-'));
-  const faux=fauxProvider({tokensPerSecond:Infinity}),models=createModels();models.setProvider(faux.provider);
+  const faux=fauxProvider({tokensPerSecond:0}),models=createModels();models.setProvider(faux.provider);
   const options={directory,workId:'work',sources:[],models,authorize:async()=>({apiKey:'SECRET-AUTH'}),
     grant:{id:'main',provider:'faux',model:'faux-1',expiresAt:Date.now()+60000,maxCalls:3}};
   const read=()=>{const db=new DatabaseSync(join(directory,'main.sqlite'),{readOnly:true});

@@ -10,7 +10,7 @@ import {openMain} from '../src/runtime/main/main.ts';
 
 test('a reopened conversation uses the newly selected Main model and keeps its history',async t=>{
   const directory=mkdtempSync(join(tmpdir(),'mira-switch-'));
-  const faux=fauxProvider({api:'main-test',models:[{id:'model-a'},{id:'model-b'}],tokensPerSecond:Infinity});
+  const faux=fauxProvider({api:'main-test',models:[{id:'model-a'},{id:'model-b'}],tokensPerSecond:0});
   const models=createModels();models.setProvider(faux.provider);
   const seen=[];const reply=text=>(context,_o,_s,model)=>{seen.push({model:model.id,context:JSON.stringify(context.messages)});return fauxAssistantMessage(text);};
   const open=(id,model)=>openMain({directory,workId:'work',models,sources:[],authorize:async()=>({apiKey:'test'}),

@@ -13,7 +13,7 @@ const finish=(message='Done')=>fauxAssistantMessage(message);
 const last=c=>JSON.parse(c.messages.findLast(m=>m.role==='toolResult').content.find(b=>b.type==='text').text);
 async function setup(t,responses=[]){
  const root=mkdtempSync(join(tmpdir(),'mira-history-refresh-')),file=join(root,'inbox.sqlite'),handles=[];
- const faux=fauxProvider({api:'history-refresh',tokensPerSecond:Infinity}),models=createModels();models.setProvider(faux.provider);
+ const faux=fauxProvider({api:'history-refresh',tokensPerSecond:0}),models=createModels();models.setProvider(faux.provider);
  faux.setResponses([finish(),call('find_conversation_history',{query:'old-source'}),finish('old-dependent-answer'),finish(),...responses]);
  const options={directory:root,models,authorize:async()=>({apiKey:'test'}),sources:[],isolatedConversationStorage:true,
    historyCatalog:()=>['source','reader'],grant:{id:'shared',provider:'faux',model:'faux-1',maxCalls:30,expiresAt:Date.now()+120000}};

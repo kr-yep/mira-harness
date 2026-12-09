@@ -15,7 +15,7 @@ class Element{
  append(...v){this.children.push(...v);}replaceChildren(...v){this.text='';this.children=v;}setAttribute(){}addEventListener(k,v){this.listeners[k]=v;}focus(){}
 }
 test('authenticated whitelist and no-progress browser identities preserve literal provider text and version labels',async t=>{
- const root=mkdtempSync(join(tmpdir(),'mira-web-identity-')),accessCode=randomBytes(32).toString('base64url');const faux=fauxProvider({api:'web-identity',tokensPerSecond:Infinity}),models=createModels();models.setProvider(faux.provider);
+ const root=mkdtempSync(join(tmpdir(),'mira-web-identity-')),accessCode=randomBytes(32).toString('base64url');const faux=fauxProvider({api:'web-identity',tokensPerSecond:0}),models=createModels();models.setProvider(faux.provider);
  const service=new MainService({inboxFile:join(root,'service.sqlite'),openWork:()=>openMain({directory:join(root,'main'),workId:'work',models,sources:[],authorize:async()=>({apiKey:'offline'}),grant:{id:'main',provider:'faux',model:'faux-1',expiresAt:Date.now()+60000,maxCalls:5}})});
  const web=await serveMainWeb({service,workId:'work',conversationId:'chat',accessCode,port:0});t.after(async()=>{await web.close();await service.close();rmSync(root,{recursive:true,force:true});});
  assert.equal((await fetch(web.localOrigin+'/api/state')).status,401);

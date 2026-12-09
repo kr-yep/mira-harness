@@ -10,7 +10,7 @@ function setup(t,{responses=[fauxAssistantMessage('ok')],maxCalls=3,authorize=as
  const dir=mkdtempSync(join(tmpdir(),'mira-main-ledger-'));
  const a=new WorkAuthority(join(dir,'work.sqlite'));a.create('work');a.bind('main:1',{workId:'work',revision:1});
  const grant={id:'test',provider:'faux',model:'faux-1',expiresAt,maxCalls,...(window?{window}:{})};
- const f=fauxProvider({api:'gate-test',tokensPerSecond:Infinity});f.setResponses(responses);const models=createModels();models.setProvider(f.provider);
+ const f=fauxProvider({api:'gate-test',tokensPerSecond:0});f.setResponses(responses);const models=createModels();models.setProvider(f.provider);
  let j=new MainJournal(join(dir,'main.sqlite'),grant,now);
  t.after(()=>{j.close();a.close();assert.ok(resolve(dir).startsWith(resolve(tmpdir())+sep+'mira-main-ledger-'));rmSync(dir,{recursive:true,force:true});});
  return {a,f,grant,dir,get j(){return j;},run(id,context={messages:[]},options={},conversation='main:1'){return j.guard(models,a,conversation,()=>id,authorize).completeSimple(models.getModel('faux','faux-1'),context,options);},
@@ -134,7 +134,7 @@ test('host not-sent reconciliation preserves the counted attempt and rejects con
 test('owner-selected model records its identity atomically in the original pool and never releases unknown usage',async t=>{
  const dir=mkdtempSync(join(tmpdir(),'mira-main-model-')),a=new WorkAuthority(join(dir,'work.sqlite'));a.create('work');a.bind('main:1',{workId:'work',revision:1});
  const grant={id:'original',provider:'faux',model:'old',maxCalls:2,expiresAt:Date.now()+60000};
- const f=fauxProvider({api:'model-switch-ledger',models:[{id:'old'},{id:'new'}],tokensPerSecond:Infinity});f.setResponses([fauxAssistantMessage('',{stopReason:'error'})]);
+ const f=fauxProvider({api:'model-switch-ledger',models:[{id:'old'},{id:'new'}],tokensPerSecond:0});f.setResponses([fauxAssistantMessage('',{stopReason:'error'})]);
  const models=createModels();models.setProvider(f.provider);let j=new MainJournal(join(dir,'main.sqlite'),grant,Date.now,'new');
  const guarded=()=>j.guard(models,a,'main:1',()=> 'request',async()=>{assert.equal(j.get('call-identity:request').model,'new');return {apiKey:'synthetic'};});
  try{

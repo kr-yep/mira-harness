@@ -3,10 +3,11 @@ import assert from 'node:assert/strict';
 import {mkdtempSync,rmSync} from 'node:fs';
 import {join,resolve,sep} from 'node:path';
 import {tmpdir} from 'node:os';
-import {createModels,fauxProvider,fauxAssistantMessage,fauxToolCall} from '@earendil-works/pi-ai';
+import {createModels,fauxProvider,fauxAssistantMessage,fauxToolCall,getCurrentTools} from '@earendil-works/pi-ai';
 import {openMain} from '../src/runtime/main/main.ts';
 import {ContextMemory,recallTerms} from '../src/runtime/context/context-memory.ts';
 import {digest} from '../src/runtime/main/main-journal.ts';
+import {personaText} from '../src/runtime/main/persona.ts';
 import {personalText,retractionQuote} from '../src/runtime/context/memory-tools.ts';
 
 const call=(name,args)=>fauxAssistantMessage(fauxToolCall(name,args),{stopReason:'toolUse'});
@@ -22,7 +23,7 @@ function setup(t,{personal=true,provider='faux'}={}){
   const store=new ContextMemory(memory.file),opened=[];
   t.after(async()=>{for(const main of opened)await main.close();store.close();assert.ok(resolve(root).startsWith(resolve(tmpdir())+sep+'mira-personal-'));rmSync(root,{recursive:true,force:true});});
   return {root,memory,store,async open(responses,id='work',extra={}){
-    const faux=fauxProvider({api:'personal-'+id,tokensPerSecond:Infinity,...(extra.grant&&extra.grant.provider!=='faux'?{provider:extra.grant.provider}:{})});faux.setResponses(responses);const models=createModels();models.setProvider(faux.provider);
+    const faux=fauxProvider({api:'personal-'+id,tokensPerSecond:0,...(extra.grant&&extra.grant.provider!=='faux'?{provider:extra.grant.provider}:{})});faux.setResponses(responses);const models=createModels();models.setProvider(faux.provider);
     const options={directory:join(root,id),workId:id,models,authorize:async()=>({apiKey:'test'}),sources:[],memory,
       grant:{id:'grant-'+id,provider,model:'faux-1',expiresAt:Date.now()+60000,maxCalls:15},...extra};
     const main=await openMain(options);opened.push(main);return {main,faux};
@@ -62,6 +63,8 @@ test('an empty plain reply still ends as not delivered',async t=>{
 });
 
 test('the persona and the local time reach the model; the journal keeps the raw user words',async t=>{
+  const persona=personaText();
+  for(const part of ['【個性】','【說話】','【為你著想的做法】','【不同情況】','【示範】','手帳今天才剛翻開第一頁'])assert.ok(persona.includes(part),part);
   const f=setup(t,{personal:false}),r=await f.open([c=>{const text=JSON.stringify(c.systemPrompt??c);
     assert.match(text,/你是 Mira/);assert.match(text,/台灣慣用的繁體中文/);assert.match(text,/先給答案本身/);
     assert.match(userText(c),/^你好啊\n\n（現在時間：\d{4}-\d\d-\d\d \d\d:\d\d，週.）$/);return finish('嗨');}]);
@@ -73,7 +76,11 @@ test('personal memory: Mira notes the user\'s words directly, and a later conver
   const f=setup(t);
   const note={id:'wed-meeting',expectedVersion:0,scope:'user:owner',kind:'fact',title:'週三專題會議',statement:'使用者每週三下午有專題會議',
     conditions:'安排時間時',topics:['行程'],origin:'assistant-inference',evidence:'current-request',quote:'我週三下午有專題會議',reason:'以後安排時間用得到'};
-  const r=await f.open([c=>{assert.match(JSON.stringify(c.systemPrompt??c),/記下了/);return call('remember',note);},
+  const r=await f.open([c=>{assert.match(JSON.stringify(c.systemPrompt??c),/記下了/);
+    const {evidence,quote}=getCurrentTools(c.messages).find(tool=>tool.name==='remember').parameters.properties;
+    assert.match(evidence.description,/'current-request'.*current message.*'source-\.\.\.'.*read_context/);
+    assert.match(quote.description,/exact verbatim substring/);
+    return call('remember',note);},
     c=>{assert.equal(last(c).status,'active');return finish('好，記下了。\n（記下了：週三下午專題會議）');}]);
   assert.equal((await r.main.run('one','對了，我週三下午有專題會議')).state,'answered');
   assert.equal(f.store.get('wed-meeting',f.memory).status,'active');

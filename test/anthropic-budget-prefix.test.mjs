@@ -15,7 +15,7 @@ const budgetFromPrompt=prompt=>{
 };
 
 function setupAnthropicFaux(apiName='anthropic-test',native=()=>true){
- const faux=fauxProvider({provider:'anthropic',api:apiName,tokensPerSecond:Infinity});
+ const faux=fauxProvider({provider:'anthropic',api:apiName,tokensPerSecond:0});
  const models=createModels();
  models.setProvider(faux.provider);
  const origGetModel=models.getModel.bind(models);

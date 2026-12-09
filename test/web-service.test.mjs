@@ -14,7 +14,7 @@ import {ProviderUsageMonitor} from '../src/runtime/usage/provider-usage-monitor.
 import {digest} from '../src/runtime/main/main-journal.ts';
 async function fixture(t,authorize=async()=>({apiKey:'test'}),memory=false,externalOrigin,accessMode){
   const root=mkdtempSync(join(tmpdir(),'mira-web-')),accessCode=randomBytes(32).toString('base64url');
-  const faux=fauxProvider({api:'web-test',tokensPerSecond:Infinity});
+  const faux=fauxProvider({api:'web-test',tokensPerSecond:0});
   faux.setResponses(['delivered','follow-up'].map(message=>fauxAssistantMessage(message)));
   const models=createModels();models.setProvider(faux.provider);
   const config={directory:join(root,'main'),workId:'work',models,authorize,sources:[],

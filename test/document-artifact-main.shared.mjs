@@ -22,7 +22,7 @@ async function fixture(t){
  const bytes=fs.readFileSync('page.png');assert.equal(createHash('sha256').update(bytes).digest('hex'),${JSON.stringify(sha(png))});
  assert.equal(fs.readFileSync('note.md','utf8'),${JSON.stringify(note)});assert.match(fs.readFileSync('note.md','utf8'),/!\\[原始第 1 頁\\]\\(page\\.png\\)/);console.log('exact PNG SHA and relative note link accepted');`;
  fs.writeFileSync(path.join(root,'check.mjs'),check);
- const models=createModels(),faux=fauxProvider({api:'main-document-artifact-test',tokensPerSecond:Infinity,models:[{id:'faux-1',input:['text','image']}]});
+ const models=createModels(),faux=fauxProvider({api:'main-document-artifact-test',tokensPerSecond:0,models:[{id:'faux-1',input:['text','image']}]});
  models.setProvider(faux.provider);let main,auth=0;const contexts=[];
  const options={directory:f.root,workId:'work',sources:[],models,project,inputFiles:f.provider,documents:f.factory,
   authorize:async()=>{auth++;return {apiKey:'engineering-fixture'};},

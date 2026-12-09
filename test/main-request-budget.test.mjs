@@ -21,7 +21,7 @@ for(const state of ['completed','pending','unconfirmed'])test('legacy '+state+' 
 });
 
 test('Main receives latest finite-grant counts without a resource-read round and replay consumes no new calls',async t=>{
- const dir=mkdtempSync(join(tmpdir(),'mira-request-budget-')),faux=fauxProvider({api:'request-budget-test',tokensPerSecond:Infinity});
+ const dir=mkdtempSync(join(tmpdir(),'mira-request-budget-')),faux=fauxProvider({api:'request-budget-test',tokensPerSecond:0});
  const models=createModels();models.setProvider(faux.provider);const expiresAt=Date.now()+60000;
  const config={directory:dir,workId:'work',models,sources:[],authorize:async()=>({apiKey:'test'}),grant:{id:'finite',provider:'faux',model:'faux-1',maxCalls:3,expiresAt}};
  let main=await openMain(config);t.after(async()=>{await main.close();assert.ok(resolve(dir).startsWith(resolve(tmpdir())+sep+'mira-request-budget-'));rmSync(dir,{recursive:true,force:true});});
@@ -37,7 +37,7 @@ test('Main receives latest finite-grant counts without a resource-read round and
 });
 
 test('another work consuming the shared grant cannot be hidden by an older Main instance',async t=>{
- const dir=mkdtempSync(join(tmpdir(),'mira-request-budget-')),faux=fauxProvider({api:'request-budget-shared-test',tokensPerSecond:Infinity});
+ const dir=mkdtempSync(join(tmpdir(),'mira-request-budget-')),faux=fauxProvider({api:'request-budget-shared-test',tokensPerSecond:0});
  const models=createModels();models.setProvider(faux.provider);const config={directory:dir,isolatedConversationStorage:true,workId:'work',models,sources:[],grant:{id:'finite',provider:'faux',model:'faux-1',maxCalls:1,expiresAt:Date.now()+60000}};
  const authorize=async()=>({apiKey:'test'});const main=await openMain({...config,authorize}),other=await openMain({...config,workId:'other',authorize});
  t.after(async()=>{await main.close();await other.close();assert.ok(resolve(dir).startsWith(resolve(tmpdir())+sep+'mira-request-budget-'));rmSync(dir,{recursive:true,force:true});});
@@ -49,7 +49,7 @@ test('another work consuming the shared grant cannot be hidden by an older Main 
 });
 
 test('the standing (unbounded) grant shows Main no budget section at all',async t=>{
- const dir=mkdtempSync(join(tmpdir(),'mira-request-budget-')),faux=fauxProvider({api:'request-budget-unbounded-test',tokensPerSecond:Infinity});
+ const dir=mkdtempSync(join(tmpdir(),'mira-request-budget-')),faux=fauxProvider({api:'request-budget-unbounded-test',tokensPerSecond:0});
  const models=createModels();models.setProvider(faux.provider);
  const main=await openMain({directory:dir,workId:'work',models,sources:[],authorize:async()=>({apiKey:'test'}),
   grant:{id:'standing',provider:'faux',model:'faux-1',maxCalls:Number.MAX_SAFE_INTEGER,expiresAt:253370764800000}});

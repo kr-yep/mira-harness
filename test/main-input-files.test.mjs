@@ -18,7 +18,7 @@ function freshReplay(root,grant,item){
  import {join} from 'node:path';import assert from 'node:assert/strict';
  const [directory,grantJson,itemJson]=process.argv.slice(1),grant=JSON.parse(grantJson),item=JSON.parse(itemJson);
  const inbox=new ServiceInbox(join(directory,'service.sqlite')),store=new InputFileStore({directory,workId:'work',inbox,policy:{maxBytes:65536,allowedExtensions:['.md','.txt']}});
- const models=createModels(),faux=fauxProvider({api:'main-input-test',tokensPerSecond:Infinity});models.setProvider(faux.provider);let auth=0;
+ const models=createModels(),faux=fauxProvider({api:'main-input-test',tokensPerSecond:0});models.setProvider(faux.provider);let auth=0;
  const main=await openMain({directory,workId:'work',sources:[],models,grant,inputFiles:store.forMain(),authorize:async()=>{auth++;throw Error('replay-must-not-send');}});
  try{const before=main.status().calls,outcome=await main.run(item.id,item.message);assert.deepEqual(main.status().calls,before);assert.equal(auth,0);assert.equal(faux.state.callCount,0);
  console.log(JSON.stringify({state:outcome.state,auth,newModelCalls:faux.state.callCount,ledgerUnchanged:true}));}finally{await main.close();inbox.close();}`;
@@ -30,7 +30,7 @@ async function fixture(t,{workspace=false,inputProject,mainProject}={}){
  const root=mkdtempSync(join(tmpdir(),'mira-main-input-')),inbox=new ServiceInbox(join(root,'service.sqlite'));inbox.registerConversation('chat','work',inputProject);
  const store=new InputFileStore({directory:root,workId:'work',inbox,policy:{maxBytes:65536,allowedExtensions:['.md','.txt']}});
  const upload=(id,text)=>store.upload('chat',id,{name:id+'.md',dataBase64:Buffer.from(text).toString('base64')});
- const models=createModels(),faux=fauxProvider({api:'main-input-test',tokensPerSecond:Infinity});models.setProvider(faux.provider);let main,authCalls=0;
+ const models=createModels(),faux=fauxProvider({api:'main-input-test',tokensPerSecond:0});models.setProvider(faux.provider);let main,authCalls=0;
  const options={directory:root,workId:'work',sources:[],models,inputFiles:store.forMain(),authorize:async()=>{authCalls++;return {apiKey:'fixture'};},grant:{id:'main',provider:'faux',model:'faux-1',maxCalls:20,expiresAt:Date.now()+120000}};
  if(mainProject)options.project=mainProject;
  if(workspace){const project=join(root,'project');mkdirSync(project);writeFileSync(join(project,'answer.md'),'original');

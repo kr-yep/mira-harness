@@ -14,7 +14,7 @@ const search=()=>call('knowledge_search',{datasetId:'shared',query:'海巡'});
 async function fixture(t){
   const root=mkdtempSync(join(tmpdir(),'mira-shared-main-')),workspace=join(root,'workspace');mkdirSync(workspace);
   writeFileSync(join(workspace,'source.md'),'海巡結果：原始版本甲。\n');writeFileSync(join(workspace,'other.md'),'獨立資料。\n');
-  const faux=fauxProvider({api:'shared-main',tokensPerSecond:Infinity}),models=createModels();models.setProvider(faux.provider);
+  const faux=fauxProvider({api:'shared-main',tokensPerSecond:0}),models=createModels();models.setProvider(faux.provider);
   const options={directory:join(root,'state'),models,authorize:async()=>({apiKey:'test'}),sources:[],isolatedConversationStorage:true,
     project:{id:'same',profileHash:digest('same-project')},knowledge:{scope:'project'},
     grant:{id:'shared-main',provider:'faux',model:'faux-1',maxCalls:100,expiresAt:Date.now()+300000},

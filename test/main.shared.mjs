@@ -17,7 +17,7 @@ export const finish=(message='done',evidence=[])=>fauxAssistantMessage(message);
 export const lastResult=c=>JSON.parse(c.messages.findLast(m=>m.role==='toolResult').content.find(b=>b.type==='text').text);
 export async function setup(t,responses,extra={}){
  const dir=mkdtempSync(join(tmpdir(),'mira-main-test-'));const source=join(dir,'source.txt');writeFileSync(source,'current requirement: red\nsecond line');
- const faux=fauxProvider({api:'main-test',tokensPerSecond:Infinity});faux.setResponses(responses);
+ const faux=fauxProvider({api:'main-test',tokensPerSecond:0});faux.setResponses(responses);
  const models=createModels();models.setProvider(faux.provider);
  const options={directory:dir,workId:'work',models,authorize:async()=>({apiKey:'test'}),
   grant:{id:'test',provider:'faux',model:'faux-1',expiresAt:Date.now()+1800000,maxCalls:8},

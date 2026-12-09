@@ -11,7 +11,7 @@ import {ServiceInbox} from '../src/runtime/main/service-inbox.ts';
 const finish=message=>fauxAssistantMessage(message);
 function setup(t,authorize=async()=>({apiKey:'test'})){
   const directory=mkdtempSync(join(tmpdir(),'mira-stopped-turn-'));
-  const faux=fauxProvider({api:'stopped-turn',tokensPerSecond:Infinity}),models=createModels();models.setProvider(faux.provider);
+  const faux=fauxProvider({api:'stopped-turn',tokensPerSecond:0}),models=createModels();models.setProvider(faux.provider);
   const options={directory,workId:'work',models,authorize,sources:[],
     grant:{id:'test',provider:'faux',model:'faux-1',maxCalls:20,expiresAt:Date.now()+60000}};
   const serviceOptions={inboxFile:join(directory,'service.sqlite'),openWork:()=>openMain(options)};

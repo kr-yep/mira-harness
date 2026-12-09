@@ -11,7 +11,7 @@ const checkpoint=()=>call('checkpoint_work',{note:'Repair is unfinished. Keep wo
 const handoff=c=>call('request_context_handoff',{noteId:last(c).id,reason:'Retained thinking is growing; continue the same repair from this note.'});
 const finish=(state='answered')=>fauxAssistantMessage('Reviewed original requirements and retained receipts.');
 async function fixture(t,extra={}){
- const root=mkdtempSync(join(tmpdir(),'mira-context-handoff-')),faux=fauxProvider({api:'context-handoff-test',tokensPerSecond:Infinity});
+ const root=mkdtempSync(join(tmpdir(),'mira-context-handoff-')),faux=fauxProvider({api:'context-handoff-test',tokensPerSecond:0});
  const models=createModels();models.setProvider(faux.provider);
  const config={directory:join(root,'main'),workId:'work',models,sources:[],authorize:async()=>({apiKey:'test'}),
   grant:{id:'grant',provider:'faux',model:'faux-1',expiresAt:Date.now()+120000,maxCalls:20},...extra};

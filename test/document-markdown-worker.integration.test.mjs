@@ -14,7 +14,7 @@ const last=c=>{const message=c.messages.findLast(m=>m.role==='toolResult');asser
 test('Main delegates Docling Markdown without reading it first; native child reads only the selected text and its sourced file is written',async t=>{
  const f=documentFixture(t),root=path.join(f.root,'workspace'),cand=path.join(f.root,'candidates');fs.mkdirSync(root);
  fs.writeFileSync(path.join(root,'note.md'),'original');
- const models=createModels(),faux=fauxProvider({api:'markdown-worker-offline',tokensPerSecond:Infinity,models:[{id:'faux-1',input:['text']}]});models.setProvider(faux.provider);
+ const models=createModels(),faux=fauxProvider({api:'markdown-worker-offline',tokensPerSecond:0,models:[{id:'faux-1',input:['text']}]});models.setProvider(faux.provider);
  const model='openai-codex/gpt-6.1-sol:medium';let written,ticket,markdownPath,publicationId;
  const main=await openMain({directory:f.root,workId:'work',sources:[],models,project,inputFiles:f.provider,documents:f.factory,
   authorize:async()=>({apiKey:'fixture'}),grant:{id:'main',provider:'faux',model:'faux-1',maxCalls:20,expiresAt:Date.now()+600000},

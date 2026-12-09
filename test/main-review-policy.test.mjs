@@ -28,7 +28,7 @@ async function setup(t,responses,{reviewModel='openai-codex/gpt-6.1-sol:high',op
   if(extraFile)writeFileSync(join(root,'b.ts'),'export const b=0;\n');
   const files=extraFile?['a.ts','b.ts']:['a.ts'];
   const source=join(dir,'source.txt');writeFileSync(source,'requirement');
-  const faux=fauxProvider({provider:'anthropic',api:'review-policy-main',tokensPerSecond:Infinity});faux.setResponses(responses);
+  const faux=fauxProvider({provider:'anthropic',api:'review-policy-main',tokensPerSecond:0});faux.setResponses(responses);
   const models=createModels();models.setProvider(faux.provider);
   const view=()=>usage(openaiUsed,20);
   const monitor={view,viewForAdmission(route){const current=view();return {...current,routes:current.routes[route]?{[route]:current.routes[route]}:{}};},refresh:async()=>view()};
@@ -55,7 +55,7 @@ async function setup(t,responses,{reviewModel='openai-codex/gpt-6.1-sol:high',op
     try{const row=db.prepare('SELECT value FROM state WHERE key=?').get(key);return row&&JSON.parse(row.value);}finally{db.close();}};
   const receipts=prefix=>{const db=new DatabaseSync(join(dir,'main','main.sqlite'),{readOnly:true});
     try{return db.prepare('SELECT value FROM state WHERE key LIKE ?').all(prefix+'%').map(r=>JSON.parse(r.value));}finally{db.close();}};
-  return {dir,root,main,faux,state,receipts};
+  return {dir,root,main,faux,state,receipts,options};
 }
 
 /** Main reads a.ts and writes a=1 itself (the host checks and reviews before writing), then runs steps. */
@@ -140,6 +140,69 @@ test('changes-requested is the counted verdict: writing the same content again r
   assert.match(r.second.review.feedback,/wrong constant/,'the counted feedback comes back with the earlier verdict');
   assert.equal(readFileSync(join(f.root,'a.ts'),'utf8'),'export const a=0;\n');
   assert.equal(f.receipts('agent-publication-review:work:changes:receipt:').length,1);
+});
+
+test('a second rejection focuses the review and asks Main to take the blockers to the owner',async t=>{
+  const out=join(mkdtempSync(join(tmpdir(),'mira-review-round-')),'prompts.jsonl');
+  process.env.FAKE_PI_PROMPT_OUT=out;
+  const firstFeedback='【阻断】 a.ts: remove the debug statement. 【建议】 Add a comment.';
+  process.env.FAKE_PI_VERDICT=JSON.stringify({verdict:'changes-requested',feedback:firstFeedback});
+  t.after(()=>{delete process.env.FAKE_PI_PROMPT_OUT;delete process.env.FAKE_PI_VERDICT;rmSync(resolve(out,'..'),{recursive:true,force:true});});
+  const result={};
+  const revised={files:[{path:'a.ts',content:'export const a=1; // revised\n'}],note:'Revise a.'};
+  const f=await setup(t,mainWrite(result,[()=>{
+    process.env.FAKE_PI_VERDICT=JSON.stringify({verdict:'changes-requested',feedback:'【阻断】 a.ts: still wrong.'});
+    return call('write_files',revised);
+  },c=>{result.second=lastResult(c);return call('write_files',revised);},
+  c=>{result.repeated=lastResult(c);return fauxAssistantMessage('decision needed');}]));
+  await f.main.run('rounds','Make a equal 1.');
+
+  assert.equal(result.review.state,'changes-requested');
+  assert.match(result.review.next,/Fix the 【阻断】 items/);
+  assert.deepEqual(result.second.written,[]);
+  assert.equal(result.second.review.state,'changes-requested');
+  assert.match(result.second.review.next,/Stop retrying blindly.*unresolved 【阻断】.*owner.*one-line decision/);
+  assert.equal(result.repeated.review.next,result.second.review.next);
+  assert.ok(result.repeated.review.alreadyReviewed);
+  assert.equal(readFileSync(join(f.root,'a.ts'),'utf8'),'export const a=0;\n');
+
+  f.faux.setResponses([call('read_files',{paths:['a.ts']}),
+    call('write_files',{files:[{path:'a.ts',content:'export const a=1; // new request\n'}],note:'Set a again.'}),
+    c=>{result.fresh=lastResult(c);return fauxAssistantMessage('changes requested');}]);
+  await f.main.run('fresh','Set a again.');
+  assert.match(result.fresh.review.next,/Fix the 【阻断】 items/);
+
+  const prompts=readFileSync(out,'utf8').trim().split('\n').map(line=>JSON.parse(line));
+  assert.equal(prompts.length,3,'repeating the rejected result does not send a review');
+  assert.match(prompts[0],/Only 【阻断】 items may return "verdict":"changes-requested"; if only 【建议】 remain.*"verdict":"approved"/);
+  const [first,second,fresh]=prompts.map(prompt=>JSON.parse(prompt.slice(prompt.indexOf('{"task"'))));
+  assert.equal(first.reReviewRound,undefined);
+  assert.equal(second.reReviewRound,2);
+  assert.equal(second.previousFeedback,firstFeedback);
+  assert.match(second.reviewFocus,/Check only.*previous 【阻断】.*new ship-blocking bug.*Do not expand scope/);
+  assert.equal(fresh.reReviewRound,undefined);
+});
+
+test('a review packet excludes feedback from a superseded revision of the same root request',async t=>{
+  const result={};
+  const f=await setup(t,mainWrite(result,[]));
+  const previousRevision=f.main.binding.revision;
+  await f.main.amend();
+  await f.main.close();
+
+  const out=join(f.dir,'prompts.jsonl');
+  process.env.FAKE_PI_PROMPT_OUT=out;
+  t.after(()=>{delete process.env.FAKE_PI_PROMPT_OUT;});
+  const db=new DatabaseSync(join(f.dir,'main','main.sqlite'));
+  try{db.prepare('INSERT INTO state(key,value) VALUES(?,?)').run('agent-publication-review:work:root:receipt:old',JSON.stringify({
+    binding:{workId:'work',revision:previousRevision},requestId:'old',state:'changes-requested',kind:'write',
+    files:{'a.ts':digest('earlier candidate')},feedback:'【阻断】 withdrawn excerpt'}));}finally{db.close();}
+
+  const current=await openMain(f.options);
+  try{await current.run('root','Make a equal 1.');}finally{await current.close();}
+  assert.equal(result.review.state,'approved');
+  const prompt=JSON.parse(readFileSync(out,'utf8').trim());
+  assert.doesNotMatch(prompt,/reReviewRound|withdrawn excerpt/);
 });
 
 test('with every reviewer unavailable nothing is written',async t=>{

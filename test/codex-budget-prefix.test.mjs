@@ -15,7 +15,7 @@ const call=(name,args)=>fauxAssistantMessage(fauxToolCall(name,args),{stopReason
 const solCompat={supportsOpenAIGrammarTools:true,supportsAdditionalTools:true,supportsToolSearch:true,supportsMidConvoSystemMessages:true,supportsMidConvoEffort:true};
 
 function setupCodexFaux(){
- const faux=fauxProvider({provider:'openai-codex',api:'codex-test',tokensPerSecond:Infinity});
+ const faux=fauxProvider({provider:'openai-codex',api:'codex-test',tokensPerSecond:0});
  const models=createModels();models.setProvider(faux.provider);
  const original=models.getModel.bind(models);
  const patched=new Proxy(models,{get(target,key){

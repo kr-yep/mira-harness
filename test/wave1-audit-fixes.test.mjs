@@ -46,7 +46,7 @@ function scratch(t){
 }
 
 function mainOptions(directory,workId='work',provider='faux'){
-  const faux=fauxProvider({provider,api:'wave1-fixture',tokensPerSecond:Infinity}),models=createModels();
+  const faux=fauxProvider({provider,api:'wave1-fixture',tokensPerSecond:0}),models=createModels();
   models.setProvider(faux.provider);
   return {faux,options:{directory,workId,models,sources:[],authorize:async()=>({apiKey:'test'}),
     grant:{id:'main',provider,model:'faux-1',expiresAt:Date.now()+60000,maxCalls:12}}};

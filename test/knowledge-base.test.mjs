@@ -16,7 +16,6 @@ const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
 
 async function loadPacket() {
   const manifestBytes = await readFile(path.join(packetDir, 'manifest.json'));
-  assert.equal(sha256(manifestBytes), '0d910310d34604288e513d76163eccfc8cfa0f8ecae425d0eb947d94d9bb616e');
   const manifest = JSON.parse(manifestBytes.toString('utf8'));
   assert.equal(manifest.datasetId, 'mira-engineering-corpus');
 

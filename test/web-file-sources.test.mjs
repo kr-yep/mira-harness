@@ -9,7 +9,7 @@ import {MainService} from '../src/runtime/main/main-service.ts';
 import {openMain} from '../src/runtime/main/main.ts';
 import {serveMainWeb} from '../src/runtime/host/web-service.ts';
 async function fixture(t){
- const root=mkdtempSync(join(tmpdir(),'mira-web-file-view-')),models=createModels(),faux=fauxProvider({api:'web-file-view',tokensPerSecond:Infinity});models.setProvider(faux.provider);
+ const root=mkdtempSync(join(tmpdir(),'mira-web-file-view-')),models=createModels(),faux=fauxProvider({api:'web-file-view',tokensPerSecond:0});models.setProvider(faux.provider);
  const grant={id:'main',provider:'faux',model:'faux-1',maxCalls:5,expiresAt:Date.now()+120000};let authCalls=0;
  const service=new MainService({inboxFile:join(root,'service.sqlite'),inputFiles:{directory:root,policy:{maxBytes:65536,allowedExtensions:['.md']}},
   openWork:(workId,input)=>openMain({directory:root,workId,models,grant,sources:[],...input,authorize:async()=>{authCalls++;return {apiKey:'test'};}})});

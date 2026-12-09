@@ -19,7 +19,7 @@ const statusCases=[
 ];
 for(const scenario of statusCases)test('openMain.status scope survives close/reopen: '+scenario.name,async t=>{
  const directory=mkdtempSync(join(tmpdir(),'mira-main-status-'));
- const faux=fauxProvider({api:'main-status-scope-test',tokensPerSecond:Infinity});
+ const faux=fauxProvider({api:'main-status-scope-test',tokensPerSecond:0});
  faux.setResponses([]);
  const models=createModels();models.setProvider(faux.provider);
  const options={directory,workId:'work',models,authorize:async()=>({apiKey:'offline-fixture'}),sources:[],

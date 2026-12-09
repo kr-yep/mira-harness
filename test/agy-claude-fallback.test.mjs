@@ -187,7 +187,7 @@ test('review chain tries native claude-review first even if agy-claude-review is
   writeFileSync(join(root,'a.ts'),'export const a=0;\n');
   const source=join(dir,'source.txt');writeFileSync(source,'req');
   const agyCalls=[];
-  const faux=fauxProvider({provider:'openai-codex',api:'agy-claude-rev',tokensPerSecond:Infinity});
+  const faux=fauxProvider({provider:'openai-codex',api:'agy-claude-rev',tokensPerSecond:0});
   let writeResult;
   faux.setResponses([
     call('read_files',{paths:['a.ts']}),
@@ -251,7 +251,7 @@ test('claude-discuss and agy-claude-discuss collapse into ONE anthropic seat: di
 
   // 1) Only claude-discuss + agy-claude-discuss => still only ONE vendor seat => start_discussion is NOT installed, while ask_advisor IS installed!
   let toolsSeen1=[];
-  const faux1=fauxProvider({provider:'openai-codex',api:'disc-1',tokensPerSecond:Infinity});
+  const faux1=fauxProvider({provider:'openai-codex',api:'disc-1',tokensPerSecond:0});
   faux1.setResponses([c=>{toolsSeen1=getCurrentTools(c.messages).map(x=>x.name);return finish('ok');}]);
   const monitor1=makeMonitor({openai:20,claude:95,agy:20});
   const main1=await openMain(base([
@@ -267,7 +267,7 @@ test('claude-discuss and agy-claude-discuss collapse into ONE anthropic seat: di
   // 2) With pi-discuss added, start_discussion IS installed, and ask_advisor tries native claude-discuss (hits 95% reserve)
   //    then falls back to agy-claude-discuss and records the actual model and tried entry!
   let adviceOut,toolsSeen2=[];
-  const faux2=fauxProvider({provider:'openai-codex',api:'disc-2',tokensPerSecond:Infinity});
+  const faux2=fauxProvider({provider:'openai-codex',api:'disc-2',tokensPerSecond:0});
   faux2.setResponses([
     c=>{toolsSeen2=getCurrentTools(c.messages).map(x=>x.name);return call('ask_advisor',{question:'Use SQLite WAL or rollback journal?',why:'concurrent readers'});},
     c=>{adviceOut=lastResult(c);return finish('Use WAL.');},
@@ -314,7 +314,7 @@ test('collapsed discussants replay reuses completed agy-claude-discuss without d
   const expiresAt=Date.now()+60000;
   const grant=(id,m)=>({id,expiresAt,maxCalls:4,timeoutMs:60000,cwd:root,models:m});
   let view1,view2,reveal2;
-  const faux=fauxProvider({provider:'openai-codex',api:'disc-replay',tokensPerSecond:Infinity});
+  const faux=fauxProvider({provider:'openai-codex',api:'disc-replay',tokensPerSecond:0});
   faux.setResponses([
     call('start_discussion',{question:'WAL or rollback journal?',reason:'storage choice'}),
     c=>{
@@ -377,7 +377,7 @@ async function offlineMain(t,{responses,routes,executeAgy,privacy=false,terms=[]
   used={openai:20,claude:20,agy:20}}){
   const dir=mkdtempSync(join(tmpdir(),'mira-agy-safety-')),root=join(dir,'ws'),directory=join(dir,'main');
   mkdirSync(root);writeFileSync(join(root,'a.ts'),before);writeFileSync(join(root,'source.txt'),'Facts for the review.\n');
-  const faux=fauxProvider({provider:'openai-codex',api:'agy-safety',tokensPerSecond:Infinity});
+  const faux=fauxProvider({provider:'openai-codex',api:'agy-safety',tokensPerSecond:0});
   faux.setResponses(responses({dir,root,directory}));
   const models=createModels();models.setProvider(faux.provider);
   const monitor=makeMonitor(used),quotaReserve=new QuotaReserveGate(monitor);

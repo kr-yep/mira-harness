@@ -9,7 +9,7 @@ import {MainService} from '../src/runtime/main/main-service.ts';
 const finish=text=>fauxAssistantMessage(text);
 const call=(name,args)=>fauxAssistantMessage(fauxToolCall(name,args),{stopReason:'toolUse'});
 function setup(t,{responses=[finish('source'),finish('branch'),finish('rerun')],maxCalls=5,workspace}={}){
-  const root=mkdtempSync(join(tmpdir(),'mira-branch-service-')),faux=fauxProvider({api:'branch-test',tokensPerSecond:Infinity});
+  const root=mkdtempSync(join(tmpdir(),'mira-branch-service-')),faux=fauxProvider({api:'branch-test',tokensPerSecond:0});
   faux.setResponses(responses);const models=createModels();models.setProvider(faux.provider);
   const options={directory:root,models,authorize:async()=>({apiKey:'test'}),sources:[],isolatedConversationStorage:true,...(workspace?{workspace}:{}),
     grant:{id:'shared-grant',provider:'faux',model:'faux-1',expiresAt:Date.now()+60000,maxCalls}};
