@@ -497,7 +497,9 @@ function renderSettingsReserve(){
 }
 function renderResources(resources,state){
   renderExecutionStatus(resources,state?.active,state?.paused,state?.running);
-  const region=$('resource-status'),focus=rememberFocus(region);try{region.replaceChildren();
+  const region=$('resource-status'),focus=rememberFocus(region);
+  const auditOpen=[...region.children].some(child=>child.open&&child.dataset?.permissionAudit===state?.workId);
+  try{region.replaceChildren();
   const quota=resources?.providerUsage,quotaButton=$('provider-usage-refresh');quotaButton.hidden=!quota;
   quotaButton.disabled=quotaRefreshing||quota?.state==='refreshing'||quota?.state==='storage-unavailable'||quota?.clockRegressed===true||quota?.refreshAllowedInMs>0;
   renderAttention(region,state);
@@ -571,6 +573,7 @@ function renderResources(resources,state){
   }
   region.append(use);
   renderDiscussionRecords(region,state);
+  renderPermissionAudit(region,state,auditOpen);
   }finally{restoreFocus(region,focus,$('work-details-toggle'));}
 }
 /** Only what the owner can act on; nothing when all is well. */
@@ -791,6 +794,24 @@ function renderDiscussionRecords(region,state){
     if(d.critique){box.append(node('p','爭議點：'+(d.critique.conflicts??[]).join('；'),'subtle'));entries('互評後',d.critique.entries);}
     if(d.selected)box.append(node('p','Mira 選擇的理由：'+(d.selected.reason??'')));
     part.append(box);
+  }
+  region.append(part);
+}
+function renderPermissionAudit(region,state,open){
+  const entries=state?.permissionAudit;
+  if(!entries?.length)return;
+  const decisions={allow:'放行',ask:'需核准',deny:'禁止'};
+  const outcomes={success:'完成',denied:'已拒絕',timeout:'逾時',aborted:'已中止','approval-unavailable':'無法請求核准',error:'失敗'};
+  const part=node('details','','resource-group');
+  part.dataset.permissionAudit=state.workId;part.open=open;
+  part.append(node('summary','權限紀錄（'+entries.length+'）'));
+  for(const e of [...entries].reverse()){
+    const row=node('p','');
+    row.append(node('strong',e.tool+' · '+e.tier+' · '+(decisions[e.decision]??e.decision)+' · '+(outcomes[e.outcome]??e.outcome)),
+      node('br',''),node('span',e.target));
+    if(e.cwd)row.append(node('br',''),node('span','工作目錄：'+e.cwd,'subtle'));
+    row.append(node('br',''),node('span',e.reason+' · '+agoText(e.at),'subtle'));
+    part.append(row);
   }
   region.append(part);
 }

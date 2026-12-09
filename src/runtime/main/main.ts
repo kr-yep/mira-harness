@@ -19,6 +19,8 @@ import { agentTools,type AgentName,type AgentToolRoute } from '../delegation/age
 import {validateWebToolsConfig,type ValidatedWebToolsConfig} from '../web/web-tools.ts';
 import {fetchImageToWorkspace,type ValidatedImageFetchConfig} from '../web/image-fetch.ts';
 import type {ApprovalGate} from '../host/approval-gate.ts';
+import {isPermissionMode,type PermissionMode,type PermissionPolicy} from '../host/permission-policy.ts';
+import {machineToolsExtension,readPermissionAudit} from './machine-tools.ts';
 import {workspaceCommandExtension} from './workspace-command.ts';
 import {composeOwnerForward,looksLikeCredential,ownerSegments,type OwnerTurn} from '../delegation/owner-forward.ts';
 import {createAgentWorker,agentRouteNames,agentQuotaRoute,isReviewRoute,isDiscussionRoute,isOneShotRoute,candidateSnapshot,parseReviewVerdict,splitModel,type AgentRouteConfig} from '../delegation/agent-workers.ts';
@@ -93,7 +95,7 @@ type MemoryNote={kind:'remembered'|'forgot';title:string;masked?:string[];reques
 const MASKED_NAMES:Record<string,string>={phone:'電話號碼',email:'電子郵件',ipv4:'IP 位址'};
 export type StoppedTurn={state:'blocked';message:string;evidence:string[];
   recovery:{reason:'not-sent'|'not-delivered'|'reconciliation-required';safeToContinue:boolean}};
-export type ConversationModes={privacy:boolean;discussion:boolean};
+export type ConversationModes={privacy:boolean;discussion:boolean;permissionMode?:PermissionMode};
 export type MainOptions = {
   directory: string; workId: string; grant: MainGrant; models: Models; authorize: MainAuth;
   disabledProviders?:import('../usage/provider-policy.ts').DisabledProviders;
@@ -156,6 +158,7 @@ export type MainOptions = {
   mcpServers?:McpServerConfig[];
   imageFetch?:ValidatedImageFetchConfig;
   approvalGate?:ApprovalGate;
+  permissions?:PermissionPolicy;
   openRouterWorker?:{grant:OpenRouterGrant;options:Omit<OpenRouterWorkerOptions,'budget'|'quota'>;hostPolicy?:unknown;sourceEgress?:ApprovedSourcePolicy};
 };
 function sourceBytes(source: MainSource): Buffer {
@@ -279,8 +282,9 @@ export async function openMain(options: MainOptions) {
   const runtimeId = options.isolatedConversationStorage?'main-'+digest(options.workId):'main';
   const work=authority.create(options.workId);
   // Privacy and discussion modes (owner 2026-11-26). A failed lookup counts as privacy on: filtering is the safe side.
-  const modes=():ConversationModes=>{try{const m=options.conversationModes?.();return {privacy:m?.privacy===true,discussion:m?.discussion===true};}
-    catch{return {privacy:true,discussion:false};}};
+  const modes=():ConversationModes=>{try{const m=options.conversationModes?.();return {privacy:m?.privacy===true,discussion:m?.discussion===true,
+    ...(isPermissionMode(m?.permissionMode)?{permissionMode:m.permissionMode}:{})};}
+    catch{return {privacy:true,discussion:false,permissionMode:'plan'};}};
   const privacyRules:PrivacyRules=options.privacyRules??{terms:[]};
   let discussionAvailable=()=>false,advisorAvailable=()=>false;
   const cloudMain=options.grant.provider!=='local-openai';
@@ -1748,7 +1752,15 @@ export async function openMain(options: MainOptions) {
         }
       }
     }
-    if(workspace&&options.approvalGate){
+    if(options.permissions){
+      registry.install(machineToolsExtension({
+        policy:options.permissions,stateDirectory:directory,workId:binding.workId,
+        defaultCwd:workspace?.scope.root??process.cwd(),mainIsLocal:options.grant.provider==='local-openai',
+        getMode:()=>modes().permissionMode??options.permissions?.defaultMode??'default',approvalGate:options.approvalGate,
+        guard:()=>{authority.assertCurrent(binding);assertPolicy();},
+        maskText:text=>modes().privacy?vault.mask(text,privacyRules).text:text,
+      }));
+    }else if(workspace&&options.approvalGate){
       registry.install(workspaceCommandExtension({
         workspaceRoot:workspace.scope.root,
         workId:binding.workId,
@@ -2007,6 +2019,7 @@ export async function openMain(options: MainOptions) {
           finished:!!journal.get(outcomes(requestId)),stopped:journal.get<StoppedTurn>(stoppedKey(requestId))}:undefined, calls:journal.calls(), unresolvedCalls:journal.unresolvedCalls(binding.workId),
           recoveryCalls:journal.calls().filter(call=>journal.get<Binding>('call-binding:'+call.id)?.workId===work.id),continuity:continuity.status,
           historyRecovery:historyRecovery?.status()??null,resources:resources(),
+          permissionAudit:options.permissions?readPermissionAudit(join(directory,'permission-audit.jsonl'),work.id):[],
           workers:workers().flatMap(w=>w.attempts().filter(a=>a.workId===work.id).map(a=>{
             const result=w.inspect(a.id).result;
             const identity=w.statusIdentity(a.id,agentByWorker(w)?'agy':workerRoute(w) as 'agy'|'pi'|'local-openai'|'openrouter');

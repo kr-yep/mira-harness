@@ -2,7 +2,7 @@ import {randomUUID} from 'node:crypto';
 import {liveStreamHub} from './live-stream.ts';
 
 export type ApprovalTier='L2';
-export type ApprovalKind='fetch-image-domain'|'workspace-command';
+export type ApprovalKind='fetch-image-domain'|'workspace-command'|'machine-write'|'machine-delete'|'machine-command';
 export type ApprovalDecision='allow-once'|'allow-conversation'|'deny';
 export type ApprovalOutcome='approved'|'denied'|'timeout'|'aborted';
 

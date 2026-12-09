@@ -223,6 +223,8 @@ export async function serveMainWeb(options:Options){
         ...('reason' in worker?{reason:workerReasons.get(String(worker.reason))??'unknown'}:{})})),
       reviews:(status.main.reviews??[]).map(r=>({state:r.state,at:r.at,drafter:r.drafter,drafterFamilies:r.drafterFamilies,route:r.route,model:r.model,
         reviewerFamily:r.reviewerFamily,sameFamily:r.sameFamily,skipped:r.skipped.map(s=>({family:s.family,route:s.route,reason:s.reason})),reason:r.reason})),
+      permissionAudit:(status.main.permissionAudit??[]).slice(-20).map(e=>({at:e.at,tool:e.tool,tier:e.tier,
+        decision:e.decision,mode:e.mode,target:e.target,outcome:e.outcome,reason:e.reason,...(e.cwd?{cwd:e.cwd}:{})})),
       // Local owner view of discussions: full answers, revealed vendors only after Main's selection (latest 10).
       discussions:(status.main.discussions??[]).slice(-10).map(d=>({id:d.id,question:d.question,reason:d.reason,createdAt:d.createdAt,
         round1:d.round1.map((e,i)=>({label:d.labels1[i]||null,...('answer' in e?{answer:e.answer}:{missing:e.unavailable}),...(d.selected?{vendor:e.family,model:e.model}:{})})),

@@ -64,7 +64,8 @@ export function validatePermissionsConfig(input: unknown,options: {
     extraDeniedPaths:roots(extraDeniedPaths,true),defaultMode};
 }
 
-type PathViews = {lexical: string; real?: undefined} | {lexical: string; real: string; destination: string};
+type PathViews = {lexical: string; real?: undefined} |
+  {lexical: string; real: string; destination: string; requested: string};
 const pathList=(views: PathViews)=>views.real&&views.real!==views.lexical?[views.lexical,views.real]:[views.lexical];
 const pilotCache='.cache/mira-vllm-pilot';
 const dailyUsePath='Documents/DEV/work/mira-daily-use';
@@ -73,7 +74,7 @@ const credentialBasename=/^(?:login data(?: for account)?|cookies|local state|co
 const credentialExtension=/\.(?:pem|key)$/i;
 const geminiCredentials=/(?:auth|cred|token|secret|(?:api|private|access)[_-]?key|account|(?:^|[._-])key(?:s|pair)?(?:[._-]|$)|^\.env)/i;
 const windowsHive=/\/windows\/(?:system32\/config\/(?:regback\/)?|repair\/)(?:sam|security|system)(?:\.log[^/]*|\.sav)?(?:\/|$)/i;
-const stateFilename=/^(?:service\.sqlite.*|main\.sqlite.*|work-authority\.sqlite.*|openrouter-budget\.sqlite.*|mira-host.*\.json|access\.json|.*\.local-sessions\.json|permission-policy.*\.json)$/i;
+const stateFilename=/^(?:service\.sqlite.*|main\.sqlite.*|work-authority\.sqlite.*|openrouter-budget\.sqlite.*|mira-host.*\.json|access\.json|.*\.local-sessions\.json|permission-policy.*\.json|permission-audit.*\.jsonl)$/i;
 const systemDir=/^[a-z]:\/(?:windows|program files[^/]*|programdata)(?:\/|$)/i;
 
 function pathPolicy(policy: PermissionPolicy) {
@@ -101,7 +102,7 @@ function pathPolicy(policy: PermissionPolicy) {
     }
     const absolute=paths.isAbsolute(raw)?(windows&&!windowsAbsolute.test(raw)?win32.parse(base).root+raw.slice(1):raw):base+paths.sep+raw;
     const normalized=paths.resolve(absolute),lexical=key(normalized);
-    const at=(destination: string)=>({lexical,real:key(destination),destination});
+    const at=(destination: string)=>({lexical,real:key(destination),destination,requested:absolute});
     if(platform!==process.platform)return at(normalized);
     let parent=absolute;
     const tail: string[]=[];
@@ -157,6 +158,12 @@ export function classifyRead(path: string,policy: PermissionPolicy={}): Permissi
   return pathList(target).every(file=>roots.some(root=>scope.inside(file,root)))
     ?decision('L0','read-allowed','路徑在允許讀取的範圍。')
     :decision('L3','read-outside-roots','路徑超出主機設定的讀取範圍。');
+}
+
+/** Use the same path interpretation for filesystem access and policy classification. */
+export function resolvePermissionPath(path: string,policy: PermissionPolicy) {
+  const views=pathPolicy(policy).views(path);
+  if(views?.real!==undefined)return {requested:views.requested,destination:views.destination};
 }
 
 function defaultGitRunner(target: string): GitProbeResult {
