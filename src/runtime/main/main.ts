@@ -15,7 +15,8 @@ import { openNodeSqliteStorage } from '@earendil-works/pi-durable/storage/sqlite
 import { WorkAuthority, type Binding, type InputWithdrawalProof } from './work-authority.ts';
 import { modelBoundaryRegistry } from '../usage/durable-admission.ts';
 import { AgyWorker, type AgyGrant, type AgyAttempt } from '../delegation/agy-worker.ts';
-import { agentTools,type AgentToolRoute } from '../delegation/agent-tools.ts';
+import { agentTools,type AgentName,type AgentToolRoute } from '../delegation/agent-tools.ts';
+import {validateWebToolsConfig,type ValidatedWebToolsConfig} from '../web/web-tools.ts';
 import {composeOwnerForward,looksLikeCredential,ownerSegments,type OwnerTurn} from '../delegation/owner-forward.ts';
 import {createAgentWorker,agentRouteNames,agentQuotaRoute,isReviewRoute,isDiscussionRoute,isOneShotRoute,candidateSnapshot,parseReviewVerdict,splitModel,type AgentRouteConfig} from '../delegation/agent-workers.ts';
 import {agentReserveView,quotaEcoTier,quotaRefusalText,quotaRouteFor,reserveDecision,reserveClearSince,DEFAULT_MAX_USED_PERCENT,type QuotaEcoTier,type QuotaReserveGate} from '../usage/quota-reserve.ts';
@@ -131,6 +132,7 @@ export type MainOptions = {
   memory?:MemoryOptions;
   /** Child coding agents (Pi RPC, Claude Code) that run a full draft/check/repair loop in a candidate copy. */
   agentRoutes?:AgentRouteConfig[]; approveAgent?:(route:string,attempt:AgyAttempt)=>boolean;
+  webTools?:ValidatedWebToolsConfig;
   /** Test seam for one-shot agy review/discussion sessions; production uses executeAgyCliMain. */
   executeAgy?:import('../providers/agy-cli-main.ts').AgyCliExecute;
   /** Cross-vendor review of written-back results (owner 2026-11-20). allPublications: every publication needs an
@@ -191,6 +193,7 @@ const compactIndex=(o:Record<string,unknown>,zeros=false):Record<string,unknown>
 const firstSentence=(text:string)=>text.split(/(?<=[.!?。])\s/)[0];
 type Strength='standard'|'top';
 export async function openMain(options: MainOptions) {
+  const webTools=validateWebToolsConfig(options.webTools);
   if(options.connectionProfile!==undefined&&!/^[a-f0-9]{64}$/.test(options.connectionProfile))throw Error('invalid-main-connection-profile');
   if(options.knowledge!==undefined&&(!options.knowledge||typeof options.knowledge!=='object'||Array.isArray(options.knowledge)||options.knowledge.scope!=='project'||Object.keys(options.knowledge).length!==1||
     !options.project||!options.workspace))throw Error('project-knowledge-requires-project-workspace');
@@ -251,6 +254,7 @@ export async function openMain(options: MainOptions) {
   let routerWorker:OpenRouterWorker|undefined,routerQuota:FreeQuota|undefined;
   let sourceEgress:ApprovedSourceEgress|undefined;
   const agentWorkers=new Map<string,{worker:AgyWorker;config:AgentRouteConfig;prefix:string}>();
+  const childWebSearchRoutes:AgentName[]=[];
   const agentByWorker=(w:SubscriptionWorker)=>[...agentWorkers.values()].find(a=>a.worker===w);
   const isDiscussionWorker=(w:SubscriptionWorker)=>{const a=agentByWorker(w);return !!a&&isDiscussionRoute(a.config.route);};
   const workers=():SubscriptionWorker[]=>[worker,localWorker,routerWorker,...[...agentWorkers.values()].map(a=>a.worker)].filter((w):w is SubscriptionWorker=>!!w);
@@ -704,6 +708,7 @@ export async function openMain(options: MainOptions) {
       const selectModels=<T>(models:Record<string,T>,quotaFor:(model:string)=>QuotaRoute|undefined)=>
         Object.fromEntries(Object.entries(models).filter(([model])=>selectable(quotaFor(model))));
       const result={observedAt,
+        ...(childWebSearchRoutes.length?{childWebSearch:{routes:childWebSearchRoutes}}:{}),
         ...(selectionOnly?{modelSelection:'Models below the quota reserve, by vendor. providerUsage has the full quota windows and why a provider is blocked. pastResults:null means no earlier attempts.'}:{}),
         ...(options.disabledProviders?{disabledProviders:options.disabledProviders}:{}),
         ...(usageView?{providerUsage:usageView}:{}),
@@ -798,6 +803,7 @@ export async function openMain(options: MainOptions) {
         scopes:options.memory!.scopes,obligations:memory!.obligations(options.memory!),index:memory!.search(options.memory!,'',0,20)
       }))]:[]),
       section('context_index', () => inputSnapshot('context-index',()=>JSON.stringify(compactIndex({ work: binding,
+        ...(childWebSearchRoutes.length?{childWebSearch:{routes:childWebSearchRoutes}}:{}),
         inputFiles:inputFiles?.index(),documents:documents?.resources(),openRouterSourceEgress:sourceEgress?.index(),
         sources: sources.filter(s=>!s.skill).map(({id, description}) => ({id, description})),
         skills:skillSources.filter(s=>s.id===s.skill!.entryId).map(s=>({id:s.id,name:s.skill!.name,description:s.description,
@@ -1277,6 +1283,7 @@ export async function openMain(options: MainOptions) {
       };
       worker = new AgyWorker(join(directory,'agy.sqlite'),authority,options.workerGrant,approveGemini,options.runWorker,Date.now,
         {totalMaxConcurrent,ownerWorkId:binding.workId,...quotaCleared(()=>'agy'),egress:privacyEgress,sourceGate:privacySourceGate,followUp:privacyFollowUp,
+          ...(webTools?{webTools}:{}),
           ...(candidateSources?{candidateSources}:{})});
       // The Gemini worker spends the agy subscription pool: the 20% reserve is checked before each send, as on the other agent routes.
       agentToolRoutes.push({agent:'gemini',worker,idPrefix:'agy-',beforeSend:async model=>{
@@ -1380,6 +1387,7 @@ export async function openMain(options: MainOptions) {
         const pageKey=(id:string)=>'native-document-pages:'+id;
         type PageManifest={retained:DocumentWorkerImage[];sendIds:string[]};
         const agentWorker=createAgentWorker({config,filename:join(directory,'agy.sqlite'),authority,approve,checks:options.workspace.checks,review,imageCapable:pageModel,
+          ...(webTools&&!isOneShotRoute(config.route)?{webTools}:{}),
           ...(options.executeAgy?{executeAgy:options.executeAgy}:{}),
           ...(openRouterAgents?{openRouter:openRouterAgents}:{}),
           ...(options.providerUsage?.cachePath&&options.providerUsage?.policy&&options.quotaReserve?{quotaGate:{cachePath:options.providerUsage.cachePath,maxUsedPercent:options.quotaReserve.maxUsedPercent,maxAgeMs:options.providerUsage.policy.maxAgeMs}}:{}),
@@ -1448,6 +1456,9 @@ export async function openMain(options: MainOptions) {
           +'When the result looks right, read what you need to judge it and apply_agent_files; do not retype its files or redo its work. Send the specific failure or first 【阻断】 items back to the same agent; after two rejections, ask the owner for a one-line decision. Keep related edits in one agent: separately approved results cannot be merged without a new review.',
       ].filter(Boolean).join('\n'))]}));
     }
+    if(worker?.nativeWebSearch)childWebSearchRoutes.push('gemini');
+    if(agentWorkers.has('pi-agent')&&webTools?.hostTools)childWebSearchRoutes.push('openai');
+    if(agentWorkers.has('claude-agent')&&(webTools?.hostTools||webTools?.nativeSearch))childWebSearchRoutes.push('claude');
     if(agentToolRoutes.length)registry.install(agentTools({runtimeId,authority,routes:agentToolRoutes,subPolicy:policy.sub,
       guardResult:guardWorkerResult,guardParent:guardWorkerParent,
       ...(workspace?{apply:async(route,requestId,callBinding,paths,signal)=>{
@@ -1701,7 +1712,8 @@ export async function openMain(options: MainOptions) {
         }
       }
     }
-    instructions=mainInstructions(registry.snapshot().tools().map(({tool})=>tool.name),{mcpConfigured:!!options.mcpServers?.length});
+    instructions=mainInstructions(registry.snapshot().tools().map(({tool})=>tool.name),
+      {mcpConfigured:!!options.mcpServers?.length,childWebSearch:childWebSearchRoutes.length>0});
     // Separate runtime scheduling state per work; authority and spending journals remain shared.
     const durableDirectory=options.isolatedConversationStorage?join(directory,'conversations',work.id):directory;
     mkdirSync(durableDirectory,{recursive:true});

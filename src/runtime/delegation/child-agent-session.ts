@@ -6,6 +6,7 @@ import {mkdirSync,readFileSync,writeFileSync,renameSync} from 'node:fs';
 import {classifyAgyFailure,type AgyInput,type AgyResult,type SpawnAgy} from './agy-process.ts';
 import {OwnedAgyProcess,type LocalExecution,type LocalProcessOptions} from './agy-local-process.ts';
 import type {NativePageInput,NativePageResolver} from './agy-session.ts';
+import type {ValidatedWebToolsConfig} from '../web/web-tools.ts';
 
 type Event=Record<string,unknown>;
 const object=(v:unknown):v is Event=>!!v&&typeof v==='object'&&!Array.isArray(v);
@@ -20,7 +21,7 @@ const diagnosticEvent=(event:Event)=>JSON.stringify(event,(_key,value)=>
   object(value)&&value.type==='image'?{type:'image',payloadOmitted:true}:value)+'\n';
 
 export type ChildKind='pi'|'claude';
-/** Tools a child may use inside its candidate copy. No shell, network, MCP, hooks or delegation. */
+/** Default tools a child may use inside its candidate copy. */
 export const childTools={pi:'read,edit,write,grep,find,ls',claude:'Read,Edit,Write,Glob,Grep'} as const;
 export type ChildLiveness={events:number;maxGapMs:number;gapsMs:number[];stallWindowMs:number};
 /** costReported: every model call of the turn carried the provider's own billed total (OpenRouter), so actualCostUsd is
@@ -35,6 +36,7 @@ export type ChildSessionOptions={kind:ChildKind;
   executable:string;prefixArgs?:string[];cwd:string;model:string;thinking?:string;
   /** Host-granted same-provider tier helpers (e.g. Astra/Luna for Pi Sol, Fable advisor for Claude Sonnet). Never enabled on reviewers or paid routes. */
   tierHelpers?:ChildTierHelpers;
+  webTools?:ValidatedWebToolsConfig;
   /** Reviewer children: no tools at all; the host puts the candidate files in the prompt. */
   noTools?:boolean;
   /** Tool-less role: a reviewer (default) or a discussion answerer (discussion mode); selects the Claude system prompt. */
@@ -135,6 +137,11 @@ export class ChildAgentSession {
   }
 
   private piTierExtensionPath(){return fileURLToPath(new URL('./pi-child-tier-extension.ts',import.meta.url));}
+  private piWebToolsExtensionPath(){return fileURLToPath(new URL('./pi-web-tools-extension.ts',import.meta.url));}
+  private webToolsMcpPath(){return fileURLToPath(new URL('../web/web-tools-mcp.ts',import.meta.url));}
+  private activeWebTools():ValidatedWebToolsConfig|undefined{
+    return this.o.noTools||!this.o.webTools?.enabled?undefined:this.o.webTools;
+  }
   private activeTierHelpers():ChildTierHelpers|undefined{
     if(this.o.noTools||this.paid||!this.o.tierHelpers)return undefined;
     const {advisor,fast,quotaFile,maxUsedPercent,maxAgeMs}=this.o.tierHelpers;
@@ -144,9 +151,11 @@ export class ChildAgentSession {
   private args():string[]{
     const id=this.conversationId!;
     const helpers=this.activeTierHelpers();
+    const web=this.activeWebTools();
     if(this.o.kind==='pi'){
-      const piTools=this.o.noTools?['--no-tools']:['--tools',[childTools.pi,...(helpers?.advisor?['ask_advisor']:[]),...(helpers?.fast?['explore_fast']:[])].join(',')];
-      const piExt=helpers?['-e',this.piTierExtensionPath()]:[];
+      const piTools=this.o.noTools?['--no-tools']:['--tools',[childTools.pi,...(helpers?.advisor?['ask_advisor']:[]),
+        ...(helpers?.fast?['explore_fast']:[]),...(web?.hostTools?['web_search','web_fetch']:[])].join(',')];
+      const piExt=[...(helpers?['-e',this.piTierExtensionPath()]:[]),...(web?.hostTools?['-e',this.piWebToolsExtensionPath()]:[])];
       return [...(this.o.prefixArgs??[]),'--mode','rpc','--model',this.o.thinking?`${this.o.model}:${this.o.thinking}`:this.o.model,
         ...piTools,'--no-extensions',...piExt,'--no-skills','--no-prompt-templates','--no-themes','--no-mcp','--no-context-files','--no-approve',
         '--session-dir',join(this.o.stateDir,'pi-sessions'),'--session-id',id];
@@ -156,24 +165,32 @@ export class ChildAgentSession {
       availableModels:claudeAdvisor?[this.o.model,claudeAdvisor]:[this.o.model],
       ...(claudeAdvisor?{advisorModel:claudeAdvisor}:{}),
       fallbackModel:[]};
+    const nativeTools=web?.nativeSearch?['WebSearch']:[];
+    const extraTools=[...nativeTools,...(web?.hostTools?['mcp__mira_web__web_search','mcp__mira_web__web_fetch']:[])];
+    const builtInTools=[childTools.claude,...nativeTools].join(',');
+    const allowedTools=[childTools.claude,...extraTools].join(',');
+    const mcpConfig=web?.hostTools?JSON.stringify({mcpServers:{mira_web:{command:process.execPath,
+      args:['--experimental-strip-types',this.webToolsMcpPath()],env:{MIRA_WEB_TOOLS_CONFIG:JSON.stringify(web)}}}}):'{"mcpServers":{}}';
     return [...(this.o.prefixArgs??[]),'-p','--input-format','stream-json','--output-format','stream-json','--verbose','--include-partial-messages',
       '--model',this.o.model,...(this.o.thinking?['--effort',this.o.thinking]:[]),
       ...(this.o.noTools?['--tools','','--permission-mode','default','--setting-sources','','--system-prompt',this.o.frame==='discussion'?CLAUDE_DISCUSSANT_SYSTEM:CLAUDE_REVIEWER_SYSTEM]
         // Drafters do not load the owner's CLAUDE.md / AGENTS.md either: their task comes only from the brief.
-        :['--tools',childTools.claude,'--allowedTools',childTools.claude,'--permission-mode','acceptEdits','--setting-sources','']),
-      '--strict-mcp-config','--mcp-config','{"mcpServers":{}}','--settings',JSON.stringify(claudeSettings),'--disable-slash-commands',
+        :['--tools',builtInTools,'--allowedTools',allowedTools,'--permission-mode','acceptEdits','--setting-sources','']),
+      '--strict-mcp-config','--mcp-config',mcpConfig,'--settings',JSON.stringify(claudeSettings),'--disable-slash-commands',
       ...(this.resumed?['--resume',id]:['--session-id',id])];
   }
   private send(value:Event){this.child!.stdin.write(JSON.stringify(value)+'\n');}
   private start(){
     mkdirSync(join(this.o.stateDir,'pi-sessions'),{recursive:true});
     const helpers=this.o.kind==='pi'?this.activeTierHelpers():undefined;
-    const env=helpers?{...process.env,
-      ...(helpers.advisor?{MIRA_PI_ADVISOR_MODEL:helpers.advisor}:{}),
-      ...(helpers.fast?{MIRA_PI_FAST_MODEL:helpers.fast}:{}),
-      ...(helpers.quotaFile?{MIRA_PI_QUOTA_FILE:helpers.quotaFile}:{}),
-      ...(helpers.maxUsedPercent!==undefined?{MIRA_PI_MAX_USED_PERCENT:String(helpers.maxUsedPercent)}:{}),
-      ...(helpers.maxAgeMs!==undefined?{MIRA_PI_MAX_AGE_MS:String(helpers.maxAgeMs)}:{}),
+    const web=this.o.kind==='pi'?this.activeWebTools():undefined;
+    const env=helpers||web?.hostTools?{...process.env,
+      ...(helpers?.advisor?{MIRA_PI_ADVISOR_MODEL:helpers.advisor}:{}),
+      ...(helpers?.fast?{MIRA_PI_FAST_MODEL:helpers.fast}:{}),
+      ...(helpers?.quotaFile?{MIRA_PI_QUOTA_FILE:helpers.quotaFile}:{}),
+      ...(helpers?.maxUsedPercent!==undefined?{MIRA_PI_MAX_USED_PERCENT:String(helpers.maxUsedPercent)}:{}),
+      ...(helpers?.maxAgeMs!==undefined?{MIRA_PI_MAX_AGE_MS:String(helpers.maxAgeMs)}:{}),
+      ...(web?.hostTools?{MIRA_WEB_TOOLS_CONFIG:JSON.stringify(web)}:{}),
     }:undefined;
     const child=this.spawnChild(this.o.executable,this.args(),{cwd:this.o.cwd,shell:false,windowsHide:true,...(env?{env}:{})});
     this.child=child;this.local=new OwnedAgyProcess(child,this.localOptions);

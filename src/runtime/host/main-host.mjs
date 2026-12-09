@@ -23,6 +23,7 @@ import {validateLocalReviewEndpoint} from '../delegation/review-sessions.ts';
 import {QuotaReserveGate} from '../usage/quota-reserve.ts';
 import {validateMcpServers} from '../mcp/mcp-client.ts';
 import {expandHostModels} from '../delegation/model-families.ts';
+import {validateWebToolsConfig} from '../web/web-tools.ts';
 
 /** Stored conversations, uploads and routes carry a project profileHash. Matching is by project id now; new records get this fixed label. */
 const PROJECT_PROFILE_HASH='0'.repeat(64);
@@ -58,6 +59,7 @@ export function openRouterLimitMicros(config){
 }
 export async function loadMainHost(path){
   path=resolve(path);const config=await readHostJson(path);
+  const webTools=validateWebToolsConfig(config.webTools);
   const disabledProviders=validateDisabledProviders(config.disabledProviders);
   if(!providerAllowed(disabledProviders,config.grant?.provider))throw Error('main-provider-disabled-by-owner');
   if(disabledProviders&&Object.values(config.openRouterWorker?.grant?.routes??{}).some(route=>!routerModelAllowed(disabledProviders,route)))
@@ -279,6 +281,7 @@ export async function loadMainHost(path){
     return {...srv,command,args};
   }));
   const options={directory,workId:config.workId,grant:config.grant,models,authorize,thinking:config.thinking,
+    ...(webTools?{webTools}:{}),
     ...(mcpServers?.length?{mcpServers}:{}),
     ...(configIdentity?{connectionProfile:configIdentity}:{}),
     ...(config.localMain?.requestTimeoutMs!==undefined?{localRequestTimeoutMs:config.localMain.requestTimeoutMs}:{}),

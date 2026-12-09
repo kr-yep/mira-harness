@@ -2,7 +2,8 @@
 type Row={cursor:number;observedAt?:number;event:Record<string,unknown>};
 type Step={index:number|null;type:string;state:string;tool?:string;observedAt?:number;duration?:number};
 const object=(v:unknown):v is Record<string,unknown>=>!!v&&typeof v==='object'&&!Array.isArray(v);
-const tools=new Set(['view_file','grep_search','list_dir','find_by_name','write_to_file','replace_file_content','multi_replace_file_content']);
+const tools=new Set(['view_file','grep_search','list_dir','find_by_name','write_to_file','replace_file_content','multi_replace_file_content',
+  'search_web','WebSearch','web_search','web_fetch','mcp__mira_web__web_search','mcp__mira_web__web_fetch']);
 const writes=new Set(['write_to_file','replace_file_content','multi_replace_file_content']);
 export function summarizeWorkerProgress(rows:Row[],now:number){
   const steps=new Map<number,Step>();let lastStep:Step|null=null,lastObservedAt:number|null=null,cursor=0;

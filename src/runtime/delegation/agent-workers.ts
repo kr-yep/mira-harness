@@ -169,6 +169,7 @@ export function resolveChildTierHelpers(kind:ChildKind,activeModel:string,grante
 
 export function createAgentWorker(o:{config:AgentRouteConfig;filename:string;authority:WorkAuthority;
   approve:(attempt:AgyAttempt)=>boolean;checks:CheckProfile[];settings:AgySettings;
+  webTools?:import('../web/web-tools.ts').ValidatedWebToolsConfig;
   imageCapable?:(model:string)=>boolean;
   review?:CheckedSessionOptions['review'];spawnChild?:SpawnAgy;childLocal?:LocalProcessOptions;runCheck?:CheckedSessionOptions['runCheck'];
   /** Privacy mode for drafting children. Repair prompts are masked like the first prompt. Placeholders the child writes
@@ -196,6 +197,12 @@ export function createAgentWorker(o:{config:AgentRouteConfig;filename:string;aut
   const allowClaude=c.kind==='agy'&&c.route.startsWith('agy-claude-');
   if(c.kind==='agy')for(const model of Object.keys(c.grant.models))agyReviewConfig(c.executable,model,{allowClaude});
   const reviewOnly=isOneShotRoute(c.route),frame=isDiscussionRoute(c.route)?'discussion' as const:'review' as const;
+  const web=!reviewOnly&&o.webTools?.enabled?o.webTools:undefined;
+  const candidateWebTools=[
+    ...(c.kind==='claude'&&web?.nativeSearch?['WebSearch']:[]),
+    ...(c.kind==='pi'&&web?.hostTools?['web_search','web_fetch']:[]),
+    ...(c.kind==='claude'&&web?.hostTools?['mcp__mira_web__web_search','mcp__mira_web__web_fetch']:[]),
+  ];
   if(reviewOnly&&(c.loopChecks?.length||c.reviewer))throw Error('review-route-has-no-loop-or-reviewer');
   if(c.reviewer&&!isReviewRoute(c.reviewer.route))throw Error('reviewer-must-use-a-review-route');
   const wanted=c.loopChecks??[];
@@ -235,6 +242,7 @@ export function createAgentWorker(o:{config:AgentRouteConfig;filename:string;aut
     const tierHelpers=rawHelpers?{...rawHelpers,...(o.quotaGate?{quotaFile:o.quotaGate.cachePath,maxUsedPercent:o.quotaGate.maxUsedPercent,maxAgeMs:o.quotaGate.maxAgeMs}:{})}:undefined;
     const child=new ChildAgentSession({kind,executable:c.executable,prefixArgs:c.prefixArgs,cwd,model,thinking,noTools:reviewOnly,
       ...(tierHelpers?{tierHelpers}:{}),
+      ...(web?{webTools:web}:{}),
       ...(reviewOnly?{frame}:{}),
       beforeTurn:s.beforeTurn,
       nativePages:s.nativePages,imageInput:o.imageCapable?.(s.model)===true,
@@ -298,7 +306,7 @@ export function createAgentWorker(o:{config:AgentRouteConfig;filename:string;aut
           +[...new Set(unknown)].slice(0,10).join(', ')+'); treat those parts as unreliable.'};}} as unknown as AgySession;
   };
   return new AgyWorker(o.filename,o.authority,grant,o.approve,undefined,Date.now,
-    {...o.settings,createSession,sessionNamespace:c.route,agentModelIds:true});
+    {...o.settings,webTools:undefined,candidateWebTools,createSession,sessionNamespace:c.route,agentModelIds:true});
 }
 
 /** Rewrites text files of a candidate copy in place (host policy folders and binary or large files skipped). */
