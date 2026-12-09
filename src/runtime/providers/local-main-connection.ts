@@ -1,4 +1,4 @@
-import {request} from 'node:http';
+import {request,type ClientRequest,type IncomingMessage} from 'node:http';
 import {readFileSync} from 'node:fs';
 import {createHash,randomUUID} from 'node:crypto';
 import {StringDecoder} from 'node:string_decoder';
@@ -228,125 +228,20 @@ export class LocalMainNotConnected extends Error{}
 // (ablation 2026-12-01: one `connect ETIMEDOUT` to the Qwen proxy stopped a whole conversation). Fixed: no signal
 // predicts how long a proxy restart takes, and one try keeps a dead server from holding the turn.
 const RECONNECT_PAUSE_MS=2000;
-async function post(config:LocalMainConfig, body:unknown, options:SimpleStreamOptions,path='/v1/chat/completions'):Promise<unknown> {
-  try{return await postOnce(config,body,options,path);}
+type PostResponseHandler=(res:IncomingMessage,req:ClientRequest,resolve:(body:unknown)=>void,
+  reject:(error:Error)=>void,failed:(error:Error)=>void)=>void;
+async function postWithReconnect(config:LocalMainConfig,body:unknown,options:SimpleStreamOptions,path:string,
+  headers:Record<string,string>,handleResponse:PostResponseHandler):Promise<unknown> {
+  try{return await postRequestOnce(config,body,options,path,headers,handleResponse);}
   catch(error){
     if(!(error instanceof LocalMainNotConnected)||options.signal?.aborted)throw error;
     await new Promise<void>(resolve=>{const t=setTimeout(resolve,RECONNECT_PAUSE_MS);options.signal?.addEventListener('abort',()=>{clearTimeout(t);resolve();},{once:true});});
     options.signal?.throwIfAborted();
-    return postOnce(config,body,options,path);
+    return postRequestOnce(config,body,options,path,headers,handleResponse);
   }
 }
-function postStreamOnce(config:LocalMainConfig, body:unknown, options:SimpleStreamOptions,path:string):Promise<unknown> {
-  return new Promise((resolve,reject)=>{
-    let connected=false,settled=false;
-    const done=(fn:(v:any)=>void,v:any)=>{if(settled)return;settled=true;fn(v);};
-    const encoded=JSON.stringify(body),url=new URL(config.baseUrl);url.pathname=path;
-    const authorization=config.server?{authorization:'Bearer '+readFileSync(config.server.apiKeyFile,'utf8').trim()}:{};
-    const timeoutMs=config.requestTimeoutMs===undefined?options.timeoutMs??(config.reasoning!=='none'?600000:120000):
-      Math.min(config.requestTimeoutMs,options.timeoutMs??config.requestTimeoutMs);
-    const deadline=config.requestTimeoutMs===undefined?undefined:AbortSignal.timeout(timeoutMs);
-    const signal=deadline?AbortSignal.any([deadline,...(options.signal?[options.signal]:[])]):options.signal;
-    const failed=(error:Error)=>done(reject,!connected&&!options.signal?.aborted?new LocalMainNotConnected('local-main-not-connected: '+error.message)
-      :deadline?.aborted&&!options.signal?.aborted?Error('local-main-elapsed-timeout'):error);
-    const req=request({hostname:url.hostname==='[::1]'?'::1':url.hostname,port:url.port,path:url.pathname,
-      method:'POST',agent:false,signal,headers:{'content-type':'application/json','content-length':Buffer.byteLength(encoded),accept:'text/event-stream',...authorization}},res=>{
-      if(res.statusCode!==200){
-        if(res.statusCode && res.statusCode>=300 && res.statusCode<400){res.resume();done(reject,Error('local-main-redirect-denied'));return;}
-        const kept:Buffer[]=[];let size=0;
-        res.on('data',(chunk:Buffer)=>{if(size<2048){kept.push(chunk);size+=chunk.length;}});
-        res.on('error',()=>done(reject,Error('local-main-http-error:'+res.statusCode)));
-        res.on('end',()=>{const detail=Buffer.concat(kept).toString('utf8').slice(0,300).replace(/\s+/g,' ').trim();
-          done(reject,Error('local-main-http-error:'+res.statusCode+(detail?' '+detail:'')));});
-        return;
-      }
-      let buffer='',bytes=0,id:string|undefined,model:string|undefined,finishReason:string|null=null,usage:unknown=undefined,sawDone=false;
-      let content='',reasoning='';
-      const decoder=new StringDecoder('utf8');
-      const liveWorkId=currentLiveWorkId();
-      const generationId=randomUUID();
-      let emittedDelta=false;
-      const emitDeltaDone=()=>{if(liveWorkId&&emittedDelta){emittedDelta=false;liveStreamHub.emit({kind:'delta-done',workId:liveWorkId,generationId});}};
-      const toolCalls=new Map<number,{id:string;type:string;function:{name:string;arguments:string}}>();
-      const consume=(line:string)=>{
-        const trimmed=line.trim();
-        if(!trimmed||trimmed.startsWith(':'))return;
-        if(!trimmed.startsWith('data:'))return;
-        const payload=trimmed.slice(5).trim();
-        if(payload==='[DONE]'){sawDone=true;return;}
-        const chunk=JSON.parse(payload) as Record<string,unknown>;
-        if(!chunk||typeof chunk!=='object'||Array.isArray(chunk))throw Error('local-main-invalid-chunk');
-        if(typeof chunk.id==='string')id=chunk.id;
-        if(typeof chunk.model==='string')model=chunk.model;
-        if(chunk.usage&&typeof chunk.usage==='object')usage=chunk.usage;
-        const choices=Array.isArray(chunk.choices)?chunk.choices:[];
-        const first=choices[0] as Record<string,unknown>|undefined;
-        if(!first)return;
-        if(typeof first.finish_reason==='string')finishReason=first.finish_reason;
-        const delta=first.delta as Record<string,unknown>|undefined;
-        if(!delta)return;
-        const rText=typeof delta.reasoning_content==='string'?delta.reasoning_content:typeof delta.reasoning==='string'?delta.reasoning:'';
-        if(rText){
-          reasoning+=rText;
-          if(liveWorkId){emittedDelta=true;liveStreamHub.emit({kind:'delta',channel:'thinking',text:rText,workId:liveWorkId,generationId});}
-        }
-        if(typeof delta.content==='string'&&delta.content){
-          content+=delta.content;
-          if(liveWorkId){emittedDelta=true;liveStreamHub.emit({kind:'delta',channel:'text',text:delta.content,workId:liveWorkId,generationId});}
-        }
-        if(Array.isArray(delta.tool_calls)){
-          for(const tc of delta.tool_calls as Array<Record<string,unknown>>){
-            const idx=typeof tc.index==='number'?tc.index:0;
-            const cur=toolCalls.get(idx)??{id:'',type:'function',function:{name:'',arguments:''}};
-            if(typeof tc.id==='string'&&tc.id)cur.id=tc.id;
-            if(typeof tc.type==='string'&&tc.type)cur.type=tc.type;
-            const fn=tc.function as Record<string,unknown>|undefined;
-            if(fn){
-              if(typeof fn.name==='string')cur.function.name+=fn.name;
-              if(typeof fn.arguments==='string')cur.function.arguments+=fn.arguments;
-            }
-            toolCalls.set(idx,cur);
-          }
-        }
-      };
-      res.on('data',(chunk:Buffer)=>{
-        bytes+=chunk.length;if(bytes>16*1024*1024){emitDeltaDone();req.destroy(Error('local-main-response-too-large'));return;}
-        buffer+=decoder.write(chunk);
-        let nl=buffer.indexOf('\n');
-        while(nl>=0){
-          const line=buffer.slice(0,nl);buffer=buffer.slice(nl+1);
-          try{consume(line);}catch(error){emitDeltaDone();req.destroy(Error('local-main-invalid-json',{cause:error}));return;}
-          nl=buffer.indexOf('\n');
-        }
-      });
-      res.on('error',err=>{emitDeltaDone();failed(err);});
-      res.on('end',()=>{
-        buffer+=decoder.end();
-        emitDeltaDone();
-        try{if(buffer.trim())consume(buffer);}catch(error){done(reject,Error('local-main-invalid-json',{cause:error}));return;}
-        if(!sawDone&&!finishReason){done(reject,Error('local-main-stream-incomplete'));return;}
-        const calls=[...toolCalls.entries()].sort((a,b)=>a[0]-b[0]).map(([,v])=>v);
-        const msg:Record<string,unknown>={role:'assistant',content:content||null,
-          ...(reasoning?{reasoning_content:reasoning}:{}),
-          ...(calls.length?{tool_calls:calls}:{})};
-        done(resolve,{...(id?{id}:{}),model,usage,choices:[{finish_reason:finishReason,message:msg}]});
-      });
-    });
-    req.setTimeout(timeoutMs,()=>req.destroy(Error('local-main-timeout')));
-    req.on('socket',socket=>{if(!socket.connecting)connected=true;else socket.once('connect',()=>{connected=true;});});
-    req.on('error',failed);req.end(encoded);
-  });
-}
-async function postStream(config:LocalMainConfig, body:unknown, options:SimpleStreamOptions,path='/v1/chat/completions'):Promise<unknown> {
-  try{return await postStreamOnce(config,body,options,path);}
-  catch(error){
-    if(!(error instanceof LocalMainNotConnected)||options.signal?.aborted)throw error;
-    await new Promise<void>(resolve=>{const t=setTimeout(resolve,RECONNECT_PAUSE_MS);options.signal?.addEventListener('abort',()=>{clearTimeout(t);resolve();},{once:true});});
-    options.signal?.throwIfAborted();
-    return postStreamOnce(config,body,options,path);
-  }
-}
-function postOnce(config:LocalMainConfig, body:unknown, options:SimpleStreamOptions,path:string):Promise<unknown> {
+function postRequestOnce(config:LocalMainConfig,body:unknown,options:SimpleStreamOptions,path:string,
+  headers:Record<string,string>,handleResponse:PostResponseHandler):Promise<unknown> {
   return new Promise((resolve,reject)=>{
     let connected=false;
     const encoded=JSON.stringify(body),url=new URL(config.baseUrl);url.pathname=path;
@@ -360,7 +255,7 @@ function postOnce(config:LocalMainConfig, body:unknown, options:SimpleStreamOpti
     const failed=(error:Error)=>reject(!connected&&!options.signal?.aborted?new LocalMainNotConnected('local-main-not-connected: '+error.message)
       :deadline?.aborted&&!options.signal?.aborted?Error('local-main-elapsed-timeout'):error);
     const req=request({hostname:url.hostname==='[::1]'?'::1':url.hostname,port:url.port,path:url.pathname,
-      method:'POST',agent:false,signal,headers:{'content-type':'application/json','content-length':Buffer.byteLength(encoded),...authorization}},res=>{
+      method:'POST',agent:false,signal,headers:{'content-type':'application/json','content-length':Buffer.byteLength(encoded),...headers,...authorization}},res=>{
       if(res.statusCode!==200){
         if(res.statusCode && res.statusCode>=300 && res.statusCode<400){res.resume();reject(Error('local-main-redirect-denied'));return;}
         // Keep a short excerpt of the server's reason (e.g. a context-length error); the body is bounded and single-line.
@@ -369,17 +264,100 @@ function postOnce(config:LocalMainConfig, body:unknown, options:SimpleStreamOpti
         res.on('error',()=>reject(Error('local-main-http-error:'+res.statusCode)));
         res.on('end',()=>{const detail=Buffer.concat(kept).toString('utf8').slice(0,300).replace(/\s+/g,' ').trim();
           reject(Error('local-main-http-error:'+res.statusCode+(detail?' '+detail:'')));});
-        return;}
-      const chunks:Buffer[]=[];let bytes=0;
-      res.on('data',(chunk:Buffer)=>{bytes+=chunk.length;if(bytes>8*1024*1024){req.destroy(Error('local-main-response-too-large'));return;}chunks.push(chunk);});
-      res.on('error',failed);res.on('end',()=>{try{resolve(JSON.parse(Buffer.concat(chunks).toString('utf8')));}
-        catch(error){reject(Error('local-main-invalid-json',{cause:error}));}});
+        return;
+      }
+      handleResponse(res,req,resolve,reject,failed);
     });
     req.setTimeout(timeoutMs,()=>req.destroy(Error('local-main-timeout')));
     req.on('socket',socket=>{if(!socket.connecting)connected=true;else socket.once('connect',()=>{connected=true;});});
     req.on('error',failed);req.end(encoded);
   });
 }
+function post(config:LocalMainConfig,body:unknown,options:SimpleStreamOptions,path='/v1/chat/completions'):Promise<unknown> {
+  return postWithReconnect(config,body,options,path,{},readJsonResponse);
+}
+function postStream(config:LocalMainConfig,body:unknown,options:SimpleStreamOptions):Promise<unknown> {
+  return postWithReconnect(config,body,options,'/v1/chat/completions',{accept:'text/event-stream'},readStreamResponse);
+}
+const readJsonResponse:PostResponseHandler=(res,req,resolve,reject,failed)=>{
+  const chunks:Buffer[]=[];let bytes=0;
+  res.on('data',(chunk:Buffer)=>{bytes+=chunk.length;if(bytes>8*1024*1024){req.destroy(Error('local-main-response-too-large'));return;}chunks.push(chunk);});
+  res.on('error',failed);res.on('end',()=>{try{resolve(JSON.parse(Buffer.concat(chunks).toString('utf8')));}
+    catch(error){reject(Error('local-main-invalid-json',{cause:error}));}});
+};
+const readStreamResponse:PostResponseHandler=(res,req,resolve,reject,failed)=>{
+  let buffer='',bytes=0,id:string|undefined,model:string|undefined,finishReason:string|null=null,usage:unknown=undefined,sawDone=false;
+  let content='',reasoning='';
+  const decoder=new StringDecoder('utf8');
+  const liveWorkId=currentLiveWorkId();
+  const generationId=randomUUID();
+  let emittedDelta=false;
+  const emitDeltaDone=()=>{if(liveWorkId&&emittedDelta){emittedDelta=false;liveStreamHub.emit({kind:'delta-done',workId:liveWorkId,generationId});}};
+  const toolCalls=new Map<number,{id:string;type:string;function:{name:string;arguments:string}}>();
+  const consume=(line:string)=>{
+    const trimmed=line.trim();
+    if(!trimmed||trimmed.startsWith(':'))return;
+    if(!trimmed.startsWith('data:'))return;
+    const payload=trimmed.slice(5).trim();
+    if(payload==='[DONE]'){sawDone=true;return;}
+    const chunk=JSON.parse(payload) as Record<string,unknown>;
+    if(!chunk||typeof chunk!=='object'||Array.isArray(chunk))throw Error('local-main-invalid-chunk');
+    if(typeof chunk.id==='string')id=chunk.id;
+    if(typeof chunk.model==='string')model=chunk.model;
+    if(chunk.usage&&typeof chunk.usage==='object')usage=chunk.usage;
+    const choices=Array.isArray(chunk.choices)?chunk.choices:[];
+    const first=choices[0] as Record<string,unknown>|undefined;
+    if(!first)return;
+    if(typeof first.finish_reason==='string')finishReason=first.finish_reason;
+    const delta=first.delta as Record<string,unknown>|undefined;
+    if(!delta)return;
+    const rText=typeof delta.reasoning_content==='string'?delta.reasoning_content:typeof delta.reasoning==='string'?delta.reasoning:'';
+    if(rText){
+      reasoning+=rText;
+      if(liveWorkId){emittedDelta=true;liveStreamHub.emit({kind:'delta',channel:'thinking',text:rText,workId:liveWorkId,generationId});}
+    }
+    if(typeof delta.content==='string'&&delta.content){
+      content+=delta.content;
+      if(liveWorkId){emittedDelta=true;liveStreamHub.emit({kind:'delta',channel:'text',text:delta.content,workId:liveWorkId,generationId});}
+    }
+    if(Array.isArray(delta.tool_calls)){
+      for(const tc of delta.tool_calls as Array<Record<string,unknown>>){
+        const idx=typeof tc.index==='number'?tc.index:0;
+        const cur=toolCalls.get(idx)??{id:'',type:'function',function:{name:'',arguments:''}};
+        if(typeof tc.id==='string'&&tc.id)cur.id=tc.id;
+        if(typeof tc.type==='string'&&tc.type)cur.type=tc.type;
+        const fn=tc.function as Record<string,unknown>|undefined;
+        if(fn){
+          if(typeof fn.name==='string')cur.function.name+=fn.name;
+          if(typeof fn.arguments==='string')cur.function.arguments+=fn.arguments;
+        }
+        toolCalls.set(idx,cur);
+      }
+    }
+  };
+  res.on('data',(chunk:Buffer)=>{
+    bytes+=chunk.length;if(bytes>16*1024*1024){emitDeltaDone();req.destroy(Error('local-main-response-too-large'));return;}
+    buffer+=decoder.write(chunk);
+    let nl=buffer.indexOf('\n');
+    while(nl>=0){
+      const line=buffer.slice(0,nl);buffer=buffer.slice(nl+1);
+      try{consume(line);}catch(error){emitDeltaDone();req.destroy(Error('local-main-invalid-json',{cause:error}));return;}
+      nl=buffer.indexOf('\n');
+    }
+  });
+  res.on('error',err=>{emitDeltaDone();failed(err);});
+  res.on('end',()=>{
+    buffer+=decoder.end();
+    emitDeltaDone();
+    try{if(buffer.trim())consume(buffer);}catch(error){reject(Error('local-main-invalid-json',{cause:error}));return;}
+    if(!sawDone&&!finishReason){reject(Error('local-main-stream-incomplete'));return;}
+    const calls=[...toolCalls.entries()].sort((a,b)=>a[0]-b[0]).map(([,v])=>v);
+    const msg:Record<string,unknown>={role:'assistant',content:content||null,
+      ...(reasoning?{reasoning_content:reasoning}:{}),
+      ...(calls.length?{tool_calls:calls}:{})};
+    resolve({...(id?{id}:{}),model,usage,choices:[{finish_reason:finishReason,message:msg}]});
+  });
+};
 
 /** Passive trusted-host connection. MainJournal must wrap every inference; this factory admits no calls itself.
  * Reasoning profile/template controls are pinned; actual GGUF/server compatibility requires the host pilot.

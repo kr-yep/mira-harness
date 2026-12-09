@@ -2,9 +2,9 @@ import {resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {randomUUID} from 'node:crypto';
 import {createInterface} from 'node:readline/promises';
+import {getSupportedThinkingLevels} from '@earendil-works/pi-ai';
 import {openMain} from '../src/runtime/main/main.ts';
 import {loadMainHost,readHostJson} from '../src/runtime/host/main-host.mjs';
-import {piWorkerModels} from '../src/runtime/delegation/pi-worker.ts';
 import {acquireHostControl} from '../src/runtime/host/host-control.mjs';
 
 const guidance='可用 /status 看狀態、/resume 看接續指引、/amend 更正目標。未知呼叫須由可信主機 /reconcile 核對；不會重送舊請求。';
@@ -90,7 +90,9 @@ export async function runCli(args=process.argv.slice(2)){
  if(!values.has('--config'))throw Error('config-required');
  const {options,recoveryPath}=await loadMainHost(values.get('--config'));
  if(showModels){console.log(JSON.stringify({provider:options.grant.provider,
-  models:options.grant.provider==='local-openai'?{[options.grant.model]:['none']}:piWorkerModels(options.models),
+  // Pi's Codex adapter omits reasoning when off, which can select a server default.
+  models:options.grant.provider==='local-openai'?{[options.grant.model]:['none']}:
+    Object.fromEntries(options.models.getModels('openai-codex').map(model=>[model.id,getSupportedThinkingLevels(model).filter(e=>e!=='off')])),
   note:'Configured catalog only; host admission is checked before each call.'},null,2));return;}
  const controller=new AbortController(),stop=()=>{controller.abort();void options.providerUsage?.close();};
  const closed=new WeakSet();

@@ -6,7 +6,6 @@ import { WorkAuthority, type Binding } from './work-authority.ts';
 import { RecoveryLedger, type RecoveryDecision } from './main-recovery.ts';
 import {initializeCallWindows,validateCallWindow,callUsage,recordCallWindow,type CallWindow} from '../usage/call-window.ts';
 import type {WorkUsageRecord} from '../usage/work-usage.ts';
-import {requestContextShape} from './request-context-shape.ts';
 import {withLiveWorkContext} from '../host/live-stream.ts';
 
 export type MainGrant = { id: string; provider: string; model: string; expiresAt: number; maxCalls: number; window?:CallWindow };
@@ -42,7 +41,6 @@ export class MainJournal {
       CREATE TABLE IF NOT EXISTS grants (id TEXT PRIMARY KEY, policy TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS calls (id TEXT PRIMARY KEY, grantId TEXT NOT NULL, hash TEXT NOT NULL,
         state TEXT NOT NULL, response TEXT);
-      CREATE TABLE IF NOT EXISTS reconciliations (id TEXT PRIMARY KEY REFERENCES calls(id), evidence TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS state (key TEXT PRIMARY KEY, value TEXT NOT NULL);`);
     initializeCallWindows(this.db);
     this.recovery = new RecoveryLedger(this.db, 'calls');
@@ -158,11 +156,6 @@ export class MainJournal {
   /** Compatibility for verified pre-send evidence. Original attempt remains counted. */
   reconcileNotSent(id: string, evidence: string): void {
     if (!evidence.trim()) throw new Error('reconciliation-evidence-required');
-    const previous = this.db.prepare('SELECT evidence FROM reconciliations WHERE id=?').get(id);
-    if (previous) {
-      if (previous.evidence !== evidence) throw new Error('reconciliation-conflict');
-      return;
-    }
     this.reconcile(id, { outcome: 'not-sent', evidence, executionStopped: true });
   }
   beginInput(conversationKey: string, requestId: string, message: string): void {
@@ -225,7 +218,6 @@ export class MainJournal {
       void (async () => {
         let sent = false,provenNotSent=false;
         try {
-          this.fixed('call-context-shape:'+id,requestContextShape(context));
           observer?.requested(id,binding,context);
           const auth = await authorize(supplied?.signal,{id,model,context});
           authority.assertCurrent(binding); supplied?.signal?.throwIfAborted();

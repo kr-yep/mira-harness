@@ -820,8 +820,8 @@ export async function openMain(options: MainOptions) {
       section('context_handoff',()=>JSON.stringify({
         note:'For a long task, save checkpoint_work before the context fills; request_context_handoff (alone in its round) continues the same request in a fresh context.',
         ...(capacityCounter?(()=>{const planningThreshold=Math.max(1,capacityCounter.budget.hardInputCap-(capacityCounter.budget.policy?.minOutputTokens??capacityCounter.budget.maxTokens)-2048);
-          const measured=inputSnapshot('context-handoff-measure',measuredInput);return {
-          ...(typeof measured==='number'&&!snapshotSections?{inputTokensAtStart:measured}:{}),hardInputCap:capacityCounter.budget.hardInputCap,planningThreshold,
+          const measured=snapshotSections?undefined:inputSnapshot('context-handoff-measure',measuredInput);return {
+          ...(typeof measured==='number'?{inputTokensAtStart:measured}:{}),hardInputCap:capacityCounter.budget.hardInputCap,planningThreshold,
           ...(snapshotSections?{planningThresholdReached:thresholdReached(planningThreshold)}:{})};})():{})})),
       ...(routedSnapshot?[section('routed_context',()=>JSON.stringify(routedSnapshot))]:[]),
       ...(options.projectRouting?[section('project_catalog',()=>JSON.stringify({current:options.project?.id??null,
@@ -1262,6 +1262,10 @@ export async function openMain(options: MainOptions) {
         throw Error('paid-fallback-refused: a subscription route reached its reserve in this request, so a paid OpenRouter model is not used in its place; tell the owner and let them choose');};
     /** Drafting child-agent routes behind the shared start_agent/collect_agent tools. */
     const agentToolRoutes:AgentToolRoute[]=[];
+    const candidateSources=workspace?(attempt:AgyAttempt)=>(attempt.files??[]).map(path=>{
+      const document=documents?.workerSource(path,attempt.id);if(document)return document;
+      const source=workspace!.workerSource(path);return {path:source.path,content:source.content,beforeHash:source.hash};
+    }):undefined;
     if (options.workerGrant) {
       if(reviewPolicy)for(const model of Object.keys(options.workerGrant.models))
         if(!modelFamily('agy',model))throw Error('review-drafter-family-unknown:agy/'+model);
@@ -1273,9 +1277,7 @@ export async function openMain(options: MainOptions) {
       };
       worker = new AgyWorker(join(directory,'agy.sqlite'),authority,options.workerGrant,approveGemini,options.runWorker,Date.now,
         {totalMaxConcurrent,ownerWorkId:binding.workId,...quotaCleared(()=>'agy'),egress:privacyEgress,sourceGate:privacySourceGate,followUp:privacyFollowUp,
-          ...(workspace?{candidateSources:(attempt:AgyAttempt)=>(attempt.files??[]).map(path=>{
-              const document=documents?.workerSource(path,attempt.id);if(document)return document;
-              const source=workspace!.workerSource(path);return {path:source.path,content:source.content,beforeHash:source.hash};})}:{})});
+          ...(candidateSources?{candidateSources}:{})});
       // The Gemini worker spends the agy subscription pool: the 20% reserve is checked before each send, as on the other agent routes.
       agentToolRoutes.push({agent:'gemini',worker,idPrefix:'agy-',beforeSend:async model=>{
         await reserveChecked(agentQuotaRoute('agy',model));recordDrafter(modelFamily('agy',model));}});
@@ -1392,9 +1394,7 @@ export async function openMain(options: MainOptions) {
               const images=documents!.workerImages(manifest.retained,sendIds,8*1024*1024);
               return images.map((image,index)=>({id:sendIds[index]!,image}));
             }}:{}),
-            ...(workspace?{candidateSources:(attempt:AgyAttempt)=>(attempt.files??[]).map(path=>{
-              const document=documents?.workerSource(path,attempt.id);if(document)return document;
-              const source=workspace!.workerSource(path);return {path:source.path,content:source.content,beforeHash:source.hash};})}:{})}});
+            ...(candidateSources?{candidateSources}:{})}});
         agentWorkers.set(config.route,{worker:agentWorker,config,prefix:names.prefix});
         if(isOneShotRoute(config.route))continue;
         agentToolRoutes.push({agent:config.route==='claude-agent'?'claude':'openai',worker:agentWorker,idPrefix:names.prefix,

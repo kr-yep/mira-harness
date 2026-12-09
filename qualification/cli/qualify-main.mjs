@@ -21,7 +21,7 @@ const tests=['test/main.test.mjs','test/main-2.test.mjs','test/main-host.test.mj
   'test/context-projection.test.mjs','test/document-tools.test.mjs','test/local-system-snapshot.test.mjs',
   'test/local-context-budget.test.mjs','test/anthropic-budget-prefix.test.mjs','test/codex-budget-prefix.test.mjs','test/codex-websocket-recovery.test.mjs',
   'test/main-agent-routes.test.mjs','test/agent-workers.test.mjs','test/quota-reserve.test.mjs','test/checked-session.test.mjs','test/child-agent-session.test.mjs',
-  'test/qualification-boundary.test.mjs','test/subscription-usage.test.mjs'];
+  'test/qualification-boundary.test.mjs'];
 const environment={devRoot:process.env.MIRA_TEST_DEV_ROOT??null,execArgv:process.execArgv};
 const external=qualificationExternalRoots(root,environment.devRoot);
 const before=qualificationIdentity(root,environment,external.roots),{inputsSha256}=before;

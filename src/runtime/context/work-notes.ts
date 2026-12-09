@@ -109,20 +109,20 @@ export function workingNotes(o:{journal:MainJournal;binding:Binding;guard:()=>vo
   };
   const response=(value:unknown)=>({output:[{type:'text' as const,text:JSON.stringify(value)}]});
   const kind=Type.Union([Type.Literal('user'),Type.Literal('assistant')]);
-  const coverage=()=>{
+  const coverage=(view:View=o.view())=>{
     if(!recoveryView)return {gaps:[],coveredCharacters:0,frontiers:[] as Frontier[]};
     let requestSource:string|undefined;
     try{requestSource=o.currentSource();}catch{/* No accepted request yet: only a valid saved draft can retain progress. */}
     const reads=o.journal.entries<ReadReceipt>('evidence:work-history-').filter(r=>r.binding.workId===o.binding.workId&&
       r.binding.revision===o.binding.revision&&requestSource!==undefined&&r.requestSource===requestSource);
     const latest=o.journal.latestEntry<Note>(prefix);
-    const retained=latest&&validate(latest,o.view(),true)?latest:undefined,frontiers:Frontier[]=[];
+    const retained=latest&&validate(latest,view,true)?latest:undefined,frontiers:Frontier[]=[];
     const gaps:Array<{source:string;kind:'user'|'assistant';offset:number;totalCharacters:number}>=[];
-    const current=o.view();let coveredCharacters=0;
+    let coveredCharacters=0;
     // Recover requirements exhaustively; archived results are read only when relevant.
     for(const turn of recoveryView.turns.filter(t=>t.origin==='user'))for(const kind of ['user'] as const){
       if(body(turn,kind)===undefined)continue;
-      const visible=current.turns.find(t=>t.source===turn.source&&t.origin==='user'),text=visible&&body(visible,kind);
+      const visible=view.turns.find(t=>t.source===turn.source&&t.origin==='user'),text=visible&&body(visible,kind);
       if(text===undefined){gaps.push({source:turn.source,kind,offset:0,totalCharacters:[...body(turn,kind)!].length});continue;}
       const hash=digest(text),size=[...text].length;
       const spans=reads.filter(r=>r.source===turn.source&&r.kind===kind&&r.hash===hash).sort((a,b)=>a.offset-b.offset);
@@ -134,20 +134,20 @@ export function workingNotes(o:{journal:MainJournal;binding:Binding;guard:()=>vo
     }
     return {gaps,coveredCharacters,frontiers};
   };
-  const recoveryDraft=()=>{
+  const recoveryDraft=(view:View=o.view())=>{
     const note=o.journal.latestEntry<Note>(prefix);
     if(!note?.recoveryPending||note.binding.revision!==o.binding.revision)return undefined;
     // An invalid newest candidate must not revive an older interpretation.
-    if(!validate(note,o.view(),true))return undefined;
+    if(!validate(note,view,true))return undefined;
     return note;
   };
-  const readyNote=()=>{
+  const readyNote=(view:View=o.view())=>{
     const saved=o.journal.latestEntry<{id:string}>(readyKey+':')??o.journal.get<{id:string}>(readyKey);if(!saved)return undefined;
-    const note=o.journal.get<Note>(prefix+saved.id);return note&&validate(note,o.view())?note:undefined;
+    const note=o.journal.get<Note>(prefix+saved.id);return note&&validate(note,view)?note:undefined;
   };
-  const ready=()=>!!readyNote();
-  const recoveryStatus=()=>{
-    const {gaps,coveredCharacters}=coverage(),isReady=!!recoveryView&&ready(),draft=recoveryDraft();
+  const ready=(view:View=o.view())=>!!readyNote(view);
+  const recoveryStatus=(view:View=o.view())=>{
+    const {gaps,coveredCharacters}=coverage(view),isReady=!!recoveryView&&ready(view),draft=recoveryDraft(view);
     const batchCharacters=8000,uncheckpointedCharacters=Math.max(0,coveredCharacters-(draft?.recoveryCoveredCharacters??0));
     return {active:!!recoveryView,ready:isReady,unreadSources:gaps.length,next:gaps.slice(0,1),
       coveredCharacters,batchCharacters,uncheckpointedCharacters,
@@ -177,12 +177,13 @@ export function workingNotes(o:{journal:MainJournal;binding:Binding;guard:()=>vo
   },extension:defineExtension({name:'mira-work-notes',hooks:[hook(GenerationTask,{beforeRequest(request){
     if(!recoveryView)return;
     o.guard();
+    const view=o.view();
     // Request-only host feedback, refreshed for EVERY inference; never an accepted
     // user turn, saved summary, permission, or automatic readiness transition.
     return {messages:[{role:'user' as const,timestamp:0,content:[{type:'text' as const,text:JSON.stringify({
-      kind:'history-recovery-progress',work:o.binding,recovery:recoveryStatus(),
-      ...(()=>{const note=readyNote();return note?{recoveredContext:JSON.parse(project(o.view(),note.id,true).text)}:{};})(),
-      ...(()=>{const draft=recoveryDraft();return draft?{draft:{id:draft.id,note:draft.note,quotes:draft.quotes,
+      kind:'history-recovery-progress',work:o.binding,recovery:recoveryStatus(view),
+      ...(()=>{const note=readyNote(view);return note?{recoveredContext:JSON.parse(project(view,note.id,true).text)}:{};})(),
+      ...(()=>{const draft=recoveryDraft(view);return draft?{draft:{id:draft.id,note:draft.note,quotes:draft.quotes,
         recoveryPending:true,
         reviewedCharacters:draft.recoveryCoveredCharacters??0}}:{};})(),
       protocol:'Follow recovery.nextAction: read the next unread messages, then update the checkpoint with checkpoint_work. When nothing is unread, save the final checkpoint.'
