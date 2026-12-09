@@ -29,6 +29,7 @@ type WriteRecord={binding:Binding;at:number;drafter:string;requestId?:string;
 type OldPublication={id:string;root:string;binding:Binding;state:string;changes:{path:string;content?:string;binary?:{sha256:string;byteLength:number}}[]};
 
 const json=(value:unknown)=>({output:[{type:'text' as const,text:JSON.stringify(value)}]});
+const pathKey=(path:string)=>process.platform==='win32'?path.toLowerCase():path;
 const HIDDEN=/^(?:node_modules|vendor|credentials?(?:[.-].*)?|secrets?(?:[.-].*)?|id_rsa|id_ed25519)$/i;
 const MAX_TEXT_BYTES=1024*1024,MAX_WRITE_BYTES=8*1024*1024,MAX_COPY_BYTES=16*1024*1024,MAX_DISCOVERED=1024,MAX_VISITED=16384;
 const clip=(text:string,max=4000)=>text.length<=max?text:'[...]\n'+text.slice(-max);
@@ -56,7 +57,7 @@ export class WorkspaceFiles {
     const cap=scope.filePolicy?.maxFiles??128;
     if(!Number.isInteger(cap)||cap<1||cap>1024||scope.execution!=='trusted-local'||!scope.files.length||scope.files.length>cap||(!scope.writablePaths.length&&!scope.filePolicy?.writableRoots.length)||
       !scope.checks.length||scope.checks.length>8)throw Error('invalid-workspace-scope');
-    const canonical=(path:string)=>process.platform==='win32'?path.toLowerCase():path;
+    const canonical=pathKey;
     if(new Set(scope.files.map(canonical)).size!==scope.files.length||new Set(scope.checks.map(p=>p.id)).size!==scope.checks.length||
       scope.writablePaths.some(p=>!scope.files.includes(p)))throw Error('invalid-workspace-scope');
     for(const path of scope.files)artifactPath(this.scope.root,path);
@@ -164,7 +165,7 @@ export class WorkspaceFiles {
     return bytes.toString('utf8');
   }
   private hashAt(path:string):string|null{const bytes=this.bytesAt(path);return bytes===null?null:artifactBytesHash(bytes);}
-  private readKey(path:string){return 'workspace-read:'+this.binding.workId+':'+path;}
+  private readKey(path:string){return 'workspace-read:'+this.binding.workId+':'+pathKey(path);}
   private remember(path:string,hash:string|null){this.journal.put(this.readKey(path),{hash});}
 
   /** Bounded discovery of readable files, optionally under one folder. */
@@ -293,8 +294,7 @@ export class WorkspaceFiles {
   async write(planned:PlannedFile[],base:WriteBase,o:{drafter:string;note?:string;sources?:string[];signal?:AbortSignal}){
     this.authority.assertCurrent(this.binding);
     if(!Array.isArray(planned)||!planned.length||planned.length>64)throw Error('invalid-write: give 1 to 64 files');
-    const canonical=(path:string)=>process.platform==='win32'?path.toLowerCase():path;
-    if(new Set(planned.map(f=>canonical(f.path))).size!==planned.length)throw Error('invalid-write: a path appears twice');
+    if(new Set(planned.map(f=>pathKey(f.path))).size!==planned.length)throw Error('invalid-write: a path appears twice');
     let total=0;
     for(const f of planned){
       if(!this.writable(f.path))throw this.refusal(f.path,true);
@@ -386,14 +386,14 @@ export class WorkspaceFiles {
   private async runChecks(changes:{path:string;bytes:Buffer}[],signal?:AbortSignal){
     const {paths,truncated}=this.discover();
     if(truncated)throw Error('workspace-too-large-to-check: too many files under the readable folders');
-    const copy=[...new Set([...paths,...this.scope.checks.flatMap(p=>p.sourceFiles??[]),...changes.map(c=>c.path)])];
+    const copy=new Map([...paths,...this.scope.checks.flatMap(p=>p.sourceFiles??[]),...changes.map(c=>c.path)].map(path=>[pathKey(path),path]));
     mkdirSync(this.checksDirectory,{recursive:true});
     const scratch=mkdtempSync(join(this.checksDirectory,'check-'));
     let keep=false;
     try{
       let bytes=0;
-      for(const path of copy){
-        const change=changes.find(c=>c.path===path),content=change?change.bytes:this.bytesAt(path);
+      for(const [key,path] of copy){
+        const change=changes.find(c=>pathKey(c.path)===key),content=change?change.bytes:this.bytesAt(path);
         if(content===null)continue;
         bytes+=content.length;if(bytes>MAX_COPY_BYTES)throw Error('workspace-too-large-to-check');
         mkdirSync(dirname(join(scratch,path)),{recursive:true});writeFileSync(join(scratch,path),content,{flag:'wx'});
@@ -431,7 +431,8 @@ export class WorkspaceFiles {
     this.authority.assertCurrent(this.binding);
     const seen=new Set<string>(),items:Record<string,unknown>[]=[];
     const add=(recordId:string,revision:number,path:string,sha256:string,byteLength:number,png:boolean)=>{
-      if(seen.has(path)||!this.writable(path))return;seen.add(path);
+      const key=pathKey(path);
+      if(seen.has(key)||!this.writable(path))return;seen.add(key);
       if(!valid(revision))return;
       items.push({publicationId:recordId,fileId:digest({publicationId:recordId,path}),revision,path,name:path.split('/').at(-1)!,sha256,byteLength,
         ...(png?{mimeType:'image/png' as const}:{}),validation:'on-download' as const});
@@ -552,7 +553,7 @@ export class WorkspaceFiles {
     if(!this.writable(filePath))throw Error('workspace-path-not-writable');
     const entry=this.writeRecords().find(r=>r.id===writeId);
     if(!entry||!valid(entry.record.binding.revision))throw Error('workspace-backup-unavailable');
-    const file=entry.record.files.find(f=>f.path===filePath);
+    const file=entry.record.files.find(f=>pathKey(f.path)===pathKey(filePath));
     if(!file?.backup)throw Error('workspace-backup-unavailable');
     const backupBytes=this.readVerifiedBackup(file);
     if(!backupBytes)throw Error('workspace-backup-unavailable');

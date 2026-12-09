@@ -39,6 +39,7 @@ export class MainService {
   private readonly listeners=new Set<()=>void>();
   private readonly stopIntents=new Map<string,number>();
   private stopping=false;
+  private transitionCloseFailed=false;
   private recoveringFileWithdrawals=false;
   private closePromise:Promise<void>|undefined;
   private localModel:LocalModelGate|undefined;
@@ -282,6 +283,11 @@ export class MainService {
     }
     return pending;
   }
+  private async closeTransitionMain(main:Main){
+    try{await main.close();}
+    catch(error){this.transitionCloseFailed=true;throw error;}
+    finally{this.mains.delete(main.binding.workId);}
+  }
   private fileStore(workId:string){
     if(!this.options.inputFiles)throw Error('input-files-not-enabled');
     const conversation=this.inbox.conversationForWork(workId);
@@ -347,26 +353,33 @@ export class MainService {
     }
     const transition=(async()=>{
       const main=await this.main(workId);
-      const fence=main.withdrawInputSource({operationId,uploadId,sha256:intent.sha256});
-      const active=[...this.jobs.entries()].filter(([,job])=>job.workId===workId);for(const [,job] of active)job.abort.abort();
-      const proof=await fence;await Promise.all(active.map(([,job])=>job.promise));
-      const saved=main.readInputWithdrawal(operationId),rotation=main.readContextTransition(proof.transitionId);
-      if(digest(saved)!==digest(proof)||proof.workId!==workId||proof.uploadId!==uploadId||proof.sha256!==intent.sha256||
-        !rotation||rotation.workId!==workId||rotation.fromRevision!==proof.fromRevision||rotation.toRevision!==proof.toRevision)
-        throw Error('input-file-withdrawal-fence-unverified');
-      const file=this.inbox.fileDraft(conversationId,uploadId),{status:_,revision:__,...metadata}=file;
-      store.withdraw(metadata,operationId);
-      const resolutions=intent.affectedRoots?.map(root=>{
-        const item=this.inbox.get(root.requestId);
-        if(digest(item.binding)!==digest(root.binding)||createHash('sha256').update(item.message).digest('hex')!==root.messageHash)
-          throw Error('withdrawal-root-identity-conflict');
-        let stopKind:'service-job-joined'|'inbox-executor-stopped'|undefined;
-        if(active.some(([id])=>id===item.id))stopKind='service-job-joined';
-        else try{this.inbox.assertWithdrawalExecutorStopped(item.id);stopKind='inbox-executor-stopped';}catch{/* Main may have a settled stop receipt; otherwise no restart. */}
-        const resolution=main.planInputWithdrawal(item.id,item.binding.revision,item.message,proof,stopKind);
-        return {requestId:item.id,disposition:resolution.disposition,evidenceHash:digest(resolution)};
-      });
-      await main.close();this.mains.delete(workId);
+      let proof:Awaited<ReturnType<Main['withdrawInputSource']>>;
+      let resolutions;
+      try{
+        const fence=main.withdrawInputSource({operationId,uploadId,sha256:intent.sha256});
+        const active=[...this.jobs.entries()].filter(([,job])=>job.workId===workId);for(const [,job] of active)job.abort.abort();
+        const [fenced,...joined]=await Promise.allSettled([fence,...active.map(([,job])=>job.promise)] as const);
+        if(fenced.status==='rejected')throw fenced.reason;
+        const failure=joined.find(job=>job.status==='rejected');
+        if(failure)throw failure.reason;
+        proof=fenced.value;
+        const saved=main.readInputWithdrawal(operationId),rotation=main.readContextTransition(proof.transitionId);
+        if(digest(saved)!==digest(proof)||proof.workId!==workId||proof.uploadId!==uploadId||proof.sha256!==intent.sha256||
+          !rotation||rotation.workId!==workId||rotation.fromRevision!==proof.fromRevision||rotation.toRevision!==proof.toRevision)
+          throw Error('input-file-withdrawal-fence-unverified');
+        const file=this.inbox.fileDraft(conversationId,uploadId),{status:_,revision:__,...metadata}=file;
+        store.withdraw(metadata,operationId);
+        resolutions=intent.affectedRoots?.map(root=>{
+          const item=this.inbox.get(root.requestId);
+          if(digest(item.binding)!==digest(root.binding)||createHash('sha256').update(item.message).digest('hex')!==root.messageHash)
+            throw Error('withdrawal-root-identity-conflict');
+          let stopKind:'service-job-joined'|'inbox-executor-stopped'|undefined;
+          if(active.some(([id])=>id===item.id))stopKind='service-job-joined';
+          else try{this.inbox.assertWithdrawalExecutorStopped(item.id);stopKind='inbox-executor-stopped';}catch{/* Main may have a settled stop receipt; otherwise no restart. */}
+          const resolution=main.planInputWithdrawal(item.id,item.binding.revision,item.message,proof,stopKind);
+          return {requestId:item.id,disposition:resolution.disposition,evidenceHash:digest(resolution)};
+        });
+      }finally{await this.closeTransitionMain(main);}
       const completed=this.inbox.completeFileWithdrawal(operationId,{transitionId:proof.transitionId,fromRevision:proof.fromRevision,toRevision:proof.toRevision},resolutions);
       this.changed();return completed;
     })();
@@ -674,7 +687,10 @@ export class MainService {
     this.stopIntents.set(workId,(this.stopIntents.get(workId)??0)+1);
     this.inbox.pauseWork(workId);
     const workIds=new Set([workId,...this.inbox.activeRouteWorks(workId)]);
-    for(const id of workIds)this.inbox.pauseWork(id);
+    for(const id of workIds)if(id!==workId){
+      this.stopIntents.set(id,(this.stopIntents.get(id)??0)+1);
+      this.inbox.pauseWork(id);
+    }
     this.changed();
     const active=[...this.jobs.values()].filter(job=>workIds.has(job.workId));
     for(const job of active)job.abort.abort();
@@ -700,23 +716,37 @@ export class MainService {
     const transition=(async()=>{
       const main=await this.main(workId);
       if(main.binding.revision!==expectedRevision)throw Error('stale-service-revision');
-      this.inbox.pauseWork(workId);
       const destinations=this.inbox.activeRouteWorks(workId);
-      for(const id of destinations)this.inbox.pauseWork(id);
       for(const id of destinations)if(this.transitions.has(id))throw Error('work-transition-in-progress');
       for(const id of destinations){this.transitions.set(id,this.transitions.get(workId)!);linked.push(id);}
-      // Persist every stop before asynchronous authority changes. A crash leaves the
-      // destination stopped, and its old queued revision cannot execute after amendment.
-      for(const id of destinations){
-        const destination=await this.main(id);await destination.amend();
+      const stops=new Map([[workId,stopIntent],...destinations.map(id=>[id,this.stopIntents.get(id)??0] as const)]);
+      const pauses=new Set<string>(),attempted=new Map<string,Main>();
+      let amended=false;
+      try{
+        // Persist every stop before asynchronous authority changes. A crash leaves the
+        // destination stopped, and its old queued revision cannot execute after amendment.
+        for(const id of stops.keys()){
+          const paused=this.inbox.isPaused(id);this.inbox.pauseWork(id);
+          if(!paused)pauses.add(id);
+        }
+        for(const id of destinations){
+          const destination=await this.main(id);attempted.set(id,destination);await destination.amend();
+        }
+        attempted.set(workId,main);
+        const binding=await main.amend();
+        amended=true;
+        return binding;
+      }finally{
+        const rotated=new Map([...attempted].filter(([,handle])=>handle.readWorkRevision()!==handle.binding.revision));
+        const active=[...this.jobs.values()].filter(job=>rotated.has(job.workId));
+        for(const job of active)job.abort.abort();
+        const joined=await Promise.allSettled(active.map(job=>job.promise));
+        const closed=await Promise.allSettled([...rotated.values()].map(handle=>this.closeTransitionMain(handle)));
+        const failure=[...joined,...closed].find(result=>result.status==='rejected');
+        const resume=amended&&!failure?[workId]:[...pauses].filter(id=>!rotated.has(id));
+        for(const id of resume)if((this.stopIntents.get(id)??0)===stops.get(id))this.inbox.pauseWork(id,false);
+        if(amended&&failure)throw failure.reason;
       }
-      const binding=await main.amend();
-      const ids=new Set([workId,...destinations]),active=[...this.jobs.values()].filter(job=>ids.has(job.workId));
-      for(const job of active)job.abort.abort();
-      await Promise.all(active.map(job=>job.promise));await main.close();this.mains.delete(workId);
-      for(const id of destinations){const destination=await this.mains.get(id);await destination?.close();this.mains.delete(id);}
-      if((this.stopIntents.get(workId)??0)===stopIntent)this.inbox.pauseWork(workId,false);
-      return binding;
     })();
     this.transitions.set(workId,transition);
     try{return await transition;}finally{for(const id of [workId,...linked])if(this.transitions.get(id)===transition)this.transitions.delete(id);this.wake();}
@@ -731,7 +761,7 @@ export class MainService {
       const mains=await Promise.allSettled([...this.mains.values()]);
       const closed=await Promise.allSettled(mains.flatMap(item=>item.status==='fulfilled'?[item.value.close()]:[]));
       const stores=await Promise.allSettled([...this.fileStores.values()].map(store=>Promise.resolve().then(()=>store.close())));
-      if(closed.every(item=>item.status==='fulfilled'))this.inbox.executorStopped(this.executorId);
+      if(!this.transitionCloseFailed&&closed.every(item=>item.status==='fulfilled'))this.inbox.executorStopped(this.executorId);
       this.inbox.close();
       const failure=[...jobs,...closed,...stores].find(item=>item.status==='rejected');
       if(failure?.status==='rejected')throw failure.reason;

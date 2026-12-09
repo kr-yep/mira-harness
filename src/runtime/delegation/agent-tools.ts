@@ -46,7 +46,7 @@ export type AgentToolRoute={agent:AgentName;worker:AgyWorker;
   /** Only native image-capable routes expose targeted original pages; no paths/base64 accepted. */
   preparePages?:(requestId:string,model:string,pages:readonly {documentId:string;pageNo:number}[],previousRequestId?:string)=>string;
   /** When set, the task is composed from the host-held owner request instead of a Main-written brief. */
-  forward?:(args:OwnerForward)=>string};
+  forward?:(args:OwnerForward,requestId?:string)=>string};
 
 type Args=OwnerForward&{brief?:string;documentPages?:{documentId:string;pageNo:number}[]};
 /** Candidate-copy paths, for Main to pick what to read; host policy folders and dot-files are left out. */
@@ -111,8 +111,8 @@ export function agentTools(options: { runtimeId: string; authority: WorkAuthorit
         throw Error('agent-gets-brief-only:'+route.agent+' receives only brief; put the needed constraints in brief');
     }
   };
-  const task=(route:AgentToolRoute,args:Args)=>{
-    const body=route.forward?route.forward(args):'Delegated task:\n'+args.brief;
+  const task=(route:AgentToolRoute,args:Args,requestId?:string)=>{
+    const body=route.forward?route.forward(args,requestId):'Delegated task:\n'+args.brief;
     return options.subPolicy?options.subPolicy+'\n\n'+body:route.forward?body:args.brief!;
   };
   const enumOf=(names:readonly string[])=>Type.Union(names.map(n=>Type.Literal(n)));
@@ -132,7 +132,7 @@ export function agentTools(options: { runtimeId: string; authority: WorkAuthorit
       ...(forwarding?forwardFields:{}),...(pagesAvailable?pageFields:{})},{additionalProperties:false}),
     async execute(args,api){const route=byAgent(args.agent),a=args as Args&typeof args;admit(route,a);
       const binding=bindingFor(api.conversationId),id=newId(route,api.taskId);
-      let prompt=task(route,a);
+      let prompt=task(route,a,id);
       if(!route.worker.attempts().some(x=>x.id===id))await route.beforeSend?.(args.model,id);
       if(route.preparePages)prompt+=route.preparePages(id,args.model,a.documentPages??[]);
       return ticket(route,route.worker.launch({id,binding,model:args.model,prompt,role:args.role,files:args.files,

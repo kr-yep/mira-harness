@@ -153,7 +153,8 @@ export type MainOptions = {
 };
 function sourceBytes(source: MainSource): Buffer {
   const stat = lstatSync(source.path);
-  if (!stat.isFile() || stat.isSymbolicLink() || stat.nlink !== 1 || realpathSync(source.path) !== source.path ||
+  const pathKey=(path:string)=>process.platform==='win32'?path.toLowerCase():path;
+  if (!stat.isFile() || stat.isSymbolicLink() || stat.nlink !== 1 || pathKey(realpathSync(source.path)) !== pathKey(source.path) ||
     stat.size > 1024 * 1024) throw new Error('context-source-unavailable');
   const content=readFileSync(source.path);
   if(source.skill&&digest(content.toString('utf8'))!==source.skill.contentHash)throw Error('skill-source-changed-reload-host');
@@ -1162,6 +1163,10 @@ export async function openMain(options: MainOptions) {
       return runReviewChain({...args,reviewers:entries.map(e=>({family:e.family,route:e.route,model:e.model,
         run:reviewDispatch(e,prompt,seedHash,{on,packetMasked})}))});
     };
+    const ownerReviewTask=(recent:OwnerTurn[],format:(message:string)=>string)=>({
+      currentRequest:format(recent.at(-1)?.message??''),
+      ...(recent.length>1?{earlierMessagesForContextOnly:recent.slice(0,-1).map(t=>format(t.message))}:{})
+    });
     /** The review step of every workspace write (write_files, edit_files, apply_agent_files, document images), run after
      * the checks passed on a temporary copy and before anything is written. */
     const reviewWrite=async(input:WriteReviewInput):Promise<WriteReviewOutcome>=>{
@@ -1187,15 +1192,14 @@ export async function openMain(options: MainOptions) {
       if(rejected)return {ok:false,review:{state:'changes-requested',alreadyReviewed:rejected.requestId,reviewer:verdictView(rejected),feedback:rejected.feedback??null,
         next:'Fix the content and write again. The same content is not sent to another reviewer.'}};
       if(!required)return {ok:true};
-      const approved=same.find(r=>r.state==='approved'&&seenEnough(r));
-      if(approved){pointLatest(key,'approved',approved.requestId);return {ok:true,review:{state:'approved',alreadyReviewed:approved.requestId,reviewer:verdictView(approved)}};}
       // The task is the owner's current message. Earlier messages are context only: a reviewer that took them as the task
       // rejected an English list for not being the Chinese list of the turn before (real run 2026-11-30).
       const recent=ownerTurns().slice(-3);
-      const rawCurrent=recent.at(-1)?.message??'';
-      const rawEarlier=recent.slice(0,-1).map(t=>t.message);
-      const rawTask={currentRequest:rawCurrent,...(recent.length>1?{earlierMessagesForContextOnly:rawEarlier}:{})};
-      const task={currentRequest:scrubCredentials(rawCurrent),...(recent.length>1?{earlierMessagesForContextOnly:rawEarlier.map(scrubCredentials)}:{})};
+      const rawTask=ownerReviewTask(recent,message=>message);
+      const task=ownerReviewTask(recent,scrubCredentials);
+      const taskHash=digest(task);
+      const approved=same.find(r=>r.state==='approved'&&r.taskHash===taskHash&&seenEnough(r));
+      if(approved){pointLatest(key,'approved',approved.requestId);return {ok:true,review:{state:'approved',alreadyReviewed:approved.requestId,reviewer:verdictView(approved)}};}
       const unseen=[...binary];
       // Source files are read by the host now (never taken from Main's text), so a reviewer can check a derived document
       // against its inputs; a missing or non-UTF-8 source fails the call before any reviewer runs.
@@ -1213,7 +1217,7 @@ export async function openMain(options: MainOptions) {
       const history=Array.from({length:retry},(_,n)=>seed(n));
       const chain=await reviewPacket(body,seed(retry),reviewerPool(),
         {drafters:drafterFamilies(),order:reviewPolicy.order,signal:input.signal},history);
-      settleReview(key,chain,{taskHash:digest(task),kind:'write',files:after,drafter:input.drafter,unseen,content});
+      settleReview(key,chain,{taskHash,kind:'write',files:after,drafter:input.drafter,unseen,content});
       authority.assertCurrent(binding);
       const reviewer=chain.route?{route:chain.route,model:chain.model,vendor:chain.reviewerFamily??null,...(chain.sameFamily?{label:'同家審查'}:{})}:null;
       if(chain.state==='approved')return {ok:true,review:{state:'approved',reviewer,...(unseen.length?{unseen}:{})}};
@@ -1329,7 +1333,7 @@ export async function openMain(options: MainOptions) {
           const base=workspace!.currentSourceHashes(),fileMap:Record<string,string>=Object.fromEntries(files.map(f=>[f.path,f.sha256]));
           const onDisk=(path:string)=>base[path]??null;
           const unseen=files.filter(f=>f.omitted==='binary'&&base[f.path]!==f.sha256).map(f=>f.path);
-          const taskHash=digest(ctx.task);
+          const taskHash=journal.get<string>('agent-review-task:'+ctx.requestId)??digest(ctx.task);
           if(!pinned){
             // One counted verdict per result: the same output (a re-dispatch, an unchanged repair, or a result Main already
             // wrote through review) gets the earlier verdict back. An approval is reused only for the same task.
@@ -1404,7 +1408,17 @@ export async function openMain(options: MainOptions) {
             if(review){const key=reviewGateKey();journal.fixed('agent-review-owner:'+requestId,key);journal.put('agent-review-drafter:'+requestId,model);
               journal.fixed(key+':required',true);journal.put(key+':latest',{state:'pending',attemptId:requestId});}
           },
-          forward:args=>composeOwnerForward(ownerTurns(),args)});
+          forward:(args,requestId)=>{
+            const turns=ownerTurns(),prompt=composeOwnerForward(turns,args);
+            if(reviewPolicy&&requestId&&!args.part?.length&&!args.withhold?.length&&!args.constraints?.length&&!args.brief?.trim()){
+              // A full forwarded task and the write review can share approval only when they cover the same owner turns.
+              const recent=turns.slice(-3),earlier=new Set(args.turns?.filter(n=>n!==turns.length));
+              if(earlier.size===recent.length-1&&recent.every((turn,i)=>!turn.unavailable&&
+                (i===recent.length-1||earlier.has(turns.length-recent.length+i+1))))
+                journal.fixed('agent-review-task:'+requestId,digest(ownerReviewTask(recent,scrubCredentials)));
+            }
+            return prompt;
+          }});
       }
       const drafting=agentToolRoutes.filter(r=>r.forward).map(r=>r.agent);
       if(drafting.length)registry.install(defineExtension({name:'mira-agent-routes',tools:[defineTool({
@@ -1417,7 +1431,8 @@ export async function openMain(options: MainOptions) {
         (drafting.length?drafting.join(' and ')+' agents get the owner\'s current message verbatim as their task, so your brief is only notes; add earlier owner messages with turns when the current one depends on them. Before sending, withhold (read_owner_request segment ids) any credential or personal detail the task does not need; when you withhold, copy the task\'s constraints (deadlines, scope, prohibitions) as exact quotes into constraints.':'')
           +(agentToolRoutes.some(r=>!r.forward)?(drafting.length?' ':'')+'gemini agents get only your brief, so write the whole task there.':''),
         'Pass files by path in files instead of reading them to forward them; for a PDF, convert it first and pass its markdownPath.',
-        'Role split for coding work: for unsettled architecture or multi-file designs, call ask_advisor (Claude leads) first to settle the minimal interface and explicit non-goals before starting an implementation agent. When briefing pi-agent (GPT), state exact target files, exact required behavior, explicit non-goals, and instruct it to validate only at real trust/persistence/security boundaries without speculative defensive fallbacks, compatibility shims, or extra wrapper layers.',
+        advisorAvailable()?'For unsettled architecture or multi-file designs, call ask_advisor (Claude leads) first to settle the minimal interface and explicit non-goals before starting an implementation agent.':'',
+        agentToolRoutes.some(r=>workerRoute(r.worker)==='pi-agent')?'When briefing pi-agent (GPT), state exact target files, exact required behavior, explicit non-goals, and instruct it to validate only at real trust/persistence/security boundaries without speculative defensive fallbacks, compatibility shims, or extra wrapper layers.':'',
         (drafting.length?drafting.join(' and ')+' agents: the host runs the workspace checks on the agent\'s copy, sends failures back to it, then another vendor reviews the result before collect_agent returns it. ':'')
           +(agentToolRoutes.some(r=>!r.forward)?'gemini agent results are checked and reviewed when you apply them. ':'')
           +'When the result looks right, read what you need to judge it and apply_agent_files; do not retype its files or redo its work. If it failed or the reviewer asked for changes, message the same agent with the specific problem or choose another route. Keep related edits in one agent: separately approved results cannot be merged without a new review.',
@@ -1676,7 +1691,7 @@ export async function openMain(options: MainOptions) {
         }
       }
     }
-    instructions=mainInstructions(registry.snapshot().tools().map(({tool})=>tool.name));
+    instructions=mainInstructions(registry.snapshot().tools().map(({tool})=>tool.name),{mcpConfigured:!!options.mcpServers?.length});
     // Separate runtime scheduling state per work; authority and spending journals remain shared.
     const durableDirectory=options.isolatedConversationStorage?join(directory,'conversations',work.id):directory;
     mkdirSync(durableDirectory,{recursive:true});
@@ -1780,6 +1795,7 @@ export async function openMain(options: MainOptions) {
       /** Read-only views of the work authority for the service layer, which gets MainPort, not the authority. */
       readInputWithdrawal:(operationId:string)=>authority.inputWithdrawal(operationId),
       readContextTransition:(transitionId:string)=>authority.contextTransition(transitionId),
+      readWorkRevision:()=>authority.get(work.id).revision,
       async closeIdleForBranch(){
         if(busy||closing)throw Error('branch-source-busy');
         const before=branchSourceBlockers(branchSnapshot(),true);
@@ -1938,15 +1954,30 @@ export async function openMain(options: MainOptions) {
         if(busy)throw Error('main-busy');
         authority.assertCurrent(binding);
         if(target!=='main'&&target!=='worker')throw Error('invalid-recovery-target');
-        const rows=target==='main'?journal.calls():workers().flatMap(w=>w.attempts()).filter(a=>a.workId===work.id);
-        const pending=rows.filter(r=>['pending','running','unconfirmed','quota-exhausted','rate-limited'].includes(r.state));
-        const selected=id??(pending.length===1?pending[0]!.id:undefined);
-        if(!selected||!rows.some(r=>r.id===selected))throw Error('recovery-selection-required-see-status');
+        const workerRows=target==='worker'?workers().flatMap(worker=>worker.attempts()
+          .filter(a=>a.workId===work.id).map(a=>({...a,worker}))):[];
+        const rows=target==='main'?journal.calls():workerRows;
+        const requests=target==='worker'?authority.unresolvedRequests(work.id):[];
+        const pending=new Set([...rows.filter(r=>['pending','running','unconfirmed','quota-exhausted','rate-limited'].includes(r.state))
+          .map(r=>r.id),...requests]);
+        const selected=id??(pending.size===1?[...pending][0]:undefined);
+        if(!selected||(!rows.some(r=>r.id===selected)&&!requests.includes(selected)))throw Error('recovery-selection-required-see-status');
         if(target==='main'){
           const owner=journal.get<Binding>('call-binding:'+selected);
           if(owner&&owner.workId!==work.id)throw Error('recovery-outside-work');
           journal.reconcile(selected,decision);
-        }else workers().find(w=>w.attempts().some(a=>a.id===selected))!.reconcile(selected,decision);
+        }else{
+          const worker=workerRows.find(r=>r.id===selected)?.worker;
+          const authorityPending=requests.includes(selected);
+          if(authorityPending&&(!decision||decision.executionStopped!==true||
+            !['completed','not-sent','sent-unknown'].includes(decision.outcome)||
+            (decision.outcome==='completed'&&decision.receipt==null)||
+            typeof decision.evidence!=='string'||!decision.evidence.trim()||decision.evidence.length>200))
+            throw Error('invalid-recovery-decision');
+          worker?.reconcile(selected,decision);
+          if(authorityPending)authority.recordRequestDecision(selected,{
+            outcome:decision.outcome==='completed'?'completed':'not-completed',evidence:decision.evidence});
+        }
       },
       async run(requestId: string, message: string, signal?: AbortSignal, images?: readonly ImageContentBlock[]): Promise<MainOutcome> {
         if(closing)throw Error('main-closing');

@@ -1105,7 +1105,8 @@ function renderConversations(){
           if(epoch!==sessionEpoch){if(auth&&auth===csrf)await loadConversations();return;}
           const message=e.code?e.message:'暫時無法儲存名稱，已保留你的輸入，請再試一次。';hint.textContent=message;
           if(e.code==='conversation-title-changed'&&typeof e.currentTitle==='string'){
-            chat.title=e.currentTitle;conversations.set(chat.id,chat);row.textContent=chat.title;row.title=chat.title;summary.setAttribute('aria-label','管理對話：'+chat.title);
+            chat.title=e.currentTitle;conversations.set(chat.id,chat);
+            (row.querySelector('.conversation-title')??row).textContent=chat.title;row.title=chat.title;summary.setAttribute('aria-label','管理對話：'+chat.title);
             if(selectedConversation===chat.id&&current){current.title=chat.title;if(!onSidePage())$('view-title').textContent=chat.title;}
             hint.textContent='另一個頁面已改名為「'+chat.title+'」。你的輸入仍保留；再次儲存可套用。';
           }

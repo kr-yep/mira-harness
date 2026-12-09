@@ -17,6 +17,7 @@ class Element {
   removeAttribute(name){delete this.attributes[name];}
   getClientRects(){return this.hidden?[]:[{}];}
   closest(){return this.hidden?this:null;}
+  querySelector(selector){return this.children.find(child=>'.'+child.className===selector)??null;}
   querySelectorAll(selector){if(selector==='[data-focus-key]'){const found=[];const visit=n=>{for(const c of n.children){if(c.dataset?.focusKey)found.push(c);visit(c);}};visit(this);return found;}return this.focusables;}
   contains(element){return this===element||this.focusables.includes(element)||this.children.some(child=>child.contains?.(element));}
   addEventListener(name,callback){this.listeners[name]=callback;}

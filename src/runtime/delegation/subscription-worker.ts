@@ -155,7 +155,7 @@ export class SubscriptionWorker {
     for(const job of this.jobs.values())job.controller.abort();
     await Promise.allSettled([...this.jobs.values()].map(job=>job.promise));
   }
-  private row(id: string): Stored | undefined {
+  protected row(id: string): Stored | undefined {
     return this.db.prepare('SELECT * FROM agy_attempts WHERE id=? AND grantId=?').get(id,this.grant.id) as Stored | undefined;
   }
   /** Calls running in this process now. A row a crash left as 'running' is not counted. */
@@ -388,7 +388,8 @@ export class SubscriptionWorker {
       if (existing) {
         if (existing.fingerprint !== fingerprint) throw new Error('agy-request-conflict');
         if(replayPending){this.db.exec('COMMIT');return {existing};}
-        if ((existing.state !== 'completed'&&!(this.settings.localProfile&&existing.state==='failed')) || !existing.result) throw new Error('agy-attempt-unconfirmed');
+        if (!existing.result || (existing.state !== 'completed'&&!(existing.state==='failed'&&
+          (this.settings.localProfile||(JSON.parse(existing.result) as WorkerResult).reason==='cost-limit')))) throw new Error('agy-attempt-unconfirmed');
         this.db.exec('COMMIT');
         return {existing};
       }

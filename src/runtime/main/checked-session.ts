@@ -35,7 +35,7 @@ export function loopLine(loop:LoopReceipt,reviewerConfigured:boolean,checksConfi
     'repair-input-too-large':'the failure output was too large to send back for repair','repair-not-sent':'the repair request was not sent',
     'repair-unconfirmed':'the repair request has an unknown outcome and must not be resent'};
   // "passed" needs every configured check to have run on the returned files and passed; a deadline or an unconfirmed repair leaves that unknown.
-  const unverified=loop.stoppedBy==='deadline'||loop.stoppedBy==='repair-unconfirmed';
+  const unverified=(loop.stoppedBy==='deadline'&&!loop.deadlineInReview)||loop.stoppedBy==='repair-unconfirmed';
   const checks=!checksConfigured?'none configured'
     :unverified?'not verified ('+why[loop.stoppedBy]+')'+repairs
     :loop.checks.length===checksConfigured&&!failing.length?'passed'+repairs

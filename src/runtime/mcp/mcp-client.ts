@@ -177,6 +177,7 @@ type PendingRpc = {
 export class LocalMcpClient {
   readonly config: McpServerConfig;
   private proc: ChildProcessWithoutNullStreams | undefined;
+  private connecting: Promise<readonly McpToolSpec[]> | undefined;
   private nextId = 1;
   private buffer = '';
   private closed = false;
@@ -193,7 +194,14 @@ export class LocalMcpClient {
 
   async connect(signal?: AbortSignal): Promise<readonly McpToolSpec[]> {
     if (this.closed) throw Error('mcp-client-closed');
+    if (this.connecting) return this.connecting;
     if (this.proc) return this.toolsCache;
+    this.connecting = this.open(signal).finally(() => { this.connecting = undefined; });
+    return this.connecting;
+  }
+
+  private async open(signal?: AbortSignal): Promise<readonly McpToolSpec[]> {
+    signal?.throwIfAborted();
     const proc = spawn(this.config.command, [...(this.config.args ?? [])], {
       cwd: dirname(this.config.command),
       stdio: ['pipe', 'pipe', 'pipe'],
@@ -204,23 +212,37 @@ export class LocalMcpClient {
     this.proc = proc;
 
     proc.stdout.setEncoding('utf8');
-    proc.stdout.on('data', (chunk: string) => this.onData(chunk));
-    proc.stdin.on('error', err => this.failAll(Error(`mcp-stdin-error:${err.message}`)));
+    proc.stdout.on('data', (chunk: string) => { if (this.proc === proc) this.onData(chunk); });
+    proc.stdin.on('error', err => { if (this.proc === proc) this.failAll(Error(`mcp-stdin-error:${err.message}`)); });
     proc.stderr.on('data', () => { /* keep stderr drained to prevent blocking */ });
-    proc.on('error', err => this.failAll(Error(`mcp-process-error:${err.message}`)));
+    proc.on('error', err => { if (this.proc === proc) this.failAll(Error(`mcp-process-error:${err.message}`)); });
     proc.on('exit', (code, sig) => {
+      if (this.proc !== proc) return;
       this.proc = undefined;
+      this.toolsCache = [];
+      this.buffer = '';
       this.failAll(Error(`mcp-process-exited:${code ?? sig ?? 'unknown'}`));
     });
 
-    await this.request('initialize', {
-      protocolVersion: '2024-11-05',
-      capabilities: {},
-      clientInfo: { name: 'mira-harness', version: '0.2.0' },
-    }, signal);
-    this.notify('notifications/initialized', {});
+    let listed: { tools?: unknown[] };
+    try {
+      await this.request('initialize', {
+        protocolVersion: '2024-11-05',
+        capabilities: {},
+        clientInfo: { name: 'mira-harness', version: '0.2.0' },
+      }, signal);
+      this.notify('notifications/initialized', {});
+      listed = await this.request('tools/list', {}, signal) as { tools?: unknown[] };
+      signal?.throwIfAborted();
+      if (this.proc !== proc) throw Error('mcp-not-connected');
+    } catch (error) {
+      if (this.proc === proc) this.proc = undefined;
+      this.toolsCache = [];
+      this.buffer = '';
+      proc.kill();
+      throw error;
+    }
 
-    const listed = await this.request('tools/list', {}, signal) as { tools?: unknown[] };
     const rawTools = Array.isArray(listed?.tools) ? listed.tools.slice(0, MAX_TOOLS_PER_SERVER) : [];
     const parsed: McpToolSpec[] = [];
     for (const item of rawTools) {

@@ -207,7 +207,9 @@ export class DocumentTools{
       try{return await tool.execute(args[0] as never,args[1],args[2]);}catch(error){
         const message=error instanceof Error?error.message:'document-local-operation-failed';
         try{store.o.journal.put('document-tool-error:'+store.o.binding.workId+':'+args[1].callId,{tool:tool.name,message:message.slice(0,4096)});}catch{/* A closed journal must not hide the real error. */}
-        throw Error(/^[a-z][a-z0-9-]{1,160}$/.test(message)?message:'document-local-operation-failed');
+        const code=message.split(':',1)[0]!;
+        const refusal=['file-exists','not-writable','changed-on-disk','not-read','workspace-file-too-large','write-too-large','invalid-workspace-path'].includes(code);
+        throw Error(refusal||/^[a-z][a-z0-9-]{1,160}$/.test(message)?code:'document-local-operation-failed');
       }
     }}))};}
 }

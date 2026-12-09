@@ -9,6 +9,7 @@ import {fileURLToPath} from 'node:url';
 import {DatabaseSync} from 'node:sqlite';
 import {createModels,fauxProvider,fauxAssistantMessage,fauxToolCall} from '@earendil-works/pi-ai';
 import {openMain} from '../src/runtime/main/main.ts';
+import {digest} from '../src/runtime/main/main-journal.ts';
 import {QuotaReserveGate} from '../src/runtime/usage/quota-reserve.ts';
 
 const fakePi=fileURLToPath(new URL('./fixtures/fake-pi-rpc.mjs',import.meta.url));
@@ -75,6 +76,7 @@ test('a Main-written file is reviewed by another vendor before it is written',as
   assert.equal(readFileSync(join(f.root,'a.ts'),'utf8'),'export const a=1;\n');
   const [receipt]=f.receipts('agent-publication-review:work:direct:receipt:');
   assert.equal(receipt.kind,'write');
+  assert.equal(receipt.taskHash,digest({currentRequest:'Make a equal 1.'}));
   assert.equal(receipt.drafter,'main');assert.deepEqual(receipt.drafterFamilies,['anthropic']);
   assert.equal(receipt.reviewerFamily,'openai');assert.equal(receipt.sameFamily,false);assert.deepEqual(receipt.skipped,[]);
 });
@@ -253,7 +255,7 @@ test('an approval covers a changed file its reviewer saw only by hash only when 
     const db=new DatabaseSync(join(f.dir,'main','main.sqlite'));
     try{db.prepare('INSERT INTO state(key,value) VALUES(?,?)').run('agent-publication-review:work:prior:receipt:r1',JSON.stringify({
       binding:{workId:'work',revision:1},requestId:'r1',route:'pi-review',model:'openai-codex/gpt-6.1-sol:high',state:'approved',kind:'snapshot',
-      taskHash:'t',files:{'a.ts':createHash('sha256').update('export const a=1;\n').digest('hex')},...(unseen?{unseen}:{}),
+      taskHash:digest({currentRequest:'Make a equal 1.'}),files:{'a.ts':createHash('sha256').update('export const a=1;\n').digest('hex')},...(unseen?{unseen}:{}),
       drafter:'pi-agent',drafterFamilies:['openai'],reviewerFamily:'anthropic',sameFamily:false,skipped:[],at:Date.now()}));}finally{db.close();}
     await f.main.run(unseen?'unseen':'seen','Make a equal 1.');
     assert.equal(r.review.state,'approved',JSON.stringify(r.review));

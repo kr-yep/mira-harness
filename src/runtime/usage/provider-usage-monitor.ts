@@ -122,6 +122,7 @@ export class ProviderUsageMonitor {
     this.controller=new AbortController();const signal=this.controller.signal;
     this.pending=(async()=>{
       let input:Record<string,unknown>={};try{const p=await this.collect(signal);if(p&&typeof p==='object'&&!Array.isArray(p))input=p as Record<string,unknown>;}catch{/* Quota reads do not imply model execution. */}
+      if(signal.aborted||this.closed)return;
       for(const r of routes){let row:Observation;try{row=observation(input[r],r);}catch{row=unknown(r);}
         this.saved.latest[r]=row;if(row.state==='observed')this.saved.lastKnown[r]=row;}
       this.saved.interrupted=false;this.save();

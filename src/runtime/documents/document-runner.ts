@@ -78,30 +78,47 @@ export class DocumentRunner{
     const info:DocumentInfo={id,workId:input.workId,rootRequestId:input.rootRequestId,uploadId:input.uploadId,sourceName:source.name,
       sourceSha256:input.sourceSha256,pages,attempt:input.attempt,startedAt:new Date().toISOString()};
     fs.writeFileSync(path.join(root,'document.json'),JSON.stringify(info),{flag:'wx'});
-    this.spawn(id,root,nonce);return {id,state:'running'};
+    try{this.spawn(id,root,nonce);}
+    catch(error){
+      for(const file of ['document.json','request.json','source.pdf'])fs.unlinkSync(path.join(root,file));
+      throw error;
+    }
+    return {id,state:'running'};
   }
   private spawn(id:string,dir:string,nonce:string):void{
     const system=process.env.SystemRoot;if(!system)throw Error('document-system-root-missing');
-    const stdout=fs.openSync(path.join(dir,'supervisor.stdout.log'),'wx'),stderr=fs.openSync(path.join(dir,'supervisor.stderr.log'),'wx');
+    const stdoutPath=path.join(dir,'supervisor.stdout.log'),stderrPath=path.join(dir,'supervisor.stderr.log');
+    const stdout=fs.openSync(stdoutPath,'wx');let stderr:number|undefined;
     let child:ChildProcessWithoutNullStreams;
-    try{child=spawn(this.config.python,['-B','-X','utf8',path.join(scripts,'document_supervisor.py'),path.join(dir,'request.json')],{windowsHide:true,cwd:dir,
+    try{
+      stderr=fs.openSync(stderrPath,'wx');
+      child=spawn(this.config.python,['-B','-X','utf8',path.join(scripts,'document_supervisor.py'),path.join(dir,'request.json')],{windowsHide:true,cwd:dir,
       stdio:['pipe','pipe','pipe'],env:{SystemRoot:system,WINDIR:system,PYTHONIOENCODING:'utf-8',PYTHONUTF8:'1',PYTHONDONTWRITEBYTECODE:'1',PYTHONNOUSERSITE:'1'}});
-    }catch(error){fs.closeSync(stdout);fs.closeSync(stderr);throw error;}
+    }catch(error){
+      fs.closeSync(stdout);fs.unlinkSync(stdoutPath);
+      if(stderr!==undefined){fs.closeSync(stderr);fs.unlinkSync(stderrPath);}
+      throw error;
+    }
     let finish!:()=>void;const done=new Promise<void>(resolve=>{finish=resolve;});
     const live:Live={child,done,finish,timers:[]};this.live.set(id,live);this.own.add(id);
     const files={stdout,stderr},counts={stdout:0,stderr:0};
+    let finished=false;
     child.stdin.on('error',()=>{});
     for(const stream of ['stdout','stderr'] as const)child[stream].on('data',(data:Buffer)=>{
+      if(finished)return;
       try{const room=this.config.maxLogBytes-counts[stream];if(room>0)fs.writeSync(files[stream],data.subarray(0,room));counts[stream]+=data.length;
         if(counts[stream]>this.config.maxLogBytes)this.stop(id,nonce,live);}catch{this.stop(id,nonce,live);}
     });
-    child.once('error',(error:NodeJS.ErrnoException)=>{try{fs.writeFileSync(path.join(dir,'outer-result.json'),JSON.stringify({error:error.message.slice(0,1000)}));}catch{/* The state stays interrupted. */}});
-    child.once('close',(code,signal)=>{
+    const cleanup=(result:object)=>{
+      if(finished)return;
+      finished=true;
       for(const timer of live.timers)clearTimeout(timer);
       for(const fd of Object.values(files)){try{fs.closeSync(fd);}catch{/* Already closed. */}}
-      try{fs.writeFileSync(path.join(dir,'outer-result.json'),JSON.stringify({code,signal}));}catch{/* The state is read from supervisor-result.json first. */}
-      this.live.delete(id);live.finish();
-    });
+      try{fs.writeFileSync(path.join(dir,'outer-result.json'),JSON.stringify(result));}catch{/* The state is read from supervisor-result.json first. */}
+      this.live.delete(id);this.own.delete(id);live.finish();
+    };
+    child.once('error',error=>cleanup({error:error.message.slice(0,1000)}));
+    child.once('close',(code,signal)=>cleanup({code,signal}));
     live.timers.push(setTimeout(()=>this.stop(id,nonce,live),this.config.limits.wallSeconds*1000+this.config.stopGraceMs));
   }
   /** Asks the supervisor to stop its Job; kills the supervisor only if it does not answer in time. */

@@ -30,7 +30,8 @@ export async function queryClaudeCliUsage({executable,prefixArgs=[],signal,spawn
     child.once('error',()=>{failed=true;close();});child.once('close',close);signal?.addEventListener('abort',error,{once:true});
     if(!child.stdin||!child.stdout||!child.stderr){error();close();return;}
     const send=(id,request)=>child.stdin.write(JSON.stringify({type:'control_request',request_id:id,request})+'\n');
-    child.stdin.on('error',error);child.stdout.on('error',error);child.stderr.on('error',error);
+    const pipeError=()=>{if(phase!=='closing'||answer===undefined)error();};
+    child.stdin.on('error',pipeError);child.stdout.on('error',pipeError);child.stderr.on('error',pipeError);
     child.stderr.on('data',chunk=>{bytes+=Buffer.byteLength(chunk);if(bytes>262144)error();});
     child.stdout.setEncoding('utf8');child.stdout.on('data',chunk=>{
       if(failed)return;bytes+=Buffer.byteLength(chunk);if(bytes>262144){error();return;}buffer+=chunk;

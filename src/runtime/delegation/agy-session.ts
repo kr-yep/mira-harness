@@ -41,6 +41,7 @@ export class AgySession {
   }
   get available(){return !this.poisoned&&!this.closed;}
   get busy(){return !!this.active;}
+  get nativeConversationId(){return this.conversationId;}
   localExecution():LocalExecution|undefined{return this.local?.status();}
   onEvent(handler:(event:Event)=>void){this.options.onEvent=handler;}
   onFault(handler:(reason:string)=>void){this.options.onFault=handler;}
@@ -83,9 +84,9 @@ export class AgySession {
   }
   private event(event:Event){
     if(event.event==='init'){
-      if(object(event.init)&&event.init.model!==undefined&&event.init.model!==this.options.model)this.fail('model-mismatch');
+      if(object(event.init)&&event.init.model!==undefined&&event.init.model!==this.options.model){this.fail('model-mismatch');return;}
       if(object(event.init)&&typeof event.init.model==='string')this.reportedModel=event.init.model;
-      if(event.conversation_id!==undefined&&this.conversationId&&event.conversation_id!==this.conversationId)this.fail('conversation-mismatch');
+      if(event.conversation_id!==undefined&&this.conversationId&&event.conversation_id!==this.conversationId){this.fail('conversation-mismatch');return;}
       if(event.conversation_id!==undefined){if(typeof event.conversation_id!=='string'||!uuid.test(event.conversation_id))this.fail('conversation-mismatch');else this.conversationId=event.conversation_id;}
       return;
     }

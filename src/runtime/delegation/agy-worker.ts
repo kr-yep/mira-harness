@@ -126,7 +126,7 @@ export class AgyWorker extends SubscriptionWorker {
               if(statSync(source).size>1024*1024)throw Error('candidate-source-too-large');
               const bytes=readFileSync(source);if(bytes.length>1024*1024)throw Error('candidate-source-too-large');
               const target=resolve(cwd,rel);mkdirSync(dirname(target),{recursive:true});writeFileSync(target,bytes);
-              bases[rel]=createHash('sha256').update(bytes).digest('hex');
+              bases[rel.split(sep).join('/')]=createHash('sha256').update(bytes).digest('hex');
             }
             let total=0;
             for(const source of prepared.sources){
@@ -134,7 +134,7 @@ export class AgyWorker extends SubscriptionWorker {
               if(isAbsolute(rel)||!within||within==='..'||within.startsWith('..'+sep)||within.split(/[\\/]/).some(p=>['.agents','.git','.gemini','.env'].includes(p)))throw Error('candidate-source-outside-scope');
               const bytes=Buffer.from(source.content);total+=bytes.length;
               if(bytes.length>1024*1024||total>8*1024*1024||createHash('sha256').update(bytes).digest('hex')!==source.beforeHash)throw Error('candidate-source-invalid');
-              mkdirSync(dirname(target),{recursive:true});writeFileSync(target,bytes);bases[rel]=source.beforeHash;
+              mkdirSync(dirname(target),{recursive:true});writeFileSync(target,bytes);bases[within.split(sep).join('/')]=source.beforeHash;
             }
             const profile=resolve(cwd,'.agents/agents/mira-child.md');mkdirSync(dirname(profile),{recursive:true});
             writeFileSync(profile,'---\nname: mira-child\ndescription: Bounded Mira candidate worker\nmainAgent: true\nsubagent: false\ncommandExecutionPolicy: off\ntools: [view_file, grep_search, list_dir, find_by_name, write_to_file, replace_file_content, multi_replace_file_content]\n---\nWork only in this candidate workspace. No shell, network, recursive delegation, credentials, or host policy edits. Never alter .agents. Return candidate paths and evidence; ask Main for missing input or admitted checks. Main performs integration.\n');
@@ -245,7 +245,11 @@ export class AgyWorker extends SubscriptionWorker {
   candidate(id:string,binding:WorkerAttempt['binding']){const ticket=this.ticket(id,binding);
     const row=this.sessionDb.prepare('SELECT root,bases FROM candidates WHERE taskId=?').get(ticket.result?.conversationId??id)??
       this.sessionDb.prepare('SELECT c.root,c.bases FROM candidate_turns t JOIN candidates c ON c.root=t.root WHERE t.id=? LIMIT 1').get(id);
-    return row?{root:String(row.root),baseHashes:JSON.parse(String(row.bases))}:undefined;}
+    if(!row)return;
+    const bases=JSON.parse(String(row.bases)) as Record<string,string>;
+    const baseHashes=process.platform==='win32'?Object.fromEntries(
+      Object.entries(bases).map(([path,hash])=>[path.split(sep).join('/'),hash])):bases;
+    return {root:String(row.root),baseHashes};}
   candidateFile(id:string,binding:WorkerAttempt['binding'],path:string){
     const ticket=this.ticket(id,binding);
     if(ticket.state!=='completed'||(ticket.result?.conversationId&&this.sessions.get(ticket.result.conversationId)?.busy))throw Error('agy-candidate-not-completed');
@@ -261,7 +265,7 @@ export class AgyWorker extends SubscriptionWorker {
     const candidateHash=createHash('sha256').update(bytes).digest('hex');
     const captured=JSON.parse(String(latest.hashes)) as Record<string,string>;
     if(captured[rel.split(sep).join('/')]!==candidateHash)throw Error('agy-candidate-changed-after-result');
-    return {path,content:bytes.toString('utf8'),beforeHash:candidate.baseHashes[path]??null,
+    return {path,content:bytes.toString('utf8'),beforeHash:candidate.baseHashes[rel.split(sep).join('/')]??null,
       candidateHash};
   }
   /** Files a completed run created or changed in its copy, with the workspace content it started from (null: new).
@@ -286,7 +290,7 @@ export class AgyWorker extends SubscriptionWorker {
     if(statSync(file).size>1024*1024)throw Error('candidate-file-too-large');
     const bytes=readFileSync(file);if(bytes.length>1024*1024)throw Error('candidate-file-too-large');
     new TextDecoder('utf-8',{fatal:true}).decode(bytes);if(bytes.includes(0))throw Error('candidate-file-not-text');
-    return {path,content:bytes.toString('utf8'),beforeHash:candidate.baseHashes[path]??null,
+    return {path,content:bytes.toString('utf8'),beforeHash:candidate.baseHashes[rel.split(sep).join('/')]??null,
       observedHash:createHash('sha256').update(bytes).digest('hex'),observedAt:Date.now(),state:'unconfirmed',usableForPublication:false,
       };
   }
@@ -324,8 +328,12 @@ export class AgyWorker extends SubscriptionWorker {
     // Fence queued sends before awaiting transport; a completed cancellation race
     // must not let the launch monitor flush a successor.
     this.sessionDb.prepare("UPDATE mailbox SET state='cancelled' WHERE parent=? AND state='queued'").run(id);
-    const ticket=await super.cancel(id,binding);const conversation=ticket.result?.conversationId;
-    if(conversation){await this.closeSession(conversation);this.sessionDb.prepare('INSERT OR IGNORE INTO stopped_sessions VALUES (?)').run(conversation);}
+    const firstSession=this.sessions.get(id);
+    const ticket=await super.cancel(id,binding),parent=this.row(id)?.parent;
+    const known=ticket.result?.conversationId??(parent?this.inspect(parent).result?.conversationId:undefined);
+    await this.closeSession(known??id);
+    const conversation=known??firstSession?.nativeConversationId;
+    if(conversation)this.sessionDb.prepare('INSERT OR IGNORE INTO stopped_sessions VALUES (?)').run(conversation);
     this.sessionDb.prepare("UPDATE mailbox SET state='cancelled' WHERE parent=? AND state='queued'").run(id);return ticket;
   }
   private cancelQueued(){

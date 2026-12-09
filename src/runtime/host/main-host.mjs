@@ -74,6 +74,8 @@ export async function loadMainHost(path){
   const documentEntries=entries.filter(entry=>entry.documents===true);
   if((config.documentRuntime!==undefined)!==(documentEntries.length>0)||
     (config.documentInput!==undefined)!==(documentEntries.length>0))throw Error('document-host-runtime-and-projects-required');
+  if(config.documentRuntime!==undefined&&(!config.documentRuntime||typeof config.documentRuntime!=='object'||
+    typeof config.documentRuntime.directory!=='string'))throw Error('invalid-document-host-runtime');
   if(config.documentInput!==undefined)validateDocumentInputPolicy(config.documentInput);
   let inputFileIntake;
   if(config.inputFiles!==undefined){
@@ -118,13 +120,15 @@ export async function loadMainHost(path){
   const agentModels=(agentRoutes??[]).flatMap(r=>Object.keys(r.grant.models).map(model=>({kind:r.kind,model,quota:agentQuotaRoute(r.kind,model)})));
   const documentProcesses=new Map();
   const documentFactory=()=>{
-    if(!config.documentRuntime)return undefined;
     const runtimeConfig=config.documentRuntime;
-    if(!runtimeConfig||typeof runtimeConfig!=='object'||typeof runtimeConfig.directory!=='string')throw Error('invalid-document-host-runtime');
-    const files=[runtimeConfig.python,runtimeConfig.converter,...(runtimeConfig.toolchain?.files??[]).map(file=>file.path)].filter(file=>typeof file==='string');
+    const toolPath=file=>typeof file==='string'&&file.trim()?resolvedDestination(relative(file)):file;
+    const python=toolPath(runtimeConfig.python),converter=toolPath(runtimeConfig.converter);
+    const tools=(runtimeConfig.toolchain?.files??[]).map(file=>({...file,path:toolPath(file.path)}));
+    const files=[python,converter,...tools.map(file=>file.path)].filter(file=>typeof file==='string'&&file.trim());
     for(const root of workspaceRoots){if(inside(resolvedDestination(relative(runtimeConfig.directory)),realpathSync(root)))throw Error('document-runtime-must-be-outside-workspace');
       for(const file of files)if(inside(file,realpathSync(root)))throw Error('document-tool-must-be-outside-workspace');}
-    return createDocumentHostRuntime(runtimeConfig,relative(runtimeConfig.directory),documentProcesses);
+    return createDocumentHostRuntime({...runtimeConfig,python,converter,toolchain:{...runtimeConfig.toolchain,files:tools}},
+      relative(runtimeConfig.directory),documentProcesses);
   };
   if(documentEntries.length&&!inputFileIntake)throw Error('document-input-requires-text-intake');
   if(config.documentInput&&config.documentInput.maxBytes>config.documentRuntime.profile?.pipeline?.maxSourceBytes)
