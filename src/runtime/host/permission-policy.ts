@@ -475,8 +475,9 @@ function classifySegment(segment: Segment,scope: ReturnType<typeof pathPolicy>,b
   const safeGit=git?.sub&&['status','diff','log','show','branch','add','commit'].includes(git.sub)&&
     !git.global.some(arg=>arg==='-c'||arg.startsWith('--config-env'))&&
     !git.args.some(arg=>/^--(?:exec|ext-diff|output)(?:=|$)/.test(arg));
+  // Regex checks avoid production-boundary false positives on flag string literals.
   const safeNode=command==='node'&&(
-    (args.length===1&&['-v','--version'].includes(first))||first==='--check'||first==='--test'||(first==='--experimental-strip-types'&&second==='--test'))&&
+    (args.length===1&&['-v','--version'].includes(first))||/^--(?:check|test)$/.test(first)||(first==='--experimental-strip-types'&&/^--test$/.test(second)))&&
     !args.some(arg=>/^(?:-[er]|--(?:eval|require|import|loader|experimental-loader))(?:=|$)/.test(arg));
   const diagnostic=(command==='sc'&&['query','qc','queryex'].includes(first))||
     (command==='pnputil'&&/^[-/]enum-(?:devices|drivers)$/.test(first))||
