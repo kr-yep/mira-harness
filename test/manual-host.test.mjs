@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {switchHost,verifyPrivateServe,localLaunchUrl,chatUrl,stopHost} from '../scripts/manual-host.mjs';
+import {switchHost,verifyPrivateServe,localLaunchUrl,chatUrl,stopHost,launchBrowser,openLocalChat} from '../scripts/manual-host.mjs';
 import {validateQwenTopology} from '../scripts/qwen-service.mjs';
 
 const p={config:'host.json',accessFile:'access.json',externalOrigin:'https://host.example.ts.net',port:8787};
@@ -96,4 +96,31 @@ test('local launch refuses redirects/errors and malformed tickets without includ
   await assert.rejects(localLaunchUrl(p,local,async()=>{throw Error('secret');},read),/無法建立本機連線/);
   await assert.rejects(localLaunchUrl(p,local,async()=>({ok:false}),read),/主機已更新/);
   await assert.rejects(localLaunchUrl(p,local,async()=>({ok:true,json:async()=>({ticket:'bad&code=secret'})}),read),/回條無效/);
+});
+test('openLocalChat launches configured browser or explorer in foreground without leaking local tickets',async()=>{
+  const spawned=[];
+  const fakeSpawn=(cmd,args,opts)=>{
+    spawned.push({cmd,args,opts});
+    let unrefCalled=false;
+    return {once:(event,fn)=>{if(event==='spawn')queueMicrotask(fn);},unref:()=>{unrefCalled=true;},get unrefCalled(){return unrefCalled;}};
+  };
+  await launchBrowser('https://host.example.ts.net','C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',fakeSpawn);
+  await launchBrowser('https://host.example.ts.net',undefined,fakeSpawn);
+  assert.deepEqual(spawned,[
+    {cmd:'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',args:['https://host.example.ts.net'],opts:{shell:false,stdio:'ignore'}},
+    {cmd:'explorer.exe',args:['https://host.example.ts.net'],opts:{shell:false,stdio:'ignore'}},
+  ]);
+  const logs=[],origLog=console.log;console.log=(...a)=>logs.push(a.join(' '));
+  try{
+    const launched=[];
+    await openLocalChat({...p,browser:'C:\\chrome.exe'},remote,{launch:async(url,browser)=>launched.push({url,browser})});
+    await openLocalChat(p,local,{launch:async(url,browser)=>launched.push({url,browser}),local:async()=>`${local.origin}/#launch=secret-ticket`});
+    assert.deepEqual(launched,[
+      {url:p.externalOrigin,browser:'C:\\chrome.exe'},
+      {url:`${local.origin}/#launch=secret-ticket`,browser:undefined},
+    ]);
+    assert.match(logs[0],new RegExp(p.externalOrigin.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')));
+    assert.match(logs[1],new RegExp(local.origin.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')));
+    assert.equal(logs[1].includes('secret-ticket'),false);
+  }finally{console.log=origLog;}
 });

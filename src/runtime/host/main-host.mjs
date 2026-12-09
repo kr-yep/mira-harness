@@ -24,6 +24,7 @@ import {QuotaReserveGate} from '../usage/quota-reserve.ts';
 import {validateMcpServers} from '../mcp/mcp-client.ts';
 import {expandHostModels} from '../delegation/model-families.ts';
 import {validateWebToolsConfig} from '../web/web-tools.ts';
+import {validateImageFetchConfig} from '../web/image-fetch.ts';
 
 /** Stored conversations, uploads and routes carry a project profileHash. Matching is by project id now; new records get this fixed label. */
 const PROJECT_PROFILE_HASH='0'.repeat(64);
@@ -60,6 +61,7 @@ export function openRouterLimitMicros(config){
 export async function loadMainHost(path){
   path=resolve(path);const config=await readHostJson(path);
   const webTools=validateWebToolsConfig(config.webTools);
+  const imageFetch=validateImageFetchConfig(config.imageFetch);
   const disabledProviders=validateDisabledProviders(config.disabledProviders);
   if(!providerAllowed(disabledProviders,config.grant?.provider))throw Error('main-provider-disabled-by-owner');
   if(disabledProviders&&Object.values(config.openRouterWorker?.grant?.routes??{}).some(route=>!routerModelAllowed(disabledProviders,route)))
@@ -280,9 +282,34 @@ export async function loadMainHost(path){
     });
     return {...srv,command,args};
   }));
+  let hostMcpServers=mcpServers??[];
+  if(imageFetch){
+    if(!config.workspace?.root)throw Error('image-fetch-requires-workspace');
+    const realWorkspaceRoot=realpathSync(resolve(dirname(path),config.workspace.root));
+    const writableRoots=config.workspace.filePolicy?.writableRoots;
+    if(Array.isArray(writableRoots)&&writableRoots.length&&!writableRoots.some(r=>r==='.'||imageFetch.outputDir===r||imageFetch.outputDir.startsWith(r+'/')))
+      throw Error('image-fetch-output-dir-not-writable');
+    if(hostMcpServers.some(srv=>srv.id==='image_fetch'))throw Error('invalid-mcp-server-config');
+    hostMcpServers=validateMcpServers([...hostMcpServers,{
+      id:'image_fetch',
+      command:process.execPath,
+      args:[
+        '--experimental-strip-types',
+        fileURLToPath(new URL('../../../scripts/image-fetch-mcp.mjs',import.meta.url)),
+        '--workspace-root',realWorkspaceRoot,
+        '--output-dir',imageFetch.outputDir,
+        '--max-bytes',String(imageFetch.maxBytes),
+        '--timeout-ms',String(imageFetch.timeoutMs),
+        ...imageFetch.allowedDomains.flatMap(d=>['--allow-domain',d]),
+      ],
+      timeoutMs:Math.min(120000,imageFetch.timeoutMs+5000),
+      description:'Download allowlisted public images into the workspace image directory.',
+      readOnly:false,
+    }]);
+  }
   const options={directory,workId:config.workId,grant:config.grant,models,authorize,thinking:config.thinking,
     ...(webTools?{webTools}:{}),
-    ...(mcpServers?.length?{mcpServers}:{}),
+    ...(hostMcpServers.length?{mcpServers:hostMcpServers}:{}),
     ...(configIdentity?{connectionProfile:configIdentity}:{}),
     ...(config.localMain?.requestTimeoutMs!==undefined?{localRequestTimeoutMs:config.localMain.requestTimeoutMs}:{}),
     ...(config.localMain?.toolProtocol?{mainToolProtocol:config.localMain.toolProtocol}:{}),

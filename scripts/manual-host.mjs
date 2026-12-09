@@ -14,6 +14,7 @@ export function readProfile(path){
   for(const key of ['config','accessFile','tailscaleExe']){
     if(typeof p[key]!=='string'||!isAbsolute(p[key])||!existsSync(p[key]))throw Error('找不到必要檔案：'+key);
   }
+  if(p.browser!==undefined&&(typeof p.browser!=='string'||!isAbsolute(p.browser)||!existsSync(p.browser)))throw Error('找不到必要檔案：browser');
   validateExternalOrigin(p.externalOrigin);
   if(!Number.isInteger(p.port)||p.port<1||p.port>65535)throw Error('無效的本機連接埠。');
   // Not enumerable: the path travels to the host as --model-profile but never into a copied or saved profile.
@@ -116,13 +117,18 @@ export async function localLaunchUrl(p,status,request=fetch,readAccess=readHostJ
   if(typeof value.ticket!=='string'||!/^[A-Za-z0-9_-]{43,128}$/.test(value.ticket))throw Error('本機啟動回條無效。');
   return origin+'/#launch='+value.ticket;
 }
-export async function openLocalChat(p,status){
-  const url=await chatUrl(p,status);
-  await new Promise((done,reject)=>{
-    const child=spawn('rundll32.exe',['url.dll,FileProtocolHandler',url],{shell:false,windowsHide:true,stdio:'ignore'});
+export function launchBrowser(url,browser,spawnFn=spawn){
+  return new Promise((done,reject)=>{
+    const child=spawnFn(browser||'explorer.exe',[url],{shell:false,stdio:'ignore'});
     child.once('error',()=>reject(Error('無法開啟預設瀏覽器。')));child.once('spawn',()=>{child.unref();done();});
   });
-  console.log(status.origin===p.externalOrigin?'已開啟私人網址；本機與手機共用此入口。'+(status.accessMode==='private-network'?'已關閉配對碼。':'首次使用需配對。'):'已開啟本機聊天，不需輸入配對碼。');
+}
+export async function openLocalChat(p,status,{launch=launchBrowser,local=localLaunchUrl}={}){
+  const url=await chatUrl(p,status,local);
+  await launch(url,p.browser);
+  console.log(status.origin===p.externalOrigin
+    ?`已開啟私人網址：${url}；本機與手機共用此入口。`+(status.accessMode==='private-network'?'已關閉配對碼。':'首次使用需配對。')
+    :`已開啟本機聊天（${status.origin}），不需輸入配對碼。`);
 }
 export async function chatUrl(p,status,local=localLaunchUrl){
   if(status.state!=='running')throw Error('Mira 尚未啟動。');
