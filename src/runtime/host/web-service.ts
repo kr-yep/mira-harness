@@ -348,6 +348,7 @@ export async function serveMainWeb(options:Options){
       const uploadId=url.searchParams.get('uploadId')??'',sha256=url.searchParams.get('sha256')??'',revision=Number(url.searchParams.get('revision'));
       if(!/^[A-Za-z0-9_-]{1,120}$/.test(uploadId)||!/^[a-f0-9]{64}$/.test(sha256))throw new HttpError(400,'invalid-file-preview-query');
       const preview=await service.previewFile(conversationId,uploadId,sha256,integer(revision),memoryOffset(url.searchParams.get('offset')));
+      // Keep the session and withdrawal checks after the awaited preview.
       sessionFor(req);service.assertFilePreviewCurrent(conversationId,preview);json(res,200,preview);return;
     }
     if(method==='POST'&&url.pathname==='/api/files'){

@@ -14,7 +14,7 @@
     "pi-context:audit": "node --experimental-strip-types qualification/cli/audit-pi-context.mjs",
     "pi-context:install": "node scripts/install-pi-context.mjs",
     "typecheck": "tsc -p tsconfig.runtime.json",
-    "test:runtime": "node --experimental-strip-types --test test/durable-admission.test.mjs test/request-reconciliation.test.mjs test/openrouter-free.test.mjs test/agy-process.test.mjs test/agy-worker.test.mjs test/agent-tools.test.mjs",
+    "test:runtime": "node --experimental-strip-types --test test/durable-admission.test.mjs test/free-quota.test.mjs test/openrouter-worker.test.mjs test/agy-process.test.mjs test/agy-worker.test.mjs test/agent-tools.test.mjs",
     "test:pi": "bash qualification/cli/pi-smoke.sh",
     "demo": "node examples/offline-demo.mjs",
     "catalog:status": "node scripts/catalog.mjs status",

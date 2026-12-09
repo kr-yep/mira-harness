@@ -4,7 +4,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -188,25 +188,46 @@ test('preserves raw-byte hashes, including BOM, and requires fatal UTF-8 decodin
   assert.throws(() => kb.register({ datasetId: 'raw', sourceId: 'invalid', path: 'invalid.md', bytes: Buffer.from([0xc3, 0x28]) }));
 });
 
-test('search ignores poisoned disk indexes; explicit rebuild repairs them and reopens consistently', async t => {
+test('search reuses a valid disk index after reopen and repairs corruption; rebuild discards a matching digest', async t => {
   const { manifest, sources } = await loadPacket();
   const directory = await fresh(t);
   const kb = new KnowledgeBase(directory, 'project-a');
   await seed(kb, manifest, sources);
-  const before = kb.snapshot(manifest.datasetId);
-  const cache = path.join(directory, 'project-a', 'cache', `${manifest.datasetId}.json`);
-  await mkdir(path.dirname(cache), { recursive: true });
+  const { datasetId } = manifest;
+  const before = kb.snapshot(datasetId);
+  const cache = path.join(directory, 'project-a', 'cache', `${datasetId}.json`);
+  const query = { datasetId, query: '51' };
+  const expected = kb.search(query);
+  assert.ok(expected.hits.length);
+  const valid = await readFile(cache, 'utf8');
 
-  await writeFile(cache, '{"valid":true,"poisoned":"invented answer"}');
-  assert.equal(kb.search({ datasetId: manifest.datasetId, query: 'invented answer' }).noAnswer, true);
-  assert.ok(kb.search({ datasetId: manifest.datasetId, query: '51' }).hits.length);
-
-  await writeFile(cache, '{not json');
-  assert.ok(kb.search({ datasetId: manifest.datasetId, query: '51' }).hits.length);
-  kb.rebuild(manifest.datasetId);
-  assert.ok(JSON.parse(await readFile(cache, 'utf8')).index);
   const reopened = new KnowledgeBase(directory, 'project-a');
-  assert.equal(reopened.snapshot(manifest.datasetId), before);
+  const reused = t.mock.method(reopened, 'derive');
+  assert.deepEqual(reopened.search(query), expected);
+  assert.equal(reopened.search({ ...query, topics: ['constructor'] }).noAnswer, true);
+  assert.equal(reused.mock.callCount(), 0);
+
+  const poisoned = JSON.parse(valid);
+  poisoned.index.lines.memory = ['invented answer'];
+  await writeFile(cache, JSON.stringify(poisoned));
+  const repairing = new KnowledgeBase(directory, 'project-a');
+  const derive = t.mock.method(repairing, 'derive');
+  assert.deepEqual(repairing.search(query), expected);
+  assert.equal(derive.mock.callCount(), 1);
+  assert.equal(await readFile(cache, 'utf8'), valid);
+
+  poisoned.digest = sha256(JSON.stringify(poisoned.index));
+  await writeFile(cache, JSON.stringify(poisoned));
+  repairing.rebuild(datasetId);
+  assert.equal(derive.mock.callCount(), 2);
+  assert.equal(await readFile(cache, 'utf8'), valid);
+  assert.equal(repairing.snapshot(datasetId), before);
+
+  poisoned.index.postings['e:51'] = 51;
+  poisoned.digest = sha256(JSON.stringify(poisoned.index));
+  await writeFile(cache, JSON.stringify(poisoned));
+  assert.deepEqual(new KnowledgeBase(directory, 'project-a').search(query), expected);
+  assert.equal(await readFile(cache, 'utf8'), valid);
 });
 
 test('unchanged searches reuse the derived index; versions, scope, withdrawal and explicit rebuild invalidate it', async t => {

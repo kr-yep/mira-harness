@@ -7,7 +7,7 @@ import {branchSourceBlockers,type BranchSourceSnapshot} from './branch-source.ts
 import {InputFileStore,type InputFileProvider} from '../knowledge/input-file-store.ts';
 import {PastedImageStore,validateImageRefs,type PastedImageRef} from '../knowledge/pasted-images.ts';
 import {liveStreamHub} from '../host/live-stream.ts';
-import {decodeTextUpload,type DecodePolicy} from '../knowledge/input-file-format.ts';
+import {validateTextUploadPolicy,type DecodePolicy} from '../knowledge/input-file-format.ts';
 import {validateDocumentInputPolicy,type DocumentInputPolicy} from '../documents/document-input-format.ts';
 import type {RecoveryDecision} from './main-recovery.ts';
 import type {ContinuationPlan} from './main-continuation.ts';
@@ -50,7 +50,7 @@ export class MainService {
     if(options.inputFiles){
       const {directory,policy}=options.inputFiles;
       if(typeof directory!=='string'||!directory.trim())throw Error('invalid-input-file-directory');
-      decodeTextUpload({name:'policy'+policy?.allowedExtensions?.[0],dataBase64:''},policy);
+      validateTextUploadPolicy(policy);
       if(policy.maxBytes>4*1024*1024)throw Error('input-file-policy-exceeds-knowledge-storage');
       const {documentPolicy,documentProjects}=options.inputFiles;
       if(documentPolicy!==undefined||documentProjects!==undefined){

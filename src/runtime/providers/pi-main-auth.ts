@@ -1,5 +1,4 @@
-import { execFile } from 'node:child_process';
-import { promisify } from 'node:util';
+import { runPiAuthCheck } from './pi-auth-check.mjs';
 import { readCodexSubscriptionStatus } from '../../usage/codex-subscription-status.mjs';
 import type { MainAuth } from '../main/main-journal.ts';
 import { createModels, type Credential, type CredentialStore } from '@earendil-works/pi-ai';
@@ -9,12 +8,8 @@ import { openaiCodexProvider } from '@earendil-works/pi-ai/providers/openai-code
 export function piMainAuth(piCli: string, acceptCredential: (credential: Credential) => void = () => {}): MainAuth {
   return async signal => {
     try {
-      const {stdout} = await promisify(execFile)(process.execPath,
-        [piCli,'auth','check','--provider','openai-codex','--json','--credentials','--no-refresh'],
-        {windowsHide:true,timeout:20000,maxBuffer:65536,signal,env:{...process.env,PI_TELEMETRY:'0'}});
-      const result = JSON.parse(stdout);
-      if (result.status !== 'ready' || result.provider !== 'openai-codex' || result.authType !== 'oauth' ||
-        typeof result.credentials !== 'string') throw new Error();
+      const result = await runPiAuthCheck(piCli,'openai-codex',{signal});
+      if (result.authType !== 'oauth') throw new Error();
       const token = result.credentials;
       const claims = JSON.parse(Buffer.from(token.split('.')[1] ?? '', 'base64url').toString('utf8'));
       const raw = JSON.stringify({'openai-codex':{type:'oauth',access:token,expires:claims.exp*1000}});

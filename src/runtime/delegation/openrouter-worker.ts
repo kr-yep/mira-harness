@@ -84,14 +84,15 @@ export function openRouterWorkerTransport(authority:WorkAuthority,suppliedRoutes
       if(!o.approvePacket(structuredClone(packet),binding,id))throw Error('openrouter-packet-not-approved');
       authority.assertCurrent(binding);signal.throwIfAborted();
       stage='endpoint';const endpoint=structuredClone(await bounded(()=>(o.observeEndpoint??publicEndpoint)(structuredClone(route),signal)));
-      const validate=()=>{
-        if(endpoint.modelId!==route.modelId||endpoint.upstream!==route.upstream||!endpoint.upstreamName||!validModel(endpoint.canonicalId)||
-          !Number.isSafeInteger(endpoint.observedAt)||endpoint.observedAt>now()||now()-endpoint.observedAt>900_000||
-          !Number.isSafeInteger(endpoint.contextWindow)||endpoint.contextWindow<1||
-          !Number.isSafeInteger(endpoint.maxOutputTokens)||endpoint.maxOutputTokens<route.maxOutputTokens||
-          !endpoint.supportedParameters.includes('max_tokens')||
-          (route.effort&&(!endpoint.supportedParameters.includes('reasoning')||!endpoint.efforts?.includes(route.effort))))throw Error('endpoint-not-qualified');
-      };validate();
+      if(endpoint.modelId!==route.modelId||endpoint.upstream!==route.upstream||!endpoint.upstreamName||!validModel(endpoint.canonicalId)||
+        !Number.isSafeInteger(endpoint.observedAt)||!Number.isSafeInteger(endpoint.contextWindow)||endpoint.contextWindow<1||
+        !Number.isSafeInteger(endpoint.maxOutputTokens)||endpoint.maxOutputTokens<route.maxOutputTokens||
+        !endpoint.supportedParameters.includes('max_tokens')||
+        (route.effort&&(!endpoint.supportedParameters.includes('reasoning')||!endpoint.efforts?.includes(route.effort))))throw Error('endpoint-not-qualified');
+      const assertFresh=()=>{
+        const observedNow=now();
+        if(endpoint.observedAt>observedNow||observedNow-endpoint.observedAt>900_000)throw Error('endpoint-not-qualified');
+      };assertFresh();
       const price=priceUpperBound(endpoint.pricing,new Date(endpoint.observedAt).toISOString(),'openrouter-endpoint');
       // Full endpoint input capacity is conservative; UTF-8 length is not an exact tokenizer bound.
       const quote=sumAmounts(tokenCost(endpoint.contextWindow,price.inputMicrosPerMillion),
@@ -116,7 +117,7 @@ export function openRouterWorkerTransport(authority:WorkAuthority,suppliedRoutes
           throw Error('account-credits-unverified');
         if(total-usage<quote/1_000_000)throw Error('account-credits-insufficient');
       }
-      authority.assertCurrent(binding);signal.throwIfAborted();validate();
+      authority.assertCurrent(binding);signal.throwIfAborted();assertFresh();
       stage='budget';const period=utcBudgetPeriod(now());
       const hold=o.budget.reserve({id,task:binding.workId,maxCostMicros:quote});
       if(!hold.granted)throw Error('monthly-reservation-rejected');reserved=true;
@@ -130,7 +131,7 @@ export function openRouterWorkerTransport(authority:WorkAuthority,suppliedRoutes
           // Paid routes retain the stricter request-level opt-out.
           require_parameters:true,...(!free?{data_collection:'deny'}:{}),max_price:{prompt:price.inputMicrosPerMillion/1_000_000,
             completion:price.outputMicrosPerMillion/1_000_000,request:price.requestFeeMicros/1_000_000}}};
-      authority.assertCurrent(binding);signal.throwIfAborted();validate();
+      authority.assertCurrent(binding);signal.throwIfAborted();assertFresh();
       if(utcBudgetPeriod(now())!==period)throw Error('budget-month-changed');
       if(now()>=expiresAt)throw Error('worker-grant-expired');
       if(!o.approvePacket(structuredClone(packet),binding,id))throw Error('openrouter-packet-no-longer-approved');

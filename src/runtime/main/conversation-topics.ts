@@ -42,27 +42,22 @@ export interface TopicFindOptions {
   limit?: number;
 }
 
-function object(value: unknown): Record<string, unknown> {
+function shape(value: unknown, required: readonly string[], optional: readonly string[] = []): Record<string, unknown> {
   if (value === null || typeof value !== 'object' || Array.isArray(value)) {
     throw new TypeError('Expected a JSON object');
   }
   const proto: unknown = Object.getPrototypeOf(value);
   if (proto !== Object.prototype && proto !== null) throw new TypeError('Expected a plain object');
-  if (Object.getOwnPropertySymbols(value).length !== 0) throw new TypeError('Unexpected symbol key');
-  for (const descriptor of Object.values(Object.getOwnPropertyDescriptors(value))) {
+  const descriptors = Object.getOwnPropertyDescriptors(value);
+  for (const key of Reflect.ownKeys(descriptors)) {
+    if (typeof key !== 'string' || (!required.includes(key) && !optional.includes(key))) throw new TypeError('Unexpected field');
+    const descriptor = descriptors[key]!;
     if (!('value' in descriptor) || !descriptor.enumerable) throw new TypeError('Expected JSON data properties');
   }
-  return value as Record<string, unknown>;
-}
-
-function shape(value: unknown, required: readonly string[], optional: readonly string[] = []): Record<string, unknown> {
-  const result = object(value);
-  const allowed = new Set([...required, ...optional]);
-  if (Object.keys(result).some(key => !allowed.has(key)) ||
-      required.some(key => !Object.prototype.hasOwnProperty.call(result, key))) {
-    throw new TypeError('Unexpected or missing field');
+  if (required.some(key => !Object.hasOwn(descriptors, key))) {
+    throw new TypeError('Missing field');
   }
-  return result;
+  return value as Record<string, unknown>;
 }
 
 function text(value: unknown, name: string, max?: number): string {
@@ -130,17 +125,13 @@ function authorize(allowed: ReadonlySet<string>, scope: string): void {
   if (!allowed.has(scope)) throw new Error('Access denied');
 }
 
-function rowText(row: unknown, key: string): string {
-  const value = object(row)[key];
+function rowText(row: Record<string, unknown>, key: string): string {
+  const value = row[key];
   if (typeof value !== 'string') throw new Error('Invalid stored text');
   return value;
 }
 
-function rowInteger(row: unknown, key: string, min: number): number {
-  return integer(object(row)[key], min);
-}
-
-function decodeRecord(row: unknown): TopicRecord {
+function decodeRecord(row: Record<string, unknown>): TopicRecord {
   const parsed: unknown = JSON.parse(rowText(row, 'record'));
   const data = shape(parsed, ['id', 'version', 'scope', 'source', 'topics', 'reason']);
   return {
@@ -173,7 +164,7 @@ export class ConversationTopics {
     try {
       this.db.exec('PRAGMA busy_timeout = 5000; PRAGMA foreign_keys = ON;');
       this.transaction(() => {
-        const version = rowInteger(this.db.prepare('PRAGMA user_version').get(), 'user_version', 0);
+        const version = integer(this.db.prepare('PRAGMA user_version').get()?.user_version, 0);
         if (version !== 0 && version !== 1) throw new Error('Unsupported topic index schema version');
         if (version === 0) {
           const existing = this.db.prepare("SELECT name FROM sqlite_master WHERE name NOT GLOB 'sqlite_*' LIMIT 1").get();
@@ -220,7 +211,6 @@ export class ConversationTopics {
   }
 
   private transaction<T>(action: () => T): T {
-    this.assertOpen();
     this.db.exec('BEGIN IMMEDIATE');
     try {
       const result = action();
@@ -254,7 +244,7 @@ export class ConversationTopics {
         const current = this.current(recordId);
         if (!current) throw new Error('Missing operation record');
         authorize(allowed, current.scope);
-        return { id: recordId, version: rowInteger(replay, 'version', 1) };
+        return { id: recordId, version: integer(replay.version, 1) };
       }
       const previous = this.current(data.id);
       if (previous) {

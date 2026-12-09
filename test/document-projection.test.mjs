@@ -50,7 +50,8 @@ test('four independent coordinator boundaries retained: empty gap, C1 path, nont
 test('schema, exact physical pages, selfrefs, caption refs, bounds and duplicate provenance reject',()=>{
  const mutations=[f=>f.doc.version='future',f=>f.doc.pages[4].page_no=1,f=>f.doc.pages[7]={page_no:7,size:{width:1,height:1}},f=>f.context.pages=[4,4],f=>f.context.pages=[0],
   f=>f.doc.texts=[{...text(0,'x'),self_ref:'#/texts/99'}],f=>f.doc.texts=[text(0,'x',[prov(7,[0,1])])],f=>f.doc.texts=[text(0,'x',[prov(4,[0,2])])],
-  f=>f.doc.texts=[text(0,'x',[prov(4,[0,1],{...box(),t:0})])],f=>f.doc.texts=[text(0,'x',[prov(4,[0,1]),prov(4,[0,1])])],
+  f=>f.doc.texts=[text(0,'x',[prov(4,[0,1],{...box(),t:0})])],f=>f.doc.texts=[text(0,'x',[prov(4,[0,1],{...box(),coord_origin:['TOPLEFT']})])],
+  f=>f.doc.texts=[text(0,'x',[prov(4,[0,1]),prov(4,[0,1])])],
   f=>f.doc.pictures=[{self_ref:'#/pictures/0',label:'picture',captions:[{$ref:'#/texts/99'}],prov:[prov()]}]];
  for(const change of mutations){const f=fixture();change(f);assert.throws(()=>projectDoclingDocument(f.doc,f.context));}
 });

@@ -5,6 +5,8 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fork } from 'node:child_process';
 import { once } from 'node:events';
+import { DatabaseSync } from 'node:sqlite';
+import { WorkAuthority } from '../src/runtime/main/work-authority.ts';
 import {createModels,fauxAssistantMessage,fauxToolCall} from '@earendil-works/pi-ai';
 import {Type} from 'typebox';
 import { defineExtension, defineTool, hook, GenerationTask, ToolTask } from '@earendil-works/pi-durable';
@@ -386,4 +388,23 @@ test('old USD 100 policy cannot silently become the new Mira monthly budget', as
   assert.equal(settled.status, 'unanswered');
   assert.equal(settled.detail, 'mira-monthly-limit-exceeds-usd-50');
   assert.equal(f.faux.state.callCount, 0);
+});
+
+test('v1 schema migration preserves old work and responses without inventing unknown request scope', t => {
+  const filename = join(directory(t), 'legacy.sqlite');
+  const legacy = new DatabaseSync(filename);
+  legacy.exec(`CREATE TABLE mira_works(id TEXT PRIMARY KEY,revision INTEGER NOT NULL,state TEXT NOT NULL);
+    CREATE TABLE mira_requests(id TEXT PRIMARY KEY,fingerprint TEXT NOT NULL,response TEXT);
+    INSERT INTO mira_works VALUES('legacy',3,'active');
+    INSERT INTO mira_requests VALUES('old','hash',NULL);
+    INSERT INTO mira_requests VALUES('saved','hash','saved-response');
+    PRAGMA user_version=1;`);
+  legacy.close();
+  const migrated = new WorkAuthority(filename);
+  try {
+    assert.equal(migrated.get('legacy').revision, 3);
+    assert.equal(migrated.request('saved', 'hash').response, 'saved-response');
+    assert.equal(migrated.request('old', 'hash').response, null);
+    assert.throws(() => migrated.recordRequestDecision('old', { outcome: 'not-completed', evidence: 'no known scope' }), /request-scope-unavailable/);
+  } finally { migrated.close(); }
 });

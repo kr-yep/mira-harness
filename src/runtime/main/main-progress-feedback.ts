@@ -2,7 +2,7 @@ import {GenerationTask,defineExtension,hook} from '@earendil-works/pi-durable';
 import type {MainJournal} from './main-journal.ts';
 import {digest} from './main-journal.ts';
 import type {Binding} from './work-authority.ts';
-import {observeProgress,type ProgressState} from './progress-observations.ts';
+import {observeProgress,validateProgressState,type ProgressState} from './progress-observations.ts';
 
 export type ProgressFeedbackPolicy=Readonly<{mode:'qwen3.8-progress-v1';warningAfter:number}>;
 export function validateProgressFeedback(policy:ProgressFeedbackPolicy):ProgressFeedbackPolicy{
@@ -37,6 +37,7 @@ export function mainProgressFeedbackExtension(o:{journal:MainJournal;binding:Bin
   let record=await api.memo<Record>('mira-qwen-progress-feedback',context);
   if(!record){const computed=(()=>{
    const history=o.journal.entries<Record>(prefix),prior=history.at(-1);
+   if(prior)validateProgressState(prior.state);
    let state:ProgressState=prior?.state??{seen:{},progressHash:null};
    const seen=new Set(history.flatMap(r=>r.processedIds)),processedIds:string[]=[],warnings:Record['warnings']=[];
    const calls=new Map<string,{name:string;arguments:unknown}>();

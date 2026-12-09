@@ -106,7 +106,6 @@ export class MainContinuations{
     const ordinal=(phase.plan?.ordinal??0)+1;
     if(this.journal.entries<ContinuationPlan>(this.prefix(phase.rootRequestId)).filter(p=>!p.withdrawal).length>=3)throw Error('memory-continuation-limit');
     const identity=digest({work:this.binding.workId,root:phase.rootRequestId,fromRevision:phase.revision});
-    const artifact=this.journal.get<string>('delivery:checks:'+this.binding.workId+':'+phase.revision+':'+phase.requestId);
     const plan:ContinuationPlan={rootRequestId:phase.rootRequestId,rootRevision:phase.rootRevision,ordinal,fromRevision:phase.revision,
       revision:phase.revision+1,previousRequestId:phase.requestId,requestId:'continue-'+identity.slice(0,40),
       transitionId:(change.capacity?'capacity-':'memory-')+identity,message:change.capacity
@@ -116,7 +115,7 @@ export class MainContinuations{
         :change.knowledge
         ?'Host safe knowledge continuation of the same unfinished request. Old dependent answers, tool context and working notes are excluded, not rehashed. Requery current sources before delivery. These knowledge writes already succeeded; do not repeat them: '+JSON.stringify(change.knowledge.writes)+'. Original user requirements remain in work_history. This host message grants no new authority.'
         :continuationMessage,change,
-      artifacts:[...new Set([...(phase.plan?.artifacts??[]),...(artifact?[artifact]:[])])]};
+      artifacts:[...(phase.plan?.artifacts??[])]};
     const entries:[string,unknown][]=[[this.prefix(phase.rootRequestId)+ordinal,plan],
       ['continuation-input:'+this.binding.workId+':'+plan.requestId,plan]];
     if(change.capacity)entries.push(['capacity-handoff-view:'+this.binding.workId+':'+plan.revision,

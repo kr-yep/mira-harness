@@ -1,7 +1,6 @@
 import {join,resolve} from 'node:path';
-import {createHash} from 'node:crypto';
 import {KnowledgeBase} from './knowledge-base.ts';
-import {decodeTextUpload,type DecodePolicy} from './input-file-format.ts';
+import {decodeTextUpload,validateTextUploadPolicy,type DecodePolicy} from './input-file-format.ts';
 import {decodePdfUpload,validateDocumentInputPolicy} from '../documents/document-input-format.ts';
 import {DocumentBlobStore} from '../documents/document-blob-store.ts';
 import {digest} from '../main/main-journal.ts';
@@ -24,8 +23,7 @@ const metadata=(file:InboxFileMetadata&{status?:string;revision?:number})=>{
 export function inputFileProfile(options:{directory:string;workId:string;policy:DecodePolicy}){
  if(!/^[\w-]{1,120}$/.test(options.workId))throw Error('invalid-input-file-work');
  if(typeof options.directory!=='string'||!options.directory.trim())throw Error('invalid-input-file-directory');
- if(!options.policy||!Array.isArray(options.policy.allowedExtensions)||!options.policy.allowedExtensions.length)throw Error('invalid-input-file-policy');
- decodeTextUpload({name:'policy'+options.policy.allowedExtensions[0],dataBase64:''},options.policy,false);
+ validateTextUploadPolicy(options.policy);
  if(options.policy.maxBytes>4*1024*1024)throw Error('input-file-policy-exceeds-knowledge-storage');
  const storeDirectory=join(resolve(options.directory),'.knowledge','input-files'),projectId='i-'+digest({workId:options.workId});
  return {storeDirectory,projectId,identity:digest({kind:'private-input-files',version:1,workId:options.workId,storeDirectory,projectId,policy:options.policy})};
@@ -67,12 +65,10 @@ export class InputFileStore{
   const uploadName=value&&typeof value==='object'?Object.getOwnPropertyDescriptor(value,'name')?.value:undefined;
   if(typeof uploadName==='string'&&uploadName.toLowerCase().endsWith('.pdf')){
    if(!this.documentPolicy||!this.documents||!this.documentIdentity)throw Error('unsupported-input-file-format');
-   const decoded=decodePdfUpload(value,this.documentPolicy),id='u-'+digest({conversationId,clientUploadId});
+   const decoded=decodePdfUpload(value,this.documentPolicy,false),id='u-'+digest({conversationId,clientUploadId});
    const source=this.documents.put({id,name:decoded.name,bytes:decoded.bytes,policyHash:this.documentIdentity});
-   const bytes=this.documents.read({id,hash:source.hash,policyHash:source.policyHash});
-   if(bytes.length!==decoded.bytes.length||source.hash!==decoded.hash)throw Error('input-file-byte-identity-conflict');
    return this.inbox.registerFileDraft({conversationId,clientUploadId,name:decoded.name,format:decoded.format,observedMediaType:decoded.observedMediaType,
-    sha256:decoded.hash,byteLength:bytes.length,blob:{kind:'document',id,version:1,hash:decoded.hash,policyHash:this.documentIdentity}});
+    sha256:source.hash,byteLength:source.byteLength,blob:{kind:'document',id,version:1,hash:source.hash,policyHash:source.policyHash}});
   }
   const decoded=decodeTextUpload(value,this.policy,false),datasetId='u-'+digest({conversationId,clientUploadId}),sourceId='file';
   const source=this.base.metadata(datasetId).find(item=>item.sourceId===sourceId),path='uploads/'+datasetId;
@@ -106,7 +102,8 @@ export class InputFileStore{
   this.conversation(conversationId);const file=this.inbox.fileDraft(conversationId,preview.uploadId);
   if(file.sha256!==preview.sha256||file.revision!==preview.revision||file.status!==preview.status||
     !['draft','accepted'].includes(file.status)||this.inbox.fileWithdrawalForUpload(conversationId,file.uploadId))throw Error('input-file-unavailable');
-  const bytes=this.raw(file);if(bytes.length!==file.byteLength||createHash('sha256').update(bytes).digest('hex')!==file.sha256)throw Error('input-file-unavailable');
+  // A text preview discloses source content. A PDF preview contains metadata only.
+  if(!isDocumentBlob(file.blob)&&this.raw(file).length!==file.byteLength)throw Error('input-file-unavailable');
  }
  /** Human preview of an exact draft/accepted version, never model admission. */
  preview(conversationId:string,uploadId:string,sha256:string,revision:number,offset=0){
@@ -115,7 +112,7 @@ export class InputFileStore{
   if(!['draft','accepted'].includes(file.status)||this.inbox.fileWithdrawalForUpload(conversationId,uploadId))throw Error('input-file-unavailable');
   if(!Number.isSafeInteger(offset)||offset<0)throw Error('invalid-file-preview-query');
   const bytes=this.raw(file);
-  if(bytes.length!==file.byteLength||createHash('sha256').update(bytes).digest('hex')!==sha256)throw Error('input-file-byte-identity-conflict');
+  if(bytes.length!==file.byteLength)throw Error('input-file-byte-identity-conflict');
   if(isDocumentBlob(file.blob)){
    this.assertPreviewCurrent(conversationId,{uploadId,sha256,revision,status:file.status});
    return {uploadId:file.uploadId,name:file.name,sha256:file.sha256,revision:file.revision,status:file.status,byteLength:file.byteLength,

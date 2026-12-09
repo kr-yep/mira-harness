@@ -50,7 +50,7 @@ export class ApprovedSourceEgress{
    const {bytes}=this.o.readSource(selection.sourceId);
    if(hash(bytes)!==selection.sha256)throw Error('approved-source-version-changed');
    const text=new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(bytes),lines=text.split('\n');
-   if(!scanWorkerText(this.policy,text,1024*1024))throw Error('approved-source-raw-text-not-admitted');
+   if(!scanWorkerText(this.policy.blockedTerms,text,1024*1024))throw Error('approved-source-raw-text-not-admitted');
    if(selection.endLine>lines.length)throw Error('approved-source-lines-out-of-range');
    // A canonical generic label, not a caller-controlled source ID, filename or host path.
    return {label:'source-'+(i+1),sha256:selection.sha256,startLine:selection.startLine,endLine:selection.endLine,

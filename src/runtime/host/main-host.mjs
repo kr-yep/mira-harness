@@ -13,7 +13,7 @@ import {assertMemoryLocation} from '../context/context-memory.ts';
 import {createOpenRouterHostWorker} from '../delegation/openrouter-host.ts';
 import {minimizedWorkerPacket} from '../delegation/worker-egress.ts';
 import {validateApprovedSourcePolicy} from '../delegation/approved-source-egress.ts';
-import {decodeTextUpload} from '../knowledge/input-file-format.ts';
+import {validateTextUploadPolicy} from '../knowledge/input-file-format.ts';
 import {validateDocumentInputPolicy} from '../documents/document-input-format.ts';
 import {createDocumentHostRuntime} from '../documents/document-host-runtime.ts';
 import {validateDisabledProviders,providerAllowed,agyModelAllowed,routerModelAllowed} from '../usage/provider-policy.ts';
@@ -33,13 +33,16 @@ function resolvedDestination(path){
   while(!existsSync(parent)){tail.unshift(basename(parent));const next=dirname(parent);if(next===parent)throw Error('invalid-host-path');parent=next;}
   return resolve(realpathSync(parent),...tail);
 }
-/** Host control files are data, outside the model's writable workspace. */
-export async function readHostJson(path,workspaceRoot){
-  path=resolve(path);const stat=lstatSync(path);
+function assertHostControlFile(path,workspaceRoot){
+  const stat=lstatSync(path);
   if(!stat.isFile()||stat.isSymbolicLink()||stat.nlink!==1||stat.size>1024*1024||canonical(realpathSync(path))!==canonical(path))
     throw Error('unsafe-host-control-file');
   for(const root of Array.isArray(workspaceRoot)?workspaceRoot:workspaceRoot?[workspaceRoot]:[])
     if(inside(path,realpathSync(resolve(root))))throw Error('host-control-file-must-be-outside-workspace');
+}
+/** Host control files are data, outside the model's writable workspace. */
+export async function readHostJson(path,workspaceRoot){
+  path=resolve(path);assertHostControlFile(path,workspaceRoot);
   const value=JSON.parse(await readFile(path,'utf8'));
   if(!value||typeof value!=='object'||Array.isArray(value))throw Error('invalid-host-config');return value;
 }
@@ -84,7 +87,7 @@ export async function loadMainHost(path){
       value.format!=='utf8-text'||!Object.keys(value).every(key=>['format','maxBytes','allowedExtensions'].includes(key)))
       throw Error('invalid-host-input-file-profile');
     const policy={maxBytes:value.maxBytes,allowedExtensions:value.allowedExtensions};
-    decodeTextUpload({name:'policy'+policy.allowedExtensions?.[0],dataBase64:''},policy);
+    validateTextUploadPolicy(policy);
     if(policy.maxBytes>4*1024*1024)throw Error('input-file-policy-exceeds-knowledge-storage');
     if(policy.allowedExtensions.some(ext=>['.pdf','.doc','.docx','.xls','.xlsx','.ppt','.pptx'].includes(ext)))
       throw Error('input-files-require-qualified-text-format');
@@ -96,7 +99,7 @@ export async function loadMainHost(path){
     inputFileIntake={directory,policy:structuredClone(policy)};
   }
   const workspaceRoots=[...new Set([config,...entries].filter(item=>item.workspace).map(item=>relative(item.workspace.root)))];
-  await readHostJson(path,workspaceRoots);
+  assertHostControlFile(path,workspaceRoots);
   for(const root of workspaceRoots)if(inside(resolvedDestination(directory),realpathSync(root)))throw Error('main-state-must-be-outside-workspace');
   const configuredRoutes=config.agentRoutes===undefined?undefined:parseAgentRoutes(config.agentRoutes,relative,workspaceRoots);
   if(configuredRoutes&&config.workerDataScope!=='official-task-context')throw Error('agent-routes-require-authorized-worker-scope');
@@ -342,8 +345,7 @@ function parseLocalReviewEndpoint(value,relative){
   if(!value||typeof value!=='object'||Array.isArray(value)||Object.keys(value).length!==2||typeof value.baseUrl!=='string'||
     typeof value.apiKeyFile!=='string'||!Object.keys(value).every(k=>['baseUrl','apiKeyFile'].includes(k)))throw Error('invalid-local-review-endpoint');
   // Same rule as the route itself: literal loopback IP, explicit port, /v1 (localhost is refused).
-  try{validateLocalReviewEndpoint({baseUrl:value.baseUrl,apiKeyFile:relative(value.apiKeyFile)});}catch{throw Error('invalid-local-review-endpoint');}
-  return {baseUrl:value.baseUrl,apiKeyFile:relative(value.apiKeyFile)};
+  try{return validateLocalReviewEndpoint({baseUrl:value.baseUrl,apiKeyFile:relative(value.apiKeyFile)});}catch{throw Error('invalid-local-review-endpoint');}
 }
 function agentModelProviderAllowed(disabled,kind,model){
   const id=splitModel(model).model;

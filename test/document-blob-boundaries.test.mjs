@@ -27,6 +27,20 @@ test('returns exact verified fd buffer instead of reopening after validation',t=
  fs.readFileSync=function(file,...args){const value=readFile.call(fs,file,...args);if(typeof file==='number')fs.writeFileSync(target,changed);return value;};
  try{assert.deepEqual(store.read({id:'item',hash:meta.hash,policyHash}),original);}finally{fs.readFileSync=readFile;store.close();}
 });
+test('new puts sync the write fd once; orphan claims verify and sync the same fd',t=>{
+ const root=fixture(t),store=storeAt(root),bytes=Buffer.from('known content');
+ const orphan=path.join(root,'blobs',createHash('sha256').update('orphan').digest('hex')+'.bin');
+ fs.writeFileSync(orphan,bytes);
+ const readFile=fs.readFileSync,sync=fs.fsyncSync,reads=[],syncs=[];
+ fs.readFileSync=function(file,...args){if(typeof file==='number')reads.push(file);return readFile.call(fs,file,...args);};
+ fs.fsyncSync=function(fd){syncs.push(fd);return sync.call(fs,fd);};
+ try{
+  put(store,'new',bytes);
+  assert.equal(reads.length,1);assert.equal(syncs.length,1);reads.length=0;syncs.length=0;
+  put(store,'orphan',bytes);
+  assert.equal(reads.length,1);assert.deepEqual(syncs,reads);
+ }finally{fs.readFileSync=readFile;fs.fsyncSync=sync;store.close();}
+});
 test('ancestor replacement cannot redirect put outside store',t=>{
  const root=fixture(t),directory=path.join(root,'store'),outside=path.join(root,'outside');fs.mkdirSync(outside);const store=storeAt(directory);
  fs.renameSync(path.join(directory,'blobs'),path.join(directory,'original-blobs'));fs.symlinkSync(outside,path.join(directory,'blobs'),'junction');

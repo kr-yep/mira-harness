@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {parseOpenRouterEndpoint,createOpenRouterEndpointObserver,listOpenRouterFreeModelCandidates,discoverOpenRouterFreeRoutes} from '../src/runtime/delegation/openrouter-endpoint.ts';
+import {parseOpenRouterEndpoint,createOpenRouterEndpointObserver} from '../src/runtime/delegation/openrouter-endpoint.ts';
 import {priceUpperBound} from '../src/catalog/catalog.mjs';
 import {MODELS_URL,endpointsUrl} from '../src/catalog/metadata.mjs';
 
@@ -66,18 +66,4 @@ test('observer cancellation and unsupported model routes cause no HTTP request',
  await assert.rejects(observe(route,controller.signal));assert.equal(calls,0);
  for(const id of ['openrouter/auto','test/model:online','test/../model'])await assert.rejects(observe({...route,modelId:id},new AbortController().signal));
  assert.equal(calls,0);
-});
-test('free discovery qualifies exact active zero-price endpoints and never grants a paid or incomplete route',()=>{
- const f=fixture();f.models.data[0].id+=':free';f.models.data[0].pricing={prompt:'0',completion:'0'};
- f.endpoints.data.id+=':free';f.endpoints.data.endpoints[0].model_id+=':free';f.endpoints.data.endpoints[0].pricing={prompt:'0',completion:'0'};
- const good=f.endpoints.data.endpoints[0];f.endpoints.data.endpoints.push(
-  {...good,tag:'paid',pricing:{prompt:'0.000001',completion:'0'}},
-  {...good,tag:'disabled',status:1},{...good,tag:'short',max_completion_tokens:99},
-  {...good,tag:'missing',supported_parameters:[]});
- assert.deepEqual(listOpenRouterFreeModelCandidates(f.models,now),['test/model:free']);
- const found=discoverOpenRouterFreeRoutes(f.models,f.endpoints,now,100);
- assert.equal(found.length,1);assert.deepEqual(found[0].route,{modelId:'test/model:free',upstream:'test',maxOutputTokens:100,maxRequestMicros:0});
- f.models.data[0].pricing={prompt:'0',completion:'0',unknown_charge:'1'};
- assert.deepEqual(listOpenRouterFreeModelCandidates(f.models,now),[]);
- assert.deepEqual(discoverOpenRouterFreeRoutes(f.models,f.endpoints,now,100),[]);
 });

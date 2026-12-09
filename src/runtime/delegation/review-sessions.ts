@@ -89,13 +89,19 @@ export class OneShotReviewSession{
   private o:ReviewSessionOptions;private used=false;private closed=false;private halted=false;
   private inFlight?:{controller:AbortController;done:Promise<AgyResult>};
   private local?:LocalExecution;
+  private readonly agyConfig?:AgyCliMainConfig;
   constructor(o:ReviewSessionOptions){
     if(!['agy','local'].includes(o.kind)||!isAbsolute(o.executable)||typeof o.model!=='string'||
       !Number.isInteger(o.maximumTimeoutMs)||o.maximumTimeoutMs<100||o.maximumTimeoutMs>1800000)throw Error('invalid-review-session');
     if(o.conversationId!==undefined)throw Error('review-session-is-one-shot');
-    if(o.kind==='agy'){if(o.endpoint)throw Error('agy-review-has-no-endpoint');agyReviewConfig(o.executable,o.model,{allowClaude:o.allowClaude});}
-    else{validateLocalReviewEndpoint(o.endpoint);if(!/^[a-z0-9][a-z0-9.-]{0,100}$/.test(o.model))throw Error('invalid-local-review-model');}
     this.o={...o};
+    if(o.kind==='agy'){
+      if(o.endpoint)throw Error('agy-review-has-no-endpoint');
+      this.agyConfig=agyReviewConfig(o.executable,o.model,{allowClaude:o.allowClaude});
+    }else{
+      this.o.endpoint=validateLocalReviewEndpoint(o.endpoint);
+      if(!/^[a-z0-9][a-z0-9.-]{0,100}$/.test(o.model))throw Error('invalid-local-review-model');
+    }
   }
   get available(){return !this.used&&!this.closed;}
   get busy(){return !!this.inFlight;}
@@ -145,7 +151,7 @@ export class OneShotReviewSession{
   }
 
   private async agy(input:Pick<AgyInput,'prompt'|'timeoutMs'>,signal:AbortSignal,started:number):Promise<AgyResult>{
-    const config=agyReviewConfig(this.o.executable,this.o.model,{allowClaude:this.o.allowClaude});
+    const config=this.agyConfig!;
     const fail=(reason:string,stdout='',stderr='',exitCode:number|null=null):AgyResult=>
       ({state:'unconfirmed',reason,wallMs:Date.now()-started,stdout:stdout.slice(-65536),stderr:stderr.slice(-16384),exitCode});
     let cwd:string|undefined;

@@ -23,7 +23,7 @@ node qualification/cli/qualify-main.mjs --out C:/path/outside/repository
 
 schema 3 回條只有外部範圍完整、前後身分相同、檢查通過且沒有 skipped 項目時才標示 `cacheEligible`。這是後續重用的必要條件；本命令仍執行明示的獨立 attempt，不自動重送舊模型工作。缺少環境、連結指向未涵蓋來源或舊 schema 回條不能當完整資格；外部檔案新增、移除或內容變更會改變身分。OS 身分不是整個作業系統磁碟快照；範圍限本離線套件，不等於真模型、PDF 正式交付或已部署主機驗收。
 
-使用者任務的成果檢查、授權與來源撤銷、未知用量阻擋、主機租約與安全寫回屬正式行為，仍在 runtime。`scripts/check-local-workspace.mjs` 只檢查使用者文件副本的 UTF-8／JSON 格式。原先混入的 Mira 自我回歸／型別檢查已拆至 `qualification/cli/check-mira-candidate.mjs`，由開發者在驗收副本明示執行，日用入口不轉呼叫它；`scripts/trial-audit.mjs` 是未知費用的帳務核對入口。不能為了目錄分離移除這些功能。
+使用者任務的成果檢查、授權與來源撤銷、未知用量阻擋、主機租約與安全寫回仍由 runtime 負責。Mira 的回歸與型別檢查由開發者在驗收副本執行 `qualification/cli/check-mira-candidate.mjs`。
 
 文件主機在啟動時核對已准入的 runtime、工具鏈與快取身分，各專案與工作共用該次 admission。新操作記錄 `environment-startup.json`，不是執行後重新雜湊的證明；舊操作仍依原 `toolchain-after.json`／`runtime-after.json` 契約讀取。執行期間變更固定環境須關閉主機、重新驗證與啟動；不支援熱替換。來源、當次權限、停止證據與輸出內容仍逐操作檢查。
 

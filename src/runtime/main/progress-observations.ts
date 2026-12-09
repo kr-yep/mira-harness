@@ -46,7 +46,7 @@ function validateEvent(e: unknown): asserts e is ProgressEvent {
   }
 }
 
-function validateState(s: unknown): asserts s is ProgressState {
+export function validateProgressState(s: unknown): asserts s is ProgressState {
   if (!isPlainObject(s)) throw new TypeError('State must be a plain object');
   const keys = Object.keys(s);
   if (keys.length !== STATE_KEYS.size || keys.some((k) => !STATE_KEYS.has(k))) {
@@ -58,7 +58,7 @@ function validateState(s: unknown): asserts s is ProgressState {
   }
   if (!isPlainObject(seen)) throw new TypeError('State seen must be a plain object');
   for (const [k, v] of Object.entries(seen)) {
-    if (k === '__proto__' || !HASH_RE.test(k)) throw new TypeError('Invalid key in seen record');
+    if (!HASH_RE.test(k)) throw new TypeError('Invalid key in seen record');
     if (typeof v !== 'number' || !Number.isSafeInteger(v) || v < 1) throw new TypeError('Invalid seen count');
   }
 }
@@ -68,7 +68,6 @@ export function observeProgress(
   event: ProgressEvent,
   warningAfter: number
 ): { state: ProgressState; warning: ProgressWarning | null } {
-  validateState(state);
   validateEvent(event);
   if (!Number.isSafeInteger(warningAfter) || warningAfter < 2 || warningAfter > 1000) {
     throw new RangeError('warningAfter must be a safe integer between 2 and 1000');
@@ -85,7 +84,7 @@ export function observeProgress(
   const fingerprint = createHash('sha256').update(canonicalPayload).digest('hex');
 
   const isProgressChanged = state.progressHash !== event.progressHash;
-  const prevCount = !isProgressChanged && Object.hasOwn(state.seen,fingerprint) ? (state.seen[fingerprint] ?? 0) : 0;
+  const prevCount = !isProgressChanged && Object.hasOwn(state.seen,fingerprint) ? state.seen[fingerprint]! : 0;
   if (prevCount >= Number.MAX_SAFE_INTEGER) {
     throw new OverflowError('Counter overflow for fingerprint');
   }

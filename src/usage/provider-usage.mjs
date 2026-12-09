@@ -4,6 +4,7 @@ import {isAbsolute} from 'node:path';
 import {queryClaudeCliUsage} from './claude-cli-usage.mjs';
 import {readCodexSubscriptionStatus} from './codex-subscription-status.mjs';
 import {readCodexCliUsage} from './codex-cli-usage.mjs';
+import {runPiAuthCheck} from '../runtime/providers/pi-auth-check.mjs';
 
 const percent=x=>typeof x==='number'&&Number.isFinite(x)&&x>=0&&x<=100?x:null;
 const date=x=>typeof x==='string'&&Number.isFinite(Date.parse(x))?new Date(x).toISOString():null;
@@ -29,14 +30,12 @@ async function jsonBody(response){
 
 /** Observe the exact Pi OpenAI credential, not the desktop app's possibly different account.
  * Auth stdout stays in memory. No refresh, inference, credit redemption or retry. */
-export async function readPiOpenAIUsage({piCli,codexUsageCli,readCodexUsage=readCodexCliUsage,execute=async(args,signal)=>promisify(execFile)(process.execPath,[piCli,...args],
-  {windowsHide:true,timeout:20000,maxBuffer:65536,signal,env:{...process.env,PI_TELEMETRY:'0'}}),fetchImpl,now=Date.now,signal}={}){
+export async function readPiOpenAIUsage({piCli,codexUsageCli,readCodexUsage=readCodexCliUsage,execute,fetchImpl,now=Date.now,signal}={}){
   const result={...base('pi-openai',now),source:'same-pi-oauth-credential',authenticatedGetAttempts:0};
   try{
     if(!isAbsolute(piCli??'')||signal?.aborted)throw Error();
-    const {stdout}=await execute(['auth','check','--provider','openai-codex','--json','--credentials','--no-refresh'],signal);
-    const auth=JSON.parse(stdout);signal?.throwIfAborted();
-    if(auth.status!=='ready'||auth.provider!=='openai-codex'||auth.authType!=='oauth'||typeof auth.credentials!=='string')throw Error();
+    const auth=await runPiAuthCheck(piCli,'openai-codex',{signal,execute});
+    if(auth.authType!=='oauth')throw Error();
     const claims=JSON.parse(Buffer.from(auth.credentials.split('.')[1]??'','base64url').toString('utf8'));
     // Explicit host-selected observation source, bound to the Pi account. This
     // changes neither inference credentials nor account/permission selection.

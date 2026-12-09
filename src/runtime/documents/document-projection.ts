@@ -98,11 +98,17 @@ type RecordValue=Record<string,unknown>;
 const bytes=(value:string)=>Buffer.byteLength(value,'utf8');
 const positive=(value:unknown):value is number=>typeof value==='number'&&Number.isSafeInteger(value)&&value>0;
 const hex=(value:unknown):value is string=>typeof value==='string'&&/^[0-9a-f]{64}$/.test(value);
-function record(value:unknown,keys?:string[]):RecordValue{
+function validateRecord(value:unknown,keys?:string[]):RecordValue{
   if(!value||typeof value!=='object'||types.isProxy(value)||Array.isArray(value)||![Object.prototype,null].includes(Object.getPrototypeOf(value)))throw Error('unsafe JSON object/prototype');
   const own=Reflect.ownKeys(value);
   if(own.some(key=>typeof key!=='string'||key==='toJSON')||keys&&(own.length!==keys.length||own.some(key=>!keys.includes(String(key)))))throw Error('unexpected JSON object fields');
   for(const key of own){const d=Object.getOwnPropertyDescriptor(value,key)!;if(d.get||d.set||!d.enumerable)throw Error('unsafe JSON accessor/field');}
+  return value as RecordValue;
+}
+/** Schema checks on objects already accepted by validateJson. */
+function record(value:unknown,keys?:string[]):RecordValue{
+  if(!value||typeof value!=='object'||Array.isArray(value))throw Error('unsafe JSON object/prototype');
+  if(keys&&(Object.keys(value).length!==keys.length||keys.some(key=>!Object.hasOwn(value,key))))throw Error('unexpected JSON object fields');
   return value as RecordValue;
 }
 function finiteBudget(value:number):number{if(!Number.isSafeInteger(value)||value<1)throw Error('profile-derived budget arithmetic overflow');return value;}
@@ -119,18 +125,18 @@ function validateJson(values:unknown[],limits:Limits,outputCap:number):void{
     if(value===null||typeof value==='boolean')return;
     if(typeof value==='string'){charge(value);return;}
     if(typeof value==='number'){if(!Number.isFinite(value))throw Error('nonfinite JSON number');return;}
-    if(!value||typeof value!=='object'||types.isProxy(value))throw Error('unsafe JSON value');
+    if(typeof value!=='object')throw Error('unsafe JSON value');
     if(ancestors.has(value))throw Error('cyclic JSON structure');
     ancestors.add(value);
     try{
       if(Array.isArray(value)){
-        if(Object.getPrototypeOf(value)!==Array.prototype||value.length>nodeCap-nodes)throw Error('unsafe array or structural node budget exceeded');
+        if(types.isProxy(value)||Object.getPrototypeOf(value)!==Array.prototype||value.length>nodeCap-nodes)throw Error('unsafe array or structural node budget exceeded');
         const own=Reflect.ownKeys(value);if(own.length!==value.length+1)throw Error('sparse/extra/symbol array fields');
         for(let i=0;i<value.length;i++){
           const d=Object.getOwnPropertyDescriptor(value,String(i));if(!d||d.get||d.set||!d.enumerable)throw Error('sparse/accessor array');walk(d.value,depth+1);
         }
       }else{
-        const r=record(value),keys=Object.keys(r);if(keys.length>nodeCap-nodes)throw Error('structural node budget exceeded');
+        const r=validateRecord(value),keys=Object.keys(r);if(keys.length>nodeCap-nodes)throw Error('structural node budget exceeded');
         for(const key of keys){charge(key);walk(Object.getOwnPropertyDescriptor(r,key)!.value,depth+1);}
       }
     }finally{ancestors.delete(value);}
@@ -155,8 +161,8 @@ function canonical(value:unknown,cap:number):string{
 
 export function projectDoclingDocument(doc:unknown,context:unknown):ProjectedDocument{
   // Exact shallow context/limits validation is safe before any recursive traversal.
-  const ctx=record(context,['sourceHash','bundleHash','pages','assets','limits']);
-  const rawLimits=record(ctx.limits,['maxPages','maxElements','maxTextBytes','maxImagePixels']);
+  const ctx=validateRecord(context,['sourceHash','bundleHash','pages','assets','limits']);
+  const rawLimits=validateRecord(ctx.limits,['maxPages','maxElements','maxTextBytes','maxImagePixels']);
   if(Object.values(rawLimits).some(value=>!positive(value)))throw Error('limits must be finite positive safe integers');
   const limits=rawLimits as unknown as Limits;
   // Includes fixed schema/hash scaffold and bounded per-page/element metadata.
@@ -176,7 +182,7 @@ export function projectDoclingDocument(doc:unknown,context:unknown):ProjectedDoc
       a.width>Math.floor(limits.maxImagePixels/a.height))throw Error('invalid asset path/hash/dimensions or pixel cap');
     const asset={uri:a.uri,path:a.path,sha256:a.sha256,bytes:a.bytes,width:a.width,height:a.height} as Asset;
     const key=canonical(asset,outputCap),old=assets.get(asset.uri);
-    if(old&&canonical(old,outputCap)!==key||paths.has(asset.path)&&paths.get(asset.path)!==key)throw Error('conflicting asset URI/path alias');
+    if(old&&paths.get(old.path)!==key||paths.has(asset.path)&&paths.get(asset.path)!==key)throw Error('conflicting asset URI/path alias');
     assets.set(asset.uri,asset);paths.set(asset.path,key);
   }
   const image=(value:unknown):Asset|null=>{
@@ -206,15 +212,14 @@ export function projectDoclingDocument(doc:unknown,context:unknown):ProjectedDoc
     sourceHash:ctx.sourceHash,bundleHash:ctx.bundleHash,pages:resultPages,unmapped,issues,alternateTexts};
   let outputBytes=bytes(canonical({...base,projectionHash:'0'.repeat(64)},outputCap)),sourceBytes=0;
   const charge=(amount:number)=>{sourceBytes+=amount;if(sourceBytes>limits.maxTextBytes)throw Error('source text/table byte cap exceeded');};
-  const append=<T>(target:T[],row:T)=>{
+  const append=<T>(target:T[],row:T,tableJson?:string)=>{
     const encoded=canonical(row,outputCap-outputBytes-2);outputBytes+=bytes(encoded)+2;
-    if(outputBytes>outputCap)throw Error('projected output cap exceeded before append');
-    target.push(JSON.parse(encoded) as T); // exact checked row, no caller-owned table/asset aliases.
+    target.push(tableJson===undefined?row:{...row,data:JSON.parse(tableJson)});
   };
   const bbox=(value:unknown,page:ProjectedPage):BoundingBox=>{
     const r=record(value),{l,t,r:right,b,coord_origin:origin}=r;
-    if([l,t,right,b].some(v=>typeof v!=='number'||!Number.isFinite(v))||!['TOPLEFT','BOTTOMLEFT'].includes(String(origin)))throw Error('invalid bbox');
-    const box={l:l as number,t:t as number,r:right as number,b:b as number,coord_origin:origin as BoundingBox['coord_origin']};
+    if([l,t,right,b].some(v=>typeof v!=='number'||!Number.isFinite(v))||(origin!=='TOPLEFT'&&origin!=='BOTTOMLEFT'))throw Error('invalid bbox');
+    const box:BoundingBox={l:l as number,t:t as number,r:right as number,b:b as number,coord_origin:origin};
     if(box.r<box.l||box.l<-.01||box.r>page.width+.01||
       (origin==='TOPLEFT'?(box.b<box.t||box.t<-.01||box.b>page.height+.01):(box.t<box.b||box.b<-.01||box.t>page.height+.01)))throw Error('bbox order/page bounds invalid');
     return box;
@@ -255,24 +260,24 @@ export function projectDoclingDocument(doc:unknown,context:unknown):ProjectedDoc
       const box=bbox(p.bbox,page),charspan=span(p.charspan,codePoints?.length);
       const key=canonical({pageNo:page.pageNo,bbox:box,charspan:charspan??null},outputCap);if(seen.has(key))throw Error('duplicate exact provenance');seen.add(key);pageNos.add(page.pageNo);
       if(kind==='text')append(page.texts,{elementId,label:item.label,text:codePoints!.slice(charspan![0],charspan![1]).join(''),charspan:charspan!,bbox:box,representation});
-      else if(kind==='picture')append(page.pictures,{elementId,label:item.label,image:pictureImage,bbox:box,captions});
+      else if(kind==='picture')append(page.pictures,{elementId,label:item.label,image:pictureImage&&{...pictureImage},bbox:box,captions:[...captions]});
       else{
         // Check actual serialized row while data still references validated input;
         // append clones only once that complete row fits the remaining budget.
-        append(page.tables,{elementId,label:item.label,bbox:box,data:tableJson===undefined?null:item.data});
+        append(page.tables,{elementId,label:item.label,bbox:box,data:tableJson===undefined?null:item.data},tableJson);
       }
     }
     if(kind==='text'){
       const physicalPages=[...pageNos].sort((a,b)=>a-b);
-      if(item.text==='')append(issues,{elementId,kind:'empty-extracted-text',pageNos:physicalPages});
+      if(item.text==='')append(issues,{elementId,kind:'empty-extracted-text',pageNos:[...physicalPages]});
       if(differs){
-        append(issues,{elementId,kind:'text-representation-differs',pageNos:physicalPages});
+        append(issues,{elementId,kind:'text-representation-differs',pageNos:[...physicalPages]});
         append(alternateTexts,{elementId,originalText:sourceText!,sanitizedText:item.text as string,spanBasis:'orig',pageNos:physicalPages});
       }
     }
   }
+  // The final property adds exactly 84 bytes for ,"projectionHash":"<64 hex digits>".
   const encoded=canonical(base,outputCap-84),projectionHash=createHash('sha256').update(encoded).digest('hex');
-  if(bytes(canonical({...base,projectionHash},outputCap))>outputCap)throw Error('projected output cap exceeded');
   return {...base,projectionHash};
 }
 

@@ -123,14 +123,19 @@ export class DocumentBlobStore {
     return {id:String(row.id),name:String(row.name),version:1,hash:String(row.hash),byteLength:Number(row.byte_length),policyHash:String(row.policy_hash),status:row.status as DocumentBlobMetadata['status']};
   }
   private file(blobId:string){return path.join(this.blobsDirectory,sha256(blobId)+'.bin');}
-  private readVerified(file:string,expectedHash:string,length:number):Buffer{
+  private readVerified(file:string,expectedHash:string,length:number,syncOrphan=false):Buffer{
     if(length>this.maxBytes)throw Error('Blob exceeds current store maxBytes policy limit');this.guardPaths();
     const before=statAt(file,'file',false,true)!;
     if(before.size!==BigInt(length))throw Error(`Blob file size ${before.size} does not match expected length ${length}`);
-    const fd=fs.openSync(file,fs.constants.O_RDONLY|(fs.constants.O_NOFOLLOW??0));
+    // Windows requires a writable handle to flush a crash orphan before claiming it.
+    const fd=fs.openSync(file,(syncOrphan?fs.constants.O_RDWR:fs.constants.O_RDONLY)|(fs.constants.O_NOFOLLOW??0));
     try{
       const opened=fs.fstatSync(fd,{bigint:true});if(!opened.isFile()||opened.nlink!==1n||opened.size!==BigInt(length)||!same(identity(opened),identity(before)))throw Error('opened blob fd identity/link/size conflict');
       const bytes=fs.readFileSync(fd);if(bytes.length!==length||sha256(bytes)!==expectedHash)throw Error('Blob file hash or length does not match expected metadata');
+      if(syncOrphan){
+        if(!same(identity(opened),identity(statAt(file,'file')!)))throw Error('blob changed before metadata claim');
+        fs.fsyncSync(fd);
+      }
       // Return this verified buffer, never reopen the path for a second read.
       return bytes;
     }finally{fs.closeSync(fd);}
@@ -149,7 +154,7 @@ export class DocumentBlobStore {
         this.readVerified(file,digest,bytes.length);return old;
       }
       this.guardPaths();const orphan=statAt(file,'file',true);
-      if(orphan){try{this.readVerified(file,digest,bytes.length);}catch(error){throw Error('Orphan binary found on disk is not an exact intact match. Failing closed without modifying disk: '+String(error));}}
+      if(orphan){try{this.readVerified(file,digest,bytes.length,true);}catch(error){throw Error('Orphan binary found on disk is not an exact intact match. Failing closed without modifying disk: '+String(error));}}
       else{
         const fd=fs.openSync(file,fs.constants.O_CREAT|fs.constants.O_EXCL|fs.constants.O_WRONLY|(fs.constants.O_NOFOLLOW??0),0o600);
         try{
@@ -160,11 +165,6 @@ export class DocumentBlobStore {
         }finally{fs.closeSync(fd);}
         this.readVerified(file,digest,bytes.length);
       }
-      // An intact crash orphan must be durable too before making metadata readable.
-      // Windows FlushFileBuffers requires a writable handle; no truncation or
-      // body write occurs on this orphan durability check.
-      const syncFd=fs.openSync(file,fs.constants.O_RDWR|(fs.constants.O_NOFOLLOW??0));
-      try{const opened=fs.fstatSync(syncFd,{bigint:true});if(opened.nlink!==1n||!same(identity(opened),identity(statAt(file,'file')!)))throw Error('blob changed before metadata claim');fs.fsyncSync(syncFd);}finally{fs.closeSync(syncFd);}
       this.db!.prepare("INSERT INTO blob_metadata VALUES (?,?,1,?,?,?,'included',?)").run(params.id,params.name,digest,bytes.length,params.policyHash,new Date().toISOString());
       return this.row(params.id)!;
     });

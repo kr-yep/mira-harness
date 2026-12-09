@@ -1,8 +1,7 @@
 /** Shared lexical defense; not a public classifier or semantic anonymizer. Scan before encoding. */
-export function scanWorkerText(policy:{blockedTerms:string[]},text:string,maxBytes=24000):boolean{
- if(!Array.isArray(policy?.blockedTerms)||policy.blockedTerms.some(t=>typeof t!=='string'||!t.trim()))throw Error('invalid-worker-egress-policy');
+export function scanWorkerText(blockedTerms:readonly string[],text:string,maxBytes=24000):boolean{
  if(typeof text!=='string'||!text.trim()||Buffer.byteLength(text)>maxBytes||text.includes('\0'))return false;
- const lower=text.toLowerCase();if(policy.blockedTerms.some(term=>lower.includes(term.toLowerCase())))return false;
+ const lower=text.toLowerCase();if(blockedTerms.some(term=>lower.includes(term.toLowerCase())))return false;
  return ![
   /\b(?:sk-or-v1-|sk-ant-|sk-proj-)[a-z0-9_-]+/i,
   /-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----/,

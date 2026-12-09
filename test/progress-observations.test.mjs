@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
-import {observeProgress} from '../src/runtime/main/progress-observations.ts';
+import {observeProgress,validateProgressState} from '../src/runtime/main/progress-observations.ts';
 
 const hash=value=>createHash('sha256').update(value).digest('hex');
 const event=(changes={})=>({tool:'read_files',argumentsHash:hash('args'),sourceHash:hash('source'),
@@ -105,10 +105,10 @@ test('malformed state dictionaries and unsafe persisted counts fail closed',()=>
   {seen:[],progressHash:null},{seen:null,progressHash:null},{seen:Object.create(null),progressHash:null},
   {seen:Object.create({[f]:1}),progressHash:goodHash},{seen:{bad:1},progressHash:goodHash},
   {seen:JSON.parse('{"__proto__":1}'),progressHash:goodHash},{seen:{constructor:1},progressHash:goodHash}])
-  assert.throws(()=>run(invalid),TypeError);
+  assert.throws(()=>validateProgressState(invalid),TypeError);
  for(const count of [0,-1,1.5,NaN,Infinity,'1',Number.MAX_SAFE_INTEGER+1])
-  assert.throws(()=>run({seen:{[f]:count},progressHash:goodHash}),TypeError);
- for(const progressHash of ['',false,0,'A'.repeat(64)])assert.throws(()=>run({seen:{},progressHash}),TypeError);
+  assert.throws(()=>validateProgressState({seen:{[f]:count},progressHash:goodHash}),TypeError);
+ for(const progressHash of ['',false,0,'A'.repeat(64)])assert.throws(()=>validateProgressState({seen:{},progressHash}),TypeError);
 });
 
 test('safe counter boundary, progress reset and unrelated fingerprints avoid arithmetic overflow',()=>{

@@ -170,6 +170,11 @@ function plain(value: unknown): value is Record<string, any> {
     !Array.isArray(value) && Object.getPrototypeOf(value) === Object.prototype;
 }
 
+function stringArrayMap(value: unknown): value is Record<string, string[]> {
+  return plain(value) && Object.values(value).every(items =>
+    Array.isArray(items) && items.every(item => typeof item === "string"));
+}
+
 function own(object: object, key: string): boolean {
   return Object.prototype.hasOwnProperty.call(object, key);
 }
@@ -669,33 +674,49 @@ export class KnowledgeBase {
     return result;
   }
 
-  private indexed(datasetId: string, sources: Source[], scope?: string[]): Index {
-    const key = digest(JSON.stringify({datasetId, scope: scope === undefined ? null : [...scope].sort(),
+  private indexed(datasetId: string, sources: Source[], scope?: string[], forceDerive = false): Index {
+    const sortedScope = scope === undefined ? null : [...scope].sort();
+    const key = digest(JSON.stringify({datasetId, scope: sortedScope,
       sources: sources.map(s => ({id:s.sourceId, version:s.version, revision:s.revision,
         hash:s.hash, status:s.status, topics:s.topics}))}));
+    const location = sortedScope === null ? this.cachePath(datasetId) :
+      path.join(this.root, "cache", `${datasetId}.scope-${digest(JSON.stringify(sortedScope))}.json`);
     if (this.cachedIndex?.key === key) {
       // These are mutable user sources, not fixed qualification assets. A blob
       // changed outside the registry must still invalidate reads before reuse.
       for (const source of sources) if (source.status === "included") this.bytes(source);
       return this.cachedIndex.index;
     }
+    if (!forceDerive) {
+      let index: Index | undefined;
+      try {
+        const raw = this.readFile(location, MAX_CACHE);
+        const cached: unknown = raw && JSON.parse(decoder.decode(raw));
+        if (plain(cached) && cached.key === key && typeof cached.digest === "string") {
+          const candidate: unknown = cached.index;
+          const sourceIds = sources.filter(s => s.status === "included").map(s => s.sourceId);
+          if (plain(candidate) && stringArrayMap(candidate.lines) &&
+              stringArrayMap(candidate.postings) && stringArrayMap(candidate.topics) &&
+              same(candidate.sourceIds, sourceIds) && sourceIds.every(id => own(candidate.lines, id)) &&
+              cached.digest === digest(JSON.stringify(candidate))) {
+            index = candidate as Index;
+          }
+        }
+      } catch {
+        // An unreadable or malformed cache can be reconstructed from source blobs.
+      }
+      if (index) {
+        for (const source of sources) if (source.status === "included") this.bytes(source);
+        this.cachedIndex = { key, index };
+        return index;
+      }
+    }
     const derived = this.derive(sources);
     const canonical = JSON.stringify(derived);
-    if (Buffer.byteLength(canonical) > MAX_CACHE)
+    const serialized = `{"key":"${key}","digest":"${digest(canonical)}","index":${canonical}}`;
+    if (Buffer.byteLength(serialized) > MAX_CACHE)
       throw new Error("Derived index limit exceeded");
-    const location = scope === undefined ? this.cachePath(datasetId) :
-      path.join(this.root, "cache", `${datasetId}.scope-${digest(JSON.stringify([...scope].sort()))}.json`);
-    let cached: unknown;
-    try {
-      const raw = this.readFile(location, MAX_CACHE);
-      if (raw) cached = JSON.parse(decoder.decode(raw));
-    } catch {
-      // A damaged cache is replaceable; the original bytes were checked first.
-    }
-    if (!plain(cached) || cached.digest !== digest(canonical) ||
-        !same(cached.index, derived)) {
-      this.atomic(location, JSON.stringify({ digest: digest(canonical), index: derived }));
-    }
+    this.atomic(location, serialized);
     this.cachedIndex = {key, index: derived};
     return derived;
   }
@@ -735,7 +756,7 @@ export class KnowledgeBase {
     const permitted = new Set(index.sourceIds.filter(sourceId => {
       return (!sourceIds || sourceIds.includes(sourceId)) &&
         (!topics || topics.every(topic =>
-          (index.topics[topic] ?? []).includes(sourceId)));
+          own(index.topics, topic) && index.topics[topic]!.includes(sourceId)));
     }));
 
     const ranked: { hit: Citation; score: number }[] = [];
@@ -771,7 +792,7 @@ export class KnowledgeBase {
     const dataset = own(registry.datasets, datasetId) ? registry.datasets[datasetId] : {};
     const sources = Object.values(dataset ?? {}).filter(source => permittedSourceIds === undefined || permittedSourceIds.includes(source.sourceId));
     this.cachedIndex = undefined;
-    this.indexed(datasetId, sources.sort((a,b)=>a.sourceId.localeCompare(b.sourceId)), permittedSourceIds);
+    this.indexed(datasetId, sources.sort((a,b)=>a.sourceId.localeCompare(b.sourceId)), permittedSourceIds, true);
   }
 
   validateCitation(citation: Citation): boolean {

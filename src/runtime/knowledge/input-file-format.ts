@@ -37,7 +37,7 @@ function validateNoAccessors(obj: Record<PropertyKey, unknown>, errorCode: strin
   }
 }
 
-function validatePolicy(policy: unknown): asserts policy is DecodePolicy {
+export function validateTextUploadPolicy(policy: unknown): asserts policy is DecodePolicy {
   if (!isPlainOrNullProtoObject(policy)) {
     throw new Error('invalid-input-file-policy');
   }
@@ -194,8 +194,8 @@ function decodeUtf8Text(buf: Buffer): string {
 }
 
 /** Transport validation only. A filename or media type does not validate a parser. */
-export function decodeUploadEnvelope(input: unknown, policy: DecodePolicy): DecodedUploadInput {
-  validatePolicy(policy);
+export function decodeUploadEnvelope(input: unknown, policy: DecodePolicy): Omit<DecodedUploadInput,'hash'> {
+  validateTextUploadPolicy(policy);
 
   if (!isPlainOrNullProtoObject(input)) {
     throw new Error('invalid-input-file-envelope');
@@ -227,21 +227,20 @@ export function decodeUploadEnvelope(input: unknown, policy: DecodePolicy): Deco
   const { name, ext } = validateAndExtractExtension(rawInput.name, policy.allowedExtensions);
   const observedMediaType = validateMediaType(rawInput.mediaType);
   const bytes = decodeStrictBase64(rawInput.dataBase64, policy.maxBytes);
-  const hash = createHash('sha256').update(bytes).digest('hex');
 
   return {
     name,
     format: ext,
     observedMediaType,
-    bytes,
-    hash
+    bytes
   };
 }
 
 export function decodeTextUpload(input:unknown,policy:DecodePolicy):DecodedTextInput;
 export function decodeTextUpload(input:unknown,policy:DecodePolicy,includeText:false):DecodedUploadInput;
 export function decodeTextUpload(input:unknown,policy:DecodePolicy,includeText=true):DecodedTextInput|DecodedUploadInput {
-  const value=decodeUploadEnvelope(input,policy);
+  const decoded=decodeUploadEnvelope(input,policy);
+  const value={...decoded,hash:createHash('sha256').update(decoded.bytes).digest('hex')};
   if(!includeText){
     if(value.bytes.includes(0x00)||!isUtf8(value.bytes))throw new Error('input-file-not-utf8-text');
     return value;
