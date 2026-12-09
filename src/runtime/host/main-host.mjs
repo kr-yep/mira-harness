@@ -25,6 +25,7 @@ import {validateMcpServers} from '../mcp/mcp-client.ts';
 import {expandHostModels} from '../delegation/model-families.ts';
 import {validateWebToolsConfig} from '../web/web-tools.ts';
 import {validateImageFetchConfig} from '../web/image-fetch.ts';
+import {validatePermissionsConfig} from './permission-policy.ts';
 
 /** Stored conversations, uploads and routes carry a project profileHash. Matching is by project id now; new records get this fixed label. */
 const PROJECT_PROFILE_HASH='0'.repeat(64);
@@ -62,6 +63,7 @@ export async function loadMainHost(path){
   path=resolve(path);const config=await readHostJson(path);
   const webTools=validateWebToolsConfig(config.webTools);
   const imageFetch=validateImageFetchConfig(config.imageFetch);
+  const validatedPermissions=validatePermissionsConfig(config.permissions);
   const disabledProviders=validateDisabledProviders(config.disabledProviders);
   if(!providerAllowed(disabledProviders,config.grant?.provider))throw Error('main-provider-disabled-by-owner');
   if(disabledProviders&&Object.values(config.openRouterWorker?.grant?.routes??{}).some(route=>!routerModelAllowed(disabledProviders,route)))
@@ -78,6 +80,8 @@ export async function loadMainHost(path){
     seen.add(entry.id);
   }
   const directory=relative(config.directory);
+  const recoveryPath=config.recoveryFile?relative(config.recoveryFile):undefined;
+  const permissions={...validatedPermissions,protectedPaths:[path,directory,...(recoveryPath?[recoveryPath]:[])]};
   const documentEntries=entries.filter(entry=>entry.documents===true);
   if((config.documentRuntime!==undefined)!==(documentEntries.length>0)||
     (config.documentInput!==undefined)!==(documentEntries.length>0))throw Error('document-host-runtime-and-projects-required');
@@ -307,7 +311,7 @@ export async function loadMainHost(path){
       readOnly:false,
     }]);
   }
-  const options={directory,workId:config.workId,grant:config.grant,models,authorize,thinking:config.thinking,
+  const options={directory,workId:config.workId,grant:config.grant,models,authorize,thinking:config.thinking,permissions,
     ...(webTools?{webTools}:{}),
     ...(imageFetch?{imageFetch}:{}),
     ...(hostMcpServers.length?{mcpServers:hostMcpServers}:{}),
@@ -357,8 +361,7 @@ export async function loadMainHost(path){
     const scope=structuredClone(entry.scope);
     return {...options,...scope,memory:scope.memory??options.memory,...(entry.documents?{documents:entry.documents}:{}),project:{id:entry.id,profileHash:project.profileHash}};
   };
-  return {options,workspaceRoots,resolveProject,...(inputFileIntake?{inputFileIntake}:{}),projects:[...projects.values()].map(({id,title,profileHash})=>({id,title,profileHash})),
-    recoveryPath:config.recoveryFile?relative(config.recoveryFile):undefined};
+  return {options,permissions,workspaceRoots,resolveProject,...(inputFileIntake?{inputFileIntake}:{}),projects:[...projects.values()].map(({id,title,profileHash})=>({id,title,profileHash})),recoveryPath};
 }
 
 const AGENT_ROUTE_KEYS=['route','kind','executable','prefixArgs','stateDir','grant','loopChecks','maxRepairs','reviewer','endpoint'];

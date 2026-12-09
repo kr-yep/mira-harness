@@ -6,8 +6,10 @@ import type {MainService} from '../main/main-service.ts';
 import {validateImageRefs} from '../knowledge/pasted-images.ts';
 import {liveStreamHub} from './live-stream.ts';
 import {hostApprovalGate,type ApprovalDecision,type ApprovalGate} from './approval-gate.ts';
+import {isPermissionMode,type PermissionMode} from './permission-policy.ts';
 
 type Options={service:MainService;workId:string;conversationId:string;accessCode:string;accessMode?:'paired'|'private-network';port?:number;conversations?:boolean;externalOrigin?:string;localSessionFile?:string;
+  defaultPermissionMode?:PermissionMode;
   approvalGate?:ApprovalGate;
   powerStatus?:()=>{mode:string;state:string};
   /** The owner's quota reserve, drawn as a line on the quota bars. */
@@ -107,6 +109,8 @@ export function validateExternalOrigin(value:string):string{
  * HTTP connection lifetime never owns a Main run. SSE is a replayable view over durable inbox events.
  */
 export async function serveMainWeb(options:Options){
+  const {defaultPermissionMode='default'}=options;
+  if(!isPermissionMode(defaultPermissionMode))throw Error('invalid-host-permissions');
   const accessMode=options.accessMode??'paired';
   if(!['paired','private-network'].includes(accessMode))throw Error('invalid-web-access-mode');
   if(!/^[A-Za-z0-9_-]{43,128}$/.test(options.accessCode))throw Error('strong-web-access-code-required');
@@ -343,9 +347,12 @@ export async function serveMainWeb(options:Options){
       sessionFor(req);json(res,200,{id:item.id,message:item.message,revision:item.binding.revision,state:item.state,sourceCursor,
         ...(item.outcome?{answer:item.outcome.message}:{})});return;
     }
-    if(method==='GET'&&url.pathname==='/api/state'){json(res,200,{...await state(workId,conversationId),conversationsEnabled:!!options.conversations,
-      ...(options.conversations?{modes:service.inbox.modes(conversationId)}:{}),
-      trashed:options.conversations&&service.inbox.conversationTrashed(conversationId)});return;}
+    if(method==='GET'&&url.pathname==='/api/state'){
+      const view=await state(workId,conversationId),modes=options.conversations?service.inbox.modes(conversationId):undefined;
+      json(res,200,{...view,conversationsEnabled:!!options.conversations,
+        ...(modes?{modes,permissionMode:modes.permissionMode??defaultPermissionMode,defaultPermissionMode}:{}),
+        trashed:options.conversations&&service.inbox.conversationTrashed(conversationId)});return;
+    }
     if(method==='GET'&&url.pathname==='/api/files'){json(res,200,service.files(conversationId));return;}
     if(method==='GET'&&url.pathname==='/api/files/preview'){
       const uploadId=url.searchParams.get('uploadId')??'',sha256=url.searchParams.get('sha256')??'',revision=Number(url.searchParams.get('revision'));
@@ -478,12 +485,13 @@ export async function serveMainWeb(options:Options){
       case '/api/conversations/modes':{
         if(!options.conversations)throw new HttpError(404,'conversations-disabled');
         const keys=Object.keys(input);
-        if(keys.some(k=>!['conversationId','privacy','discussion'].includes(k))||typeof input.conversationId!=='string'||keys.length<2||
-          (input.privacy!==undefined&&typeof input.privacy!=='boolean')||(input.discussion!==undefined&&typeof input.discussion!=='boolean'))
+        if(keys.some(k=>!['conversationId','privacy','discussion','permissionMode'].includes(k))||typeof input.conversationId!=='string'||keys.length<2||
+          (input.privacy!==undefined&&typeof input.privacy!=='boolean')||(input.discussion!==undefined&&typeof input.discussion!=='boolean')||
+          (input.permissionMode!==undefined&&!isPermissionMode(input.permissionMode)))
           throw new HttpError(400,'invalid-conversation-modes');
         if(input.conversationId!==conversationId)throw new HttpError(400,'invalid-conversation-modes');
-        json(res,200,service.inbox.setConversationModes(input.conversationId,{...(input.privacy!==undefined?{privacy:input.privacy}:{}),
-          ...(input.discussion!==undefined?{discussion:input.discussion}:{})}));return;
+        json(res,200,service.inbox.setConversationModes(input.conversationId,{privacy:input.privacy,
+          discussion:input.discussion,permissionMode:input.permissionMode}));return;
       }
       case '/api/conversations/rename':{
         if(!options.conversations)throw new HttpError(404,'conversations-disabled');

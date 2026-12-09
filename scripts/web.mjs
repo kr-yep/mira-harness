@@ -82,6 +82,7 @@ export async function runWebCli(args=process.argv.slice(2)){
     const recovery=await session.service.recover();
     if(stopping)return;
     web=await serveMainWeb({...session,externalOrigin,localSessionFile:externalOrigin?undefined:path+'.local-sessions.json',
+      defaultPermissionMode:host.permissions?.defaultMode,
       powerStatus:power.status,accessCode:access.code,accessMode,reservePercent:hostReserve(values.get('--config')),
       setReservePercent:percent=>saveHostReserve(values.get('--config'),values.get('--model-profile'),percent,session.quotaReserve),
       ...(values.has('--model-profile')?{mainRoutes:webMainRoutes(values.get('--model-profile'),{mode:externalOrigin?'remote':'local',

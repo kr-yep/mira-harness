@@ -803,29 +803,54 @@ function waited(since,now=Date.now()){
   const m=Math.floor(s/60),r=s%60;return `（已 ${m?`${m} 分${r?` ${r} 秒`:''}`:`${s} 秒`}）`;
 }
 let modesBusy=false,savedModes=null,modesEpoch=0;
+const PERMISSION_MODE_LABELS={plan:'唯讀規劃',default:'標準','full-auto':'全自動'};
 const MODE_SAID={
   privacy:['隱私模式關了：交給雲端模型時，可以帶上完整的前因後果。','隱私模式開了：交給雲端模型時只帶需要的部分，名字和個資會換成代號。'],
-  discussion:['討論模式關了：不會請三家模型一起討論。','討論模式開了：遇到值得的問題，Mira 會請三家模型各自回答，再依證據選一個。']};
+  discussion:['討論模式關了：不會請三家模型一起討論。','討論模式開了：遇到值得的問題，Mira 會請三家模型各自回答，再依證據選一個。'],
+  permissionMode:{
+    plan:'已切換為唯讀規劃模式。只允許讀取核准範圍內的檔案，禁止改檔與執行指令。',
+    default:'已切換為標準模式。版控內改檔與一般測試可直接執行，需要確認的操作會顯示確認卡。',
+    'full-auto':'已切換為全自動模式。多數操作可直接執行，高風險操作仍會封鎖。'
+  }};
 function renderModes(state,issued=0){
   const group=$('conversation-modes');let m=state?.modes;group.hidden=!m||!state?.conversationId;if(group.hidden)return;
   // Only a poll sent after the save may replace the saved value (it confirms it, or another device changed it since).
   if(savedModes&&savedModes.conversationId===state.conversationId){
-    if(issued>savedModes.epoch)savedModes=null;else m=savedModes;}
-  if(!modesBusy){$('mode-privacy').checked=m.privacy===true;$('mode-discussion').checked=m.discussion===true;}
+    if(issued>=savedModes.epoch)savedModes=null;else m=state.modes=savedModes.modes;}
+  if(modesBusy)return;
+  $('mode-privacy').checked=m.privacy===true;$('mode-discussion').checked=m.discussion===true;
+  const select=$('mode-permission'),mainIsLocal=(state?.resources?.main?.provider??current?.resources?.main?.provider)==='local-openai';
+  const rawMode=m.permissionMode??state?.permissionMode??state?.defaultPermissionMode??'default';
+  if(select.dataset.localMain!==String(mainIsLocal)){
+    select.dataset.localMain=String(mainIsLocal);
+    select.title=mainIsLocal?'本機主模型最高只能使用「標準」模式，「全自動」已停用。':'切換這段對話的權限模式';
+    select.replaceChildren(...Object.entries(PERMISSION_MODE_LABELS).map(([value,label])=>{
+      const option=document.createElement('option');option.value=value;
+      option.disabled=mainIsLocal&&value==='full-auto';option.textContent=option.disabled?'全自動（本機停用）':label;
+      return option;
+    }));
+  }
+  select.value=mainIsLocal&&rawMode==='full-auto'?'default':rawMode;
 }
 async function saveModes(key){
   if(!current?.conversationId||modesBusy)return;modesBusy=true;
+  const conversationId=current.conversationId,select=$('mode-permission');select.disabled=true;
+  if(key==='permissionMode')error('');
   const box=$(key==='privacy'?'mode-privacy':'mode-discussion');
-  const epoch=++modesEpoch;
-  try{const saved=await api('conversations/modes',{conversationId:current.conversationId,[key]:box.checked});
-    savedModes={conversationId:saved.conversationId,privacy:saved.privacy,discussion:saved.discussion,epoch};
-    if(current?.conversationId===saved.conversationId)current.modes={privacy:saved.privacy,discussion:saved.discussion};
+  try{const saved=await api('conversations/modes',{conversationId,[key]:key==='permissionMode'?select.value:box.checked});
+    if(current?.conversationId!==saved.conversationId)return;
+    const modes={...current.modes};
+    for(const field of ['privacy','discussion','permissionMode'])if(saved[field]!==undefined)modes[field]=saved[field];
+    current.modes=modes;
+    if(saved.permissionMode!==undefined)current.permissionMode=saved.permissionMode;
+    savedModes={conversationId,modes,epoch:++modesEpoch};
     // Phones show no hover text, so the switch says in words what it just did.
-    notice(MODE_SAID[key][saved[key]?1:0]);}
-  catch(e){error('模式沒有存成功，已還原。');}
-  finally{modesBusy=false;renderModes(current);}
+    notice(MODE_SAID[key][key==='permissionMode'?modes.permissionMode:Number(modes[key]===true)]);}
+  catch(e){if(current?.conversationId===conversationId)error('模式沒有存成功，已還原。');}
+  finally{modesBusy=false;select.disabled=false;renderModes(current);}
 }
 $('mode-privacy').onchange=()=>void saveModes('privacy');$('mode-discussion').onchange=()=>void saveModes('discussion');
+$('mode-permission').onchange=()=>void saveModes('permissionMode');
 function renderRoutedContext(context){
   const region=$('routed-context');region.replaceChildren();region.hidden=!context;if(!context)return;
   region.append(node('h2','轉交時帶入的前文'));
@@ -944,7 +969,7 @@ $('work-details').addEventListener('keydown',event=>{if(event.key==='Escape'&&$(
 const readState=coalescedRead(readContext,refreshOnce);
 function refresh(){if(!csrf||!current)return Promise.resolve();return readState();}
 async function refreshOnce(owns){
-  const issued=modesEpoch+1;
+  const issued=modesEpoch;
   const state=await api('state',undefined,false,owns);if(!owns())return;current=state;inputFiles.update(state.inputFiles);renderResources(state.resources,state);renderApprovals(state.pendingApprovals);renderLiveDispatch(state.liveDispatches,state.workers);renderLiveSteps(state.liveSteps);renderModes(state,issued);
   observeSearchSource(state.sourceCursor);
   const settled=state.inputs.filter(item=>!['queued','running'].includes(item.state)).length;
@@ -977,7 +1002,7 @@ async function refreshOnce(owns){
   $('resume').hidden=!state.paused;$('connection').textContent='已連線';void loadOutputs();return state;
 }
 async function connected(){
-  const epoch=sessionEpoch,issued=modesEpoch+1;let state;
+  const epoch=sessionEpoch,issued=modesEpoch;let state;
   try{state=await api('state');}catch(e){if(e.code!=='conversation-not-found'||!selectedConversation)throw e;
     selectedConversation='';localStorage.removeItem('mira-conversation');state=await api('state');}
   if(epoch!==sessionEpoch)return;current=state;renderResources(state.resources,state);renderApprovals(state.pendingApprovals);renderLiveDispatch(state.liveDispatches,state.workers);renderLiveSteps(state.liveSteps);renderModes(state,issued);renderRoutedContext(state.routedContext);storageKey='mira-pending:'+state.workId;

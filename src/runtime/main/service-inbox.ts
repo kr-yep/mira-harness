@@ -4,6 +4,7 @@ import { hostname } from 'node:os';
 import type { Binding } from './work-authority.ts';
 import type { MainOutcome } from './main.ts';
 import { validateImageRefs, type PastedImageRef } from '../knowledge/pasted-images.ts';
+import { isPermissionMode, type PermissionMode } from '../host/permission-policy.ts';
 
 export type InboxInput = { conversationId:string; clientRequestId:string; binding:Binding; message:string;attachments?:readonly InboxAttachmentSelection[];
   images?:readonly PastedImageRef[];
@@ -225,7 +226,7 @@ export class ServiceInbox {
         CREATE TABLE IF NOT EXISTS conversation_trash(conversationId TEXT PRIMARY KEY,at INTEGER NOT NULL);
         CREATE TABLE IF NOT EXISTS conversation_pins(conversationId TEXT PRIMARY KEY,at INTEGER NOT NULL);
         CREATE TABLE IF NOT EXISTS conversation_labels(conversationId TEXT PRIMARY KEY,title TEXT NOT NULL,topic TEXT NOT NULL,at INTEGER NOT NULL);
-        CREATE TABLE IF NOT EXISTS conversation_modes(conversationId TEXT PRIMARY KEY,privacy INTEGER NOT NULL,discussion INTEGER NOT NULL,at INTEGER NOT NULL);
+        CREATE TABLE IF NOT EXISTS conversation_modes(conversationId TEXT PRIMARY KEY,privacy INTEGER NOT NULL,discussion INTEGER NOT NULL,at INTEGER NOT NULL,permissionMode TEXT);
         CREATE INDEX IF NOT EXISTS inbox_conversation_requests ON inbox_requests(conversationId,sequence);
         CREATE TABLE IF NOT EXISTS conversation_projects(conversationId TEXT PRIMARY KEY,projectId TEXT NOT NULL,profileHash TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS inbox_file_drafts(id TEXT PRIMARY KEY,conversationId TEXT NOT NULL,clientUploadId TEXT NOT NULL,
@@ -242,6 +243,8 @@ export class ServiceInbox {
       const columns=this.db.prepare('PRAGMA table_info(inbox_requests)').all().map(row=>row.name);
       if(!columns.includes('route'))this.db.exec('ALTER TABLE inbox_requests ADD COLUMN route TEXT');
       if(!columns.includes('routedFrom'))this.db.exec('ALTER TABLE inbox_requests ADD COLUMN routedFrom TEXT');
+      if(!this.db.prepare('PRAGMA table_info(conversation_modes)').all().some(row=>row.name==='permissionMode'))
+        this.db.exec('ALTER TABLE conversation_modes ADD COLUMN permissionMode TEXT');
       this.db.exec(`CREATE UNIQUE INDEX IF NOT EXISTS one_project_route_child ON inbox_requests(routedFrom) WHERE routedFrom IS NOT NULL;
         PRAGMA user_version=7; COMMIT;`);
     }catch(error){if(this.db.isTransaction)this.db.exec('ROLLBACK');this.db.close();throw error;}
@@ -499,7 +502,7 @@ export class ServiceInbox {
       if(project)this.db.prepare('INSERT INTO conversation_projects VALUES (?,?,?)').run(id,project.id,project.profileHash);
       this.db.prepare('INSERT INTO conversation_creations VALUES (?,?)').run(requestId,id);
       const latest=this.db.prepare('SELECT privacy,discussion FROM conversation_modes ORDER BY at DESC,rowid DESC LIMIT 1').get();
-      if(latest)this.db.prepare('INSERT INTO conversation_modes VALUES (?,?,?,?)').run(id,Number(latest.privacy),Number(latest.discussion),Date.now());
+      if(latest)this.db.prepare('INSERT INTO conversation_modes(conversationId,privacy,discussion,at) VALUES (?,?,?,?)').run(id,Number(latest.privacy),Number(latest.discussion),Date.now());
       return this.conversation(id);
     });
   }
@@ -555,7 +558,7 @@ export class ServiceInbox {
       const modes=this.modes(sourceConversationId);
       // Keep the source row's time: copying an old choice must not make it the latest one new conversations inherit.
       const sourceAt=this.db.prepare('SELECT at FROM conversation_modes WHERE conversationId=?').get(sourceConversationId);
-      if(sourceAt)this.db.prepare('INSERT INTO conversation_modes VALUES (?,?,?,?)').run(id,Number(modes.privacy),Number(modes.discussion),Number(sourceAt.at));
+      if(sourceAt)this.db.prepare('INSERT INTO conversation_modes(conversationId,privacy,discussion,at) VALUES (?,?,?,?)').run(id,Number(modes.privacy),Number(modes.discussion),Number(sourceAt.at));
       return this.branch(id)!;
     });
   }
@@ -678,22 +681,29 @@ export class ServiceInbox {
     });
   }
   /** Owner switches (owner 2026-11-26). A conversation without a saved choice has both off. */
-  modes(conversationId:string):{privacy:boolean;discussion:boolean}{
-    identifier(conversationId);const row=this.db.prepare('SELECT privacy,discussion FROM conversation_modes WHERE conversationId=?').get(conversationId);
-    return {privacy:row?Number(row.privacy)===1:false,discussion:row?Number(row.discussion)===1:false};
+  modes(conversationId:string):{privacy:boolean;discussion:boolean;permissionMode?:PermissionMode}{
+    identifier(conversationId);const row=this.db.prepare('SELECT privacy,discussion,permissionMode FROM conversation_modes WHERE conversationId=?').get(conversationId);
+    return {privacy:Number(row?.privacy)===1,discussion:Number(row?.discussion)===1,
+      ...(isPermissionMode(row?.permissionMode)?{permissionMode:row.permissionMode}:{})};
   }
   modesForWork(workId:string){return this.modes(this.conversationForWork(workId).id);}
-  setConversationModes(id:string,modes:{privacy?:boolean;discussion?:boolean}){
-    if(!modes||typeof modes!=='object'||Object.keys(modes).some(k=>k!=='privacy'&&k!=='discussion')||
-      (modes.privacy===undefined&&modes.discussion===undefined)||
-      (modes.privacy!==undefined&&typeof modes.privacy!=='boolean')||(modes.discussion!==undefined&&typeof modes.discussion!=='boolean'))
+  setConversationModes(id:string,modes:{privacy?:boolean;discussion?:boolean;permissionMode?:PermissionMode}){
+    if(!modes||typeof modes!=='object'||Object.getPrototypeOf(modes)!==Object.prototype||
+      Object.keys(modes).some(k=>!['privacy','discussion','permissionMode'].includes(k))||
+      (modes.privacy===undefined&&modes.discussion===undefined&&modes.permissionMode===undefined)||
+      (modes.privacy!==undefined&&typeof modes.privacy!=='boolean')||(modes.discussion!==undefined&&typeof modes.discussion!=='boolean')||
+      (modes.permissionMode!==undefined&&!isPermissionMode(modes.permissionMode)))
       throw Error('invalid-conversation-modes');
     return this.transaction(()=>{this.conversation(id);const current=this.modes(id);
-      const next={privacy:modes.privacy??current.privacy,discussion:modes.discussion??current.discussion};
-      // Strictly after every stored choice: the latest switch is what new conversations inherit, even within one millisecond.
-      const last=Number(this.db.prepare('SELECT max(at) at FROM conversation_modes').get()?.at??0);
-      this.db.prepare('INSERT INTO conversation_modes VALUES (?,?,?,?) ON CONFLICT(conversationId) DO UPDATE SET privacy=excluded.privacy,discussion=excluded.discussion,at=excluded.at')
-        .run(id,Number(next.privacy),Number(next.discussion),Math.max(Date.now(),last+1));
+      const next={privacy:modes.privacy??current.privacy,discussion:modes.discussion??current.discussion,
+        permissionMode:modes.permissionMode??current.permissionMode};
+      // Only privacy and discussion are inherited by new conversations. Keep their ordering on permission-only updates.
+      const at=modes.privacy!==undefined||modes.discussion!==undefined
+        ?Math.max(Date.now(),Number(this.db.prepare('SELECT max(at) at FROM conversation_modes').get()?.at??0)+1):0;
+      this.db.prepare(`INSERT INTO conversation_modes(conversationId,privacy,discussion,at,permissionMode) VALUES (?,?,?,?,?)
+        ON CONFLICT(conversationId) DO UPDATE SET privacy=excluded.privacy,discussion=excluded.discussion,
+        at=CASE WHEN excluded.at=0 THEN conversation_modes.at ELSE excluded.at END,permissionMode=excluded.permissionMode`)
+        .run(id,Number(next.privacy),Number(next.discussion),at,next.permissionMode??null);
       return {conversationId:id,...this.modes(id)};
     });
   }
@@ -896,8 +906,9 @@ export class ServiceInbox {
     this.db.prepare('INSERT INTO conversation_projects VALUES (?,?,?)').run(id,project.id,project.profileHash);
     // The routed request is the same owner request: it keeps the source conversation's switches (and their time, so the
     // copy does not become the latest choice new conversations inherit).
-    const sourceModes=this.db.prepare('SELECT privacy,discussion,at FROM conversation_modes WHERE conversationId=?').get(row.conversationId);
-    if(sourceModes)this.db.prepare('INSERT INTO conversation_modes VALUES (?,?,?,?)').run(id,Number(sourceModes.privacy),Number(sourceModes.discussion),Number(sourceModes.at));
+    const sourceModes=this.db.prepare('SELECT privacy,discussion,at,permissionMode FROM conversation_modes WHERE conversationId=?').get(row.conversationId);
+    if(sourceModes)this.db.prepare('INSERT INTO conversation_modes(conversationId,privacy,discussion,at,permissionMode) VALUES (?,?,?,?,?)')
+      .run(id,Number(sourceModes.privacy),Number(sourceModes.discussion),Number(sourceModes.at),sourceModes.permissionMode??null);
     this.db.prepare("INSERT INTO inbox_requests(id,conversationId,clientRequestId,workId,revision,message,state,routedFrom) VALUES (?,?,?,?,1,?,'queued',?)")
       .run(targetId,id,'route-'+row.id,workId,row.message,row.id);
     const route:ProjectRoute={conversationId:id,requestId:targetId,project:{...project},...(contextId?{contextId}:{})};
