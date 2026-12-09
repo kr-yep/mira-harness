@@ -588,6 +588,7 @@ export class MainService {
   }
   refreshProviderUsage(workId:string){return this.inspect(workId,main=>main.refreshProviderUsage());}
   outputRead(workId:string,publicationId:string,fileId:string){return this.inspect(workId,main=>main.outputRead(publicationId,fileId));}
+  workspaceImage(workId:string,relPath:string){return this.inspect(workId,main=>main.workspaceImage(relPath));}
   memoryReminders(workId:string){return this.inspect(workId,main=>main.memoryReminders());}
   miraSelf(workId:string){return this.inspect(workId,main=>main.miraSelf());}
   latestDiary(workId:string){return this.inspect(workId,main=>main.latestDiary());}

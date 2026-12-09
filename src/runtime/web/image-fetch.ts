@@ -45,6 +45,8 @@ const MIME_TO_EXTS:Record<string,readonly string[]>={
   'image/gif':['.gif'],
 };
 const ALLOWED_EXTS=new Set(Object.values(MIME_TO_EXTS).flat());
+const EXT_TO_MIME=Object.fromEntries(Object.entries(MIME_TO_EXTS).flatMap(([mime,exts])=>exts.map(ext=>[ext,mime])));
+export function imageMimeForExtension(ext:string):string|undefined{return EXT_TO_MIME[ext.toLowerCase()];}
 
 const object=(value:unknown):value is Record<string,unknown>=>!!value&&typeof value==='object'&&!Array.isArray(value);
 const pathKey=(value:string)=>process.platform==='win32'?value.toLowerCase():value;
@@ -90,7 +92,7 @@ function normalizeImageMime(header:string|undefined):string{
   return raw==='image/jpg'?'image/jpeg':raw;
 }
 
-function matchesMagicBytes(buffer:Buffer,mime:string):boolean{
+export function matchesMagicBytes(buffer:Buffer,mime:string):boolean{
   if(mime==='image/png'){
     return buffer.length>=8&&buffer[0]===0x89&&buffer[1]===0x50&&buffer[2]===0x4e&&buffer[3]===0x47&&
       buffer[4]===0x0d&&buffer[5]===0x0a&&buffer[6]===0x1a&&buffer[7]===0x0a;

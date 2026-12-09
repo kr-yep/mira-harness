@@ -9,6 +9,7 @@ import {validateWriteHooks,matchingWriteHooks,type WriteHookProfile} from './wri
 import {runCheck,adaptiveCheckDeadline,CHECK_TIMEOUT_CEILING_MS,type CheckProfile,type CheckResult} from './verification-process.ts';
 import {MainJournal,digest} from '../main/main-journal.ts';
 import type {WorkAuthority,Binding} from '../main/work-authority.ts';
+import {validateImageFilename,matchesMagicBytes,imageMimeForExtension} from '../web/image-fetch.ts';
 
 export type WorkspaceFilePolicy={readableRoots:string[];writableRoots:string[];allowedExtensions:string[];excludedPaths:string[];maxFiles:number};
 export type WorkspaceScope={root:string;files:string[];writablePaths:string[];
@@ -455,6 +456,48 @@ export class WorkspaceFiles {
     if(bytes===null||artifactBytesHash(bytes)!==item.sha256)throw Error('output-file-changed');
     return {bytes,sha256:String(item.sha256),publicationId:recordId,fileId,revision:Number(item.revision),name:String(item.name),byteLength:bytes.length,
       ...(item.mimeType?{mimeType:'image/png' as const}:{})};
+  }
+  readWorkspaceImage(relPath:string):{bytes:Buffer;mimeType:string;name:string;byteLength:number}{
+    this.authority.assertCurrent(this.binding);
+    if(typeof relPath!=='string')throw Error('workspace-image-invalid');
+    const normalized=relPath.startsWith('./')?relPath.slice(2):relPath;
+    const match=/^documents\/images\/([^/\\]+)$/.exec(normalized);
+    if(!match)throw Error('workspace-image-invalid');
+    let filename:string,ext:string;
+    try{({filename,ext}=validateImageFilename(match[1]!));}catch{throw Error('workspace-image-invalid');}
+    if(this.isPrivate(resolve(this.scope.root,normalized)))throw Error('workspace-image-invalid');
+    const realRoot=realpathSync(resolve(this.scope.root));
+    let cur=realRoot;
+    for(const seg of ['documents','images']){
+      cur=join(cur,seg);
+      let st;try{st=lstatSync(cur);}catch(error){if((error as NodeJS.ErrnoException).code==='ENOENT')throw Error('workspace-image-not-found');throw error;}
+      if(st.isSymbolicLink()||!st.isDirectory())throw Error('workspace-image-invalid');
+    }
+    const target=join(cur,filename);
+    let targetStat;
+    try{targetStat=lstatSync(target);}catch(error){if((error as NodeJS.ErrnoException).code==='ENOENT')throw Error('workspace-image-not-found');throw error;}
+    if(targetStat.isSymbolicLink()||!targetStat.isFile()||targetStat.nlink!==1)throw Error('workspace-image-invalid');
+    const realTarget=realpathSync(target);
+    if(!pathKey(realTarget).startsWith(pathKey(realRoot)+sep))throw Error('workspace-image-invalid');
+    const maxBytes=20*1024*1024;
+    const fd=openSync(realTarget,'r');
+    let bytes:Buffer;
+    try{
+      const st=fstatSync(fd);
+      if(!st.isFile()||st.nlink!==1||st.dev!==targetStat.dev||st.ino!==targetStat.ino||st.size<=0||st.size>maxBytes)
+        throw Error('workspace-image-invalid');
+      bytes=Buffer.alloc(st.size);
+      let offset=0;
+      while(offset<st.size){
+        const n=readSync(fd,bytes,offset,st.size-offset,offset);
+        if(n<=0)break;
+        offset+=n;
+      }
+      bytes=bytes.subarray(0,offset);
+    }finally{closeSync(fd);}
+    const mimeType=imageMimeForExtension(ext);
+    if(!bytes.length||!mimeType||!matchesMagicBytes(bytes,mimeType))throw Error('workspace-image-invalid');
+    return {bytes,mimeType,name:filename,byteLength:bytes.length};
   }
   private verifiedBackupRoot(create:boolean):string{
     const raw=resolve(this.backupDirectory);

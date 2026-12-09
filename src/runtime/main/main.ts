@@ -1954,6 +1954,8 @@ export async function openMain(options: MainOptions) {
       restoreWorkspaceFile:(writeId:string,filePath:string,expectedCurrentHash?:string|null)=>{authority.assertCurrent(binding);assertPolicy();if(!workspace)throw Error('workspace-disabled');return workspace.restoreBackup(writeId,filePath,historyValid,expectedCurrentHash);},
       outputRead:(publicationId:string,fileId:string)=>{authority.assertCurrent(binding);assertPolicy();
         if(!workspace)throw Error('output-files-disabled');return workspace.readOutputFile(publicationId,fileId,oldPublications(),historyValid);},
+      workspaceImage:(relPath:string)=>{authority.assertCurrent(binding);assertPolicy();
+        if(!workspace)throw Error('workspace-image-not-found');return workspace.readWorkspaceImage(relPath);},
       refreshProviderUsage:async()=>{authority.assertCurrent(binding);assertPolicy();return options.providerUsage?options.providerUsage.refresh():{enabled:false};},
       status() {
         const requestId=journal.get<string>(activeKey);

@@ -1,5 +1,5 @@
 // Marked supplies syntax tokens only. No generated HTML is inserted into the page.
-export function createMarkdownRenderer(Lexer){
+export function createMarkdownRenderer(Lexer,options={}){
   return function renderMarkdown(container,source,doc=container.ownerDocument??document){
     const element=(tag,text)=>{const n=doc.createElement(tag);if(text!==undefined)n.textContent=text;return n;};
     const literal=text=>element('span',text??'');
@@ -14,8 +14,31 @@ export function createMarkdownRenderer(Lexer){
       if(typeof href!=='string'||!/^https?:\/\//i.test(href)||/[\u0000-\u0020\u007f]/.test(href))return;
       try{const url=new URL(href);if(url.username||url.password)return;return url.href;}catch{return;}
     }
+    function safeWorkspaceImagePath(href){
+      if(typeof href!=='string'||/[\u0000-\u0020\u007f\\:?#]/.test(href))return;
+      let decoded;
+      try{decoded=decodeURIComponent(href);}catch{return;}
+      const normalized=decoded.startsWith('./')?decoded.slice(2):decoded;
+      const match=/^documents\/images\/([^/]+)$/.exec(normalized);
+      if(!match)return;
+      const name=match[1];
+      if(!name||name.startsWith('.')||name.endsWith('.')||name.includes('..')||!/\.(?:png|jpe?g|webp|gif)$/i.test(name))return;
+      return normalized;
+    }
     function link(token,image=false){
-      const href=safeLink(decode(token.href));
+      const rawHref=decode(token.href);
+      if(image&&typeof options.resolveWorkspaceImage==='function'){
+        const imagePath=safeWorkspaceImagePath(rawHref);
+        const src=imagePath?options.resolveWorkspaceImage(imagePath):undefined;
+        if(typeof src==='string'&&src.startsWith('/api/workspace-image?')){
+          const node=element('a');node.className='markdown-image-link';
+          node.setAttribute('href',src);node.setAttribute('target','_blank');node.setAttribute('rel','noopener noreferrer');
+          const img=element('img');img.className='markdown-image';
+          img.setAttribute('src',src);img.setAttribute('alt',decode(token.text||imagePath));img.setAttribute('loading','lazy');
+          node.append(img);return node;
+        }
+      }
+      const href=safeLink(rawHref);
       const node=element(href?'a':'span');
       if(href){node.setAttribute('href',href);node.setAttribute('target','_blank');node.setAttribute('rel','noopener noreferrer');node.setAttribute('title',href);}
       if(image)node.textContent='圖片：'+decode(token.text||token.href);

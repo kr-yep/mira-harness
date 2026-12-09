@@ -1,14 +1,19 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {randomBytes} from 'node:crypto';
 import {EventEmitter} from 'node:events';
 import {existsSync,mkdirSync,mkdtempSync,readFileSync,rmSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join,resolve} from 'node:path';
 import {PassThrough} from 'node:stream';
+import {createModels,fauxProvider} from '@earendil-works/pi-ai';
 import {fetchImageToWorkspace,validateImageFetchConfig,validateImageFilename} from '../src/runtime/web/image-fetch.ts';
 import {handleImageFetchMcpRequest,parseImageFetchCliArgs} from '../scripts/image-fetch-mcp.mjs';
 import {LocalMcpClient} from '../src/runtime/mcp/mcp-client.ts';
 import {loadMainHost} from '../src/runtime/host/main-host.mjs';
+import {openMain} from '../src/runtime/main/main.ts';
+import {MainService} from '../src/runtime/main/main-service.ts';
+import {serveMainWeb} from '../src/runtime/host/web-service.ts';
 
 const PNG_BYTES=Buffer.from([0x89,0x50,0x4e,0x47,0x0d,0x0a,0x1a,0x0a,0x00,0x00,0x00,0x0d]);
 const JPEG_BYTES=Buffer.from([0xff,0xd8,0xff,0xe0,0x00,0x10]);
@@ -270,4 +275,64 @@ test('loadMainHost registers host-generated image_fetch MCP server and rejects n
   await loaded.options.providerUsage?.close?.();
   writeFileSync(cfgPath,JSON.stringify({...baseConfig,imageFetch:{enabled:true,allowedDomains:['upload.wikimedia.org'],outputDir:'inbox/images'}}));
   await assert.rejects(loadMainHost(cfgPath),/image-fetch-output-dir-not-writable/);
+});
+
+test('GET /api/workspace-image serves verified workspace images behind session auth and rejects invalid paths or forged bytes',async t=>{
+  const dir=mkdtempSync(join(tmpdir(),'mira-web-img-'));
+  const ws=join(dir,'ws');
+  mkdirSync(join(ws,'documents','images'),{recursive:true});
+  writeFileSync(join(ws,'documents','notes.md'),'hello\n');
+  writeFileSync(join(ws,'documents','images','demo.png'),PNG_BYTES);
+  writeFileSync(join(ws,'documents','images','forged.png'),Buffer.from('not-a-png'));
+
+  const accessCode=randomBytes(32).toString('base64url');
+  const faux=fauxProvider({api:'web-img-test',tokensPerSecond:0});
+  const models=createModels();models.setProvider(faux.provider);
+  const service=new MainService({
+    inboxFile:join(dir,'service.sqlite'),
+    openWork:()=>openMain({
+      directory:join(dir,'main'),
+      workId:'work',
+      models,
+      authorize:async()=>({apiKey:'test'}),
+      sources:[],
+      grant:{id:'main',provider:'faux',model:'faux-1',expiresAt:Date.now()+60000,maxCalls:10},
+      workspace:{
+        root:ws,
+        files:['documents/notes.md'],
+        writablePaths:['documents/notes.md'],
+        execution:'trusted-local',
+        checks:[{id:'noop',description:'noop',executable:process.execPath,args:['-e',''],timeoutMs:5000}],
+      },
+    }),
+  });
+  const web=await serveMainWeb({service,workId:'work',conversationId:'chat',accessCode,port:0});
+  t.after(async()=>{await web.close();await service.close();rmSync(dir,{recursive:true,force:true});});
+
+  const unauth=await fetch(`${web.localOrigin}/api/workspace-image?path=documents/images/demo.png`);
+  assert.equal(unauth.status,401);
+
+  const login=await fetch(`${web.localOrigin}/api/login`,{
+    method:'POST',
+    headers:{Origin:web.origin,'Content-Type':'application/json'},
+    body:JSON.stringify({code:accessCode}),
+  });
+  assert.equal(login.status,200);
+  const cookie=login.headers.get('set-cookie').split(';')[0];
+
+  const ok=await fetch(`${web.localOrigin}/api/workspace-image?path=${encodeURIComponent('documents/images/demo.png')}`,{headers:{Cookie:cookie}});
+  assert.equal(ok.status,200);
+  assert.equal(ok.headers.get('content-type'),'image/png');
+  assert.equal(ok.headers.get('x-content-type-options'),'nosniff');
+  assert.deepEqual(Buffer.from(await ok.arrayBuffer()),PNG_BYTES);
+
+  for(const [badPath,expectedStatus] of [
+    ['../escape.png',400],
+    ['documents/notes.md',400],
+    ['documents/images/forged.png',400],
+    ['documents/images/missing.png',404],
+  ]){
+    const res=await fetch(`${web.localOrigin}/api/workspace-image?path=${encodeURIComponent(badPath)}`,{headers:{Cookie:cookie}});
+    assert.equal(res.status,expectedStatus,badPath);
+  }
 });

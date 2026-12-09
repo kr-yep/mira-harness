@@ -382,6 +382,14 @@ export async function serveMainWeb(options:Options){
         'Content-Disposition':`attachment; filename="mira-output.${file.mimeType==='image/png'?'png':'txt'}"; filename*=UTF-8''${encoded}`,
         'Content-Length':file.byteLength,'X-Mira-Content-SHA256':file.sha256});res.end(file.bytes);return;
     }
+    if(method==='GET'&&url.pathname==='/api/workspace-image'){
+      const relPath=url.searchParams.get('path')??'';
+      if(!relPath||relPath.length>240)throw new HttpError(400,'invalid-workspace-image-query');
+      let image;
+      try{image=await service.workspaceImage(workId,relPath);}
+      catch(error){throw error instanceof Error&&error.message==='workspace-image-invalid'?new HttpError(400,'workspace-image-invalid'):new HttpError(404,'workspace-image-not-found');}
+      res.writeHead(200,{'Content-Type':image.mimeType,'Content-Length':image.byteLength});res.end(image.bytes);return;
+    }
     if(method==='GET'&&url.pathname==='/api/topics'){
       json(res,200,await service.topicBrowse(workId,url.searchParams.get('query')??'',memoryOffset(url.searchParams.get('offset')),url.searchParams.get('view')??undefined));return;
     }

@@ -7,7 +7,7 @@ if(typeof location!=='undefined'&&location.hash.startsWith('#launch=')){
   launchTicket=new URLSearchParams(location.hash.slice(1)).get('launch')??'';
   history.replaceState(history.state,'',location.pathname+location.search);
 }
-const renderMarkdown=createMarkdownRenderer(Lexer);
+const renderMarkdown=createMarkdownRenderer(Lexer,{resolveWorkspaceImage:path=>apiUrl('workspace-image?path='+encodeURIComponent(path))});
 const $=id=>document.getElementById(id);
 const privateNetwork=document.documentElement?.dataset.accessMode==='private-network';
 if(privateNetwork){$('logout').hidden=true;$('logout-help').textContent='這台裝置經私人網路連線，不需要配對碼，也不用登出。';}
