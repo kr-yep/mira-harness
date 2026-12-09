@@ -8,7 +8,7 @@ import {openMain} from '../src/runtime/main/main.ts';
 import {ContextMemory,recallTerms} from '../src/runtime/context/context-memory.ts';
 import {digest} from '../src/runtime/main/main-journal.ts';
 import {personaText} from '../src/runtime/main/persona.ts';
-import {personalText,retractionQuote} from '../src/runtime/context/memory-tools.ts';
+import {personalText,quoteMatchesStatement,retractionQuote} from '../src/runtime/context/memory-tools.ts';
 
 const call=(name,args)=>fauxAssistantMessage(fauxToolCall(name,args),{stopReason:'toolUse'});
 const say=text=>fauxAssistantMessage(text,{stopReason:'stop'});
@@ -45,6 +45,56 @@ const seed=(f,id,title,statement,capturedAt)=>{
   f.store.write('seed-'+id,{id,expectedVersion:0,scope:'user:owner',kind:'fact',title,statement,conditions:'一般對話',topics:[],
     origin:'user-statement',status:'active',dataClass:'private',source:{kind:'user-message',ref:'input:seed',hash:digest(statement),quote:statement},reason:'seed'},f.memory);
 };
+
+test('personal brief keeps standing preferences and policies ahead of newer records within its UTF-8 budget',t=>{
+  const {memory,store}=setup(t),realNow=Date.now;
+  let capturedAt=Date.UTC(2026,10,1);
+  const write=(id,kind,statement)=>store.write('seed-'+id,{id,expectedVersion:0,scope:'user:owner',kind,title:'測試',statement,
+    conditions:'一般對話',topics:[],origin:'user-statement',status:'active',dataClass:'private',
+    source:{kind:'user-message',ref:'input:seed',hash:digest(statement),quote:statement},reason:'seed'},memory);
+  const bytes=items=>Buffer.byteLength(JSON.stringify(items));
+  try{
+    Date.now=()=>capturedAt++;
+    write('preference','preference','使用臺灣繁體中文'.repeat(6));
+    write('policy','policy','保留原始資料來源'.repeat(6));
+    write('first-fact','fact','專題會議在週三');
+    const spareBudget=640,brief=store.brief(memory,spareBudget);
+    assert.deepEqual(brief.map(({id,layer})=>[id,layer]),[['policy','core'],['preference','core'],['first-fact','recent']]);
+    assert.ok(bytes(brief.slice(0,2))>Math.floor(spareBudget*0.6));
+    assert.ok(bytes(brief)<=spareBudget);
+
+    for(let i=0;i<24;i++)write('new-fact-'+i,'fact','今天更新專題進度');
+    const busyBudget=900,busy=store.brief(memory,busyBudget);
+    assert.deepEqual(busy.slice(0,2).map(({id,layer})=>[id,layer]),[['policy','core'],['preference','core']]);
+    assert.equal(busy[2].id,'new-fact-23');
+    assert.ok(busy.slice(2).every(({layer})=>layer==='recent'));
+    assert.ok(!busy.some(({id})=>id==='first-fact'));
+    assert.ok(bytes(busy)<=busyBudget);
+  }finally{Date.now=realNow;}
+});
+
+test('personal remember rejects a meta-quote as owner words and saves the inferred summary under Mira',async t=>{
+  const f=setup(t),quote='????航閬釣???嗥?閮剖?鈭?',statement='?思??之??銝?亙?典???';
+  const note={id:'summary',expectedVersion:0,scope:'user:owner',kind:'decision',title:'工作摘要',statement,
+    conditions:'後續專題',topics:[],origin:'user-statement',evidence:'current-request',quote,reason:'保留先前的決定'};
+  const translation={...note,id:'language',kind:'preference',title:'回覆語言',quote:'Use Traditional Chinese',statement:'雿輻蝜?銝剜?'};
+  assert.equal(quoteMatchesStatement(quote,statement),false);
+  assert.equal(quoteMatchesStatement('把剛剛討論的內容記一下','專題使用三組實驗'),false);
+  assert.equal(quoteMatchesStatement(translation.quote,'使用繁體中文'),true);
+  const r=await f.open([call('remember',note),c=>{
+    assert.match(JSON.stringify(c.messages.at(-1)),/memory-user-statement-quote-mismatch/);
+    assert.deepEqual(f.store.snapshot(f.memory).entries,[]);
+    return call('remember',{...note,origin:'assistant-inference'});
+  },c=>{assert.equal(last(c).status,'active');return say('好。');},
+  call('remember',translation),c=>{assert.equal(last(c).status,'active');return say('好。');}]);
+  assert.equal((await r.main.run('summary',quote)).state,'answered');
+  const summary=f.store.get('summary',f.memory);
+  assert.equal(summary.statement,statement);
+  assert.equal(summary.status,'active');
+  assert.equal(f.store.brief(f.memory)[0].by,'Mira 記的');
+  assert.equal((await r.main.run('language',translation.quote)).state,'answered');
+  assert.equal(f.store.get('language',f.memory).statement,translation.quote);
+});
 
 test('a plain final reply with no tool call is delivered as the answer itself',async t=>{
   const f=setup(t),r=await f.open([say('\n\n嗨，我是 Mira。要聊聊，還是有事要一起弄？')]);

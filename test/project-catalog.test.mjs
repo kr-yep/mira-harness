@@ -129,3 +129,91 @@ test('removing a project does not silently rebind unopened saved conversations',
   await assert.rejects(host.service.status(chat.workId),/conversation-project-not-configured/);
   assert.equal(existsSync(join(f.root,'state','main.sqlite')),false);
 });
+
+test('service history crosses projects sharing personal memory and redacts withdrawn sources on reopen',async t=>{
+  const f=fixture(t),faux=fauxProvider({api:'personal-project-history',tokensPerSecond:0}),models=createModels();
+  models.setProvider(faux.provider);
+  f.config.grant.maxCalls=40;
+  f.config.memory={file:'memory.sqlite',scopes:['user:owner'],dataClasses:['private'],personal:true};
+  delete f.config.projects[0].memory;
+  f.config.projects[1].memory.personal=true;
+  f.save();
+  const loader=async(...args)=>{const host=await loadMainHost(...args);Object.assign(host.options,{models,authorize:async()=>({apiKey:'synthetic'}),
+    grant:{...host.options.grant,provider:'faux',model:'faux-1'}});return host;};
+  const start=()=>openServiceHost(f.path,undefined,{loader});
+  let {service,conversationId,workId}=await start();f.cleanup.push(()=>service.close());
+  const general={id:conversationId,workId},project=service.createConversation('project-source','a'),separate=service.createConversation('separate-source','b');
+  const send=async(chat,key,message,revision=1)=>{
+    const input=await service.submit(chat.id,key,chat.workId,message,revision);
+    await service.waitForIdle();
+    assert.equal(service.inbox.get(input.id).state,'answered');
+    return input.id;
+  };
+  const readArgs=({workId,revision,requestId})=>({workId,revision,requestId});
+  const marker='retired-project-detail',generalText=marker+'。\n共同歷史 一般來源。',projectText=marker+'。\n共同歷史 專案來源。';
+  const capture={id:'withdrawn-detail',expectedVersion:0,scope:'user:owner',kind:'fact',title:'Project detail',statement:marker,
+    conditions:'Project discussion',topics:[],origin:'user-statement',evidence:'current-request',quote:marker,reason:'Owner stated it'};
+  faux.setResponses([finish(),call('remember',capture),c=>{assert.equal(last(c).status,'active');return finish();},finish()]);
+  await send(general,'general-original',generalText);
+  await send(project,'project-original',projectText);
+  const separateId=await send(separate,'separate-original','共同歷史 獨立來源。');
+  await service.close();
+
+  const mainFile=join(f.root,'state','main.sqlite'),db=new DatabaseSync(mainFile);
+  try{db.prepare('UPDATE state SET value=? WHERE key=?').run(JSON.stringify({project:{id:'a'}}),'host:'+project.workId);}
+  finally{db.close();}
+  const versions=()=>[mainFile,join(f.root,'state','service.sqlite'),join(f.root,'memory.sqlite')].map(file=>{
+    const db=new DatabaseSync(file,{readOnly:true});
+    try{return db.prepare('PRAGMA user_version').get().user_version;}finally{db.close();}
+  });
+  const before=versions();assert.equal(before[2],1);
+  ({service}=await start());
+
+  const generalReader=service.createConversation('general-reader');
+  faux.setResponses([call('find_conversation_history',{query:'共同歷史'}),c=>{
+    const {items,total}=last(c);assert.equal(total,2);
+    assert.deepEqual(items.map(({workId,project})=>[workId,project]),[[general.workId,undefined],[project.workId,'a']]);
+    return call('read_conversation_turn',readArgs(items[1]));
+  },c=>{assert.equal(last(c).text,projectText);return call('read_conversation_turn',{workId:separate.workId,revision:1,requestId:separateId});},
+  c=>{assert.match(JSON.stringify(c.messages.at(-1)),/conversation-history-not-in-scope/);return finish();}]);
+  await send(generalReader,'general-lookup','查找以前的對話。');
+  const projectReader=service.createConversation('project-reader','a');
+  faux.setResponses([call('find_conversation_history',{query:'共同歷史'}),c=>{
+    const {items,total}=last(c);assert.equal(total,2);
+    assert.deepEqual(items.map(({workId,project})=>[workId,project]),[[project.workId,'a'],[general.workId,undefined]]);
+    return call('read_conversation_turn',readArgs(items[1]));
+  },c=>{assert.equal(last(c).text,generalText);return finish();}]);
+  await send(projectReader,'project-lookup','查找一般對話的原文。');
+
+  const separateReader=service.createConversation('separate-reader','b');
+  faux.setResponses([call('find_conversation_history',{query:'共同歷史'}),c=>{
+    assert.deepEqual(last(c).items.map(({workId})=>workId),[separate.workId]);return finish();
+  }]);
+  await send(separateReader,'separate-lookup','查找專案內的歷史。');
+  const retract=service.createConversation('retract');
+  faux.setResponses([call('retract_memory',{id:capture.id,expectedVersion:1,quote:'忘記這則專案細節',reason:'Owner withdrew it'}),
+    c=>{assert.equal(last(c).status,'retracted');return finish();}]);
+  await send(retract,'withdraw','忘記這則專案細節');
+
+  const after=service.createConversation('after-withdrawal');
+  faux.setResponses([call('find_conversation_history',{query:marker}),c=>{
+    assert.equal(last(c).total,0);return call('find_conversation_history',{query:'共同歷史'});
+  },c=>{
+    const {items,total}=last(c);assert.equal(total,2);
+    assert.deepEqual(items.map(({workId,redacted})=>[workId,redacted]),[[general.workId,true],[project.workId,true]]);
+    return call('read_conversation_turn',readArgs(items[1]));
+  },c=>{
+    const turn=last(c);assert.equal(turn.redacted,true);assert.match(turn.text,/共同歷史 專案來源/);
+    assert.ok(!turn.text.includes(marker));return finish();
+  }]);
+  await send(after,'redacted-lookup','查找保留的歷史。');
+
+  await service.amend(general.workId,1);
+  faux.setResponses([c=>{
+    const history=c.messages.find(m=>m.role==='system').sections.work_history;
+    assert.match(history,/共同歷史 一般來源/);assert.ok(!history.includes(marker));return finish();
+  }]);
+  await send(general,'continue','接續一般對話。',2);
+  await service.close();
+  assert.deepEqual(versions(),before);
+});

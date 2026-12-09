@@ -1,6 +1,6 @@
 import {Type} from 'typebox';
 import {defineExtension,defineTool} from '@earendil-works/pi-durable';
-import {ContextMemory,type MemoryAccess,type MemorySource,type ContextRecord,type MemoryView} from './context-memory.ts';
+import {ContextMemory,recallTerms,type MemoryAccess,type MemorySource,type ContextRecord,type MemoryView} from './context-memory.ts';
 import {MainJournal,digest} from '../main/main-journal.ts';
 import {WorkAuthority,type Binding} from '../main/work-authority.ts';
 import {toTaiwanTraditional} from '../main/zh-tw.ts';
@@ -12,6 +12,17 @@ export const USER_STATEMENT_CONDITIONS='依你說的原話';
 /** The owner's quoted words without the request to remember them (「幫我記住：我週三下午有專題會議」). */
 export function ownWords(quote:string):string{
   return quote.replace(/^\s*(?:請|麻煩)?你?(?:幫我|替我)?(?:記住|記一下|記得|記下來|記下|记住|记一下)\s*[：:，,、]?\s*/,'').trim();
+}
+export function quoteMatchesStatement(ownQuote:string,statement:string):boolean{
+  const norm=(s:string)=>toTaiwanTraditional(s).trim().toLowerCase();
+  const q=norm(ownQuote),st=norm(statement);
+  if(!q||!st)return false;
+  const qTerms=recallTerms(q),sTerms=new Set(recallTerms(st));
+  if(qTerms.some(t=>sTerms.has(t)))return true;
+  const hasCjk=(s:string)=>/[\u3400-\u9fff\uf900-\ufaff]/.test(s);
+  const hasLatin=(s:string)=>/[a-z]/i.test(s);
+  if((hasCjk(q)&&!hasLatin(q)&&!hasCjk(st)&&hasLatin(st))||(!hasCjk(q)&&hasLatin(q)&&hasCjk(st)&&!hasLatin(st)))return true;
+  return qTerms.length===0&&st.includes(q);
 }
 const BLOCKED=new Set(['secret','card','tw-id']);
 const MASK:Record<string,string>={email:'〔電子郵件〕',phone:'〔電話〕',ipv4:'〔IP 位址〕'};
@@ -56,7 +67,7 @@ export function memoryTools(o:{store:ContextMemory;access:MemoryAccess;journal:M
     async execute(args){guard();const record=o.store.get(args.id,o.access),receiptId='memory-'+digest({binding:o.binding,id:record.id,version:record.version});
       o.journal.fixed('evidence:'+receiptId,{binding:o.binding,id:record.id,version:record.version});return response({record});}
   }),defineTool({
-    name:'remember',description:`Save or correct one memory with an exact quote from the current request or a read_context result. Search first; update an existing ID with expectedVersion. Use user-statement only for the owner's own explicit preference, fact or decision, never for quoted documents or pasted assistant summaries. If an assent depends on a proposal you cannot see, retrieve it or ask rather than guess. ${o.personal?'Something useful later from what the owner told you (plans, preferences, current work) may be saved with origin assistant-inference and evidence current-request quoting their words; it is active at once and the owner can edit or delete it on the memory page. A user-statement title and statement hold only what the owner said: anything you add (that it repeats weekly, a computed date, a guess) is not theirs, so leave it out or save it as a separate assistant-inference. The host adds a short 記下了 line to your reply after a successful write; do not write it yourself, and never say something was saved unless remember returned a result. Other inferences stay candidates. ':'Things you only inferred stay candidates. '}Keep conditions and topic labels specific. Never store secrets, credentials or whole transcripts. New memories are private.`,
+    name:'remember',description:`Save or correct one memory with an exact quote from the current request or read_context. Search first and update an existing ID with expectedVersion. Use preference or policy for standing rules and preferences (core), and fact or decision for situational context. A user-statement quote must directly state what the owner said. Exclude quoted documents, pasted assistant summaries, and details the owner did not state. If an assent depends on a proposal you cannot see, retrieve it or ask. ${o.personal?'Use assistant-inference with evidence current-request for active notes, including summaries requested from earlier context. Quote the current request. Inferences with other evidence stay candidates. The host adds 記下了 after a successful write. Report a save only if remember succeeds. ':'Inferences stay candidates. '}Keep conditions and topics specific. Never store secrets, credentials or whole transcripts. New memories are private.`,
     replay:'safe',executionMode:'sequential',parameters:Type.Object({id:Type.String({pattern:'^[a-zA-Z0-9_:-]{1,120}$'}),expectedVersion:Type.Integer({minimum:0}),
       scope:Type.String(),kind:Type.Union(['preference','policy','fact','decision','hypothesis'].map(value=>Type.Literal(value))),
       title:Type.String({minLength:1,maxLength:160}),statement:Type.String({minLength:1,maxLength:4000}),conditions:Type.String({minLength:1,maxLength:1000}),
@@ -76,6 +87,8 @@ export function memoryTools(o:{store:ContextMemory;access:MemoryAccess;journal:M
       const prior=scoped.origin==='user-statement'&&args.expectedVersion>0?(()=>{try{const old=o.store.get(args.id,o.access);
         return old.origin==='user-statement'?old.statement:'';}catch{return '';}})():'';
       const latest=scoped.origin==='user-statement'?ownWords(quote):'';
+      if(o.personal&&scoped.origin==='user-statement'&&!quoteMatchesStatement(latest,scoped.statement))
+        throw Error('memory-user-statement-quote-mismatch: the quote does not state this fact or preference; for user-statement quote the owner\'s exact words stating it, or use origin "assistant-inference" with evidence "current-request" to save a summary from earlier context');
       const own=!latest||!prior?latest:prior.includes(latest)?prior:[...prior].length+[...latest].length<=300?prior+'；'+latest:latest;
       const masked=new Set<string>(),text=(value:string)=>personalText(toTaiwanTraditional(value),masked);
       const record=o.personal?{...scoped,title:text(scoped.title),statement:own?personalText(own,masked):text(scoped.statement),

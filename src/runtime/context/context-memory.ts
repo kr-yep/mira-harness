@@ -45,6 +45,10 @@ const byOf=(record:{origin:string})=>record.origin==='user-statement'?'你說的
 const id=(value:unknown)=>{if(typeof value!=='string'||!/^[\w:-]{1,120}$/.test(value))throw Error('invalid-memory-id');};
 const text=(value:unknown,max:number)=>typeof value==='string'&&value.trim().length>0&&Buffer.byteLength(value)<=max;
 const canonical=(path:string)=>process.platform==='win32'?path.toLowerCase():path;
+export function personalMemoryKey(memory:MemoryOptions|undefined):string|undefined{
+  if(memory?.personal!==true)return undefined;
+  return digest({file:canonical(resolve(memory.file)),scopes:[...memory.scopes].sort(),dataClasses:[...memory.dataClasses].sort()});
+}
 export function assertMemoryLocation(filename:string,workspaceRoot?:string){
   const path=resolve(filename);let parent=dirname(path);const tail:string[]=[];
   while(!existsSync(parent)){tail.unshift(basename(parent));parent=dirname(parent);}
@@ -214,17 +218,33 @@ export class ContextMemory {
       this.db.exec('COMMIT');return receipt;
     }catch(error){if(this.db.isTransaction)this.db.exec('ROLLBACK');throw error;}
   }
-  /** Personal brief: the newest active records within a byte cap. Older records fade from the brief but stay
-   * searchable and recallable; nothing is deleted. */
+  /** Personal brief: standing preferences and policies first, with space reserved for recent context. */
   brief(access:MemoryAccess,maxBytes=4500){
-    const items=[];let bytes=2;
+    const isCore=(r:ContextRecord)=>r.kind==='preference'||r.kind==='policy';
+    const core:ContextRecord[]=[],recent:ContextRecord[]=[];
     for(const record of this.all(access).filter(r=>r.status==='active').sort((a,b)=>b.capturedAt-a.capturedAt)){
-      const item={id:record.id,by:byOf(record),title:record.title,statement:record.statement.length>400?record.statement.slice(0,400)+'…':record.statement,
-        noted:localDate(record.capturedAt)};
-      const size=Buffer.byteLength(JSON.stringify(item))+1;if(bytes+size>maxBytes)break;
-      bytes+=size;items.push(item);
+      (isCore(record)?core:recent).push(record);
     }
-    return items;
+    const format=(record:ContextRecord)=>({id:record.id,layer:isCore(record)?'core' as const:'recent' as const,by:byOf(record),title:record.title,
+      statement:record.statement.length>400?record.statement.slice(0,400)+'…':record.statement,noted:localDate(record.capturedAt)});
+    const corePicked=[],recentPicked=[],coreOverflow=[];
+    let bytes=2;
+    const coreCap=Math.floor(maxBytes*0.6);
+    for(const record of core){
+      const item=format(record),size=Buffer.byteLength(JSON.stringify(item))+1;
+      if(bytes+size<=coreCap){corePicked.push(item);bytes+=size;}
+      else coreOverflow.push({item,size});
+    }
+    for(const record of recent){
+      const item=format(record),size=Buffer.byteLength(JSON.stringify(item))+1;
+      if(bytes+size>maxBytes)break;
+      recentPicked.push(item);bytes+=size;
+    }
+    for(const {item,size} of coreOverflow){
+      if(bytes+size>maxBytes)break;
+      corePicked.push(item);bytes+=size;
+    }
+    return [...corePicked,...recentPicked];
   }
   /** Keyword recall over active records (BM25 on Chinese bigrams and Latin words), at most `limit` entries scoring at
    * least 85% of the best one. Used for per-turn context only; never evidence by itself. */

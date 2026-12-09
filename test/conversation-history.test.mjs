@@ -5,7 +5,7 @@ import {join,resolve,sep} from 'node:path';
 import {tmpdir} from 'node:os';
 import {createModels,fauxProvider,fauxAssistantMessage,fauxToolCall} from '@earendil-works/pi-ai';
 import {openMain} from '../src/runtime/main/main.ts';
-import {MainJournal} from '../src/runtime/main/main-journal.ts';
+import {MainJournal,digest} from '../src/runtime/main/main-journal.ts';
 import {WorkAuthority} from '../src/runtime/main/work-authority.ts';
 import {conversationHistory} from '../src/runtime/context/conversation-history.ts';
 const call=(name,args)=>fauxAssistantMessage(fauxToolCall(name,args),{stopReason:'toolUse'});
@@ -52,4 +52,17 @@ test('dependency validation rejects a conversation from a different host profile
  // Tools are exercised through Main in the tests above. Check dependency authority directly here.
  journal.fixed('history-dependency:conversation:reader:1:outside',{workId:'outside',stamp:'fake'});
  assert.equal(history.valid(1),false);assert.throws(()=>history.assertFresh(),/conversation-history-changed/);
+});
+
+test('ordinary history still finds legacy project-only rows from the same project',async t=>{
+ const f=setup(t),project={id:'ordinary',profileHash:digest('ordinary')};
+ f.faux.setResponses([finish(),call('find_conversation_history',{query:'legacy marker'}),c=>{
+   assert.deepEqual(result(c).items.map(({workId,project})=>[workId,project]),[['source','ordinary']]);
+   return finish();
+ }]);
+ const source=await f.open('source',{project});await source.run('legacy','legacy marker');await source.close();
+ const journal=new MainJournal(join(f.root,'main.sqlite'),f.options.grant);
+ try{journal.put('host:source',{project:{id:'ordinary'}});}finally{journal.close();}
+ const reader=await f.open('reader',{project});
+ assert.equal((await reader.run('lookup','Find the earlier legacy marker')).state,'answered');
 });

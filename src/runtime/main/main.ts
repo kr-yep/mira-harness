@@ -43,7 +43,7 @@ import { type runCheck } from '../artifacts/verification-process.ts';
 import { loadAgentPolicy } from './agent-policy.ts';
 import {loadModelSelectionGuide} from './model-selection.ts';
 import { retireOldCandidates, type RecoveryDecision } from './main-recovery.ts';
-import {ContextMemory,assertMemoryLocation,memoryViewExtends,type MemoryOptions,type MemoryView,type MemoryViewReceipt} from '../context/context-memory.ts';
+import {ContextMemory,assertMemoryLocation,memoryViewExtends,personalMemoryKey,type MemoryOptions,type MemoryView,type MemoryViewReceipt} from '../context/context-memory.ts';
 import {memoryTools,personalText} from '../context/memory-tools.ts';
 import {workContinuity} from './work-continuity.ts';
 import {MainContinuations,type InputPhase,type ContinuationPlan,type WithdrawalStop} from './main-continuation.ts';
@@ -431,8 +431,8 @@ export async function openMain(options: MainOptions) {
         openRouterAgents={spend:createOpenRouterSpend({piCli,budget:openRouterBudget,task:'agents'}),allowanceMicros:agentAllowanceMicros};
       }
     }
-    // Only the project is read back (to tell which conversations share a project); nothing compares it with the current host.
-    journal.put('host:'+work.id,{project:options.project?{id:options.project.id}:null});
+    // Conversation history uses the project and personal memory identity to check access.
+    journal.put('host:'+work.id,{project:options.project?{id:options.project.id}:null,personalMemory:personalMemoryKey(options.memory)??null});
     let memoryHash:string|undefined;
     let memoryView:MemoryView|undefined;
     let refreshMemory=()=>{};
@@ -565,7 +565,7 @@ export async function openMain(options: MainOptions) {
       historyValid,
       omitUserInput:(_revision:number,requestId:string)=>routedSnapshot?.status==='unavailable'&&requestId===inbound?.requestId,
       sourceNamespace:'main:'+digest(directory)+':',
-      resolveSource:memoryHistorySource({journal,binding,directory,catalog:options.historyCatalog,inputFilePolicy:historyInputFilePolicy}),
+      resolveSource:memoryHistorySource({journal,binding,directory,catalog:options.historyCatalog,inputFilePolicy:historyInputFilePolicy,personal:!!options.memory?.personal}),
       ...(memory&&options.memory?{invalidatedSources:(previous:MemoryViewReceipt|undefined)=>memory!.invalidatedSources(options.memory!,previous)}:{})});
     const workNotes=workingNotes({journal,binding,guard:()=>{authority.assertCurrent(binding);assertPolicy();},
       view:()=>workContinuity(journal,authority,{...binding,revision:binding.revision+1},continuitySnapshots()),
@@ -792,7 +792,7 @@ export async function openMain(options: MainOptions) {
       ...(binding.revision>1?[section('work_history',()=>historyRecovery?.text??continuity.text)]:[]),
       ...(memory&&options.memory?.personal?[section('user_memory',()=>{
         const key='personal-memory-brief:'+conversationKey,saved=journal.get<{text:string}>(key);if(saved)return saved.text;
-        const text=JSON.stringify({note:'Mira\'s memory book about the owner, newest first; older entries fade from this list but stay searchable with find_memories. What the owner says now wins. by: 你說的 is the owner\'s own words; Mira 記的 is what you noted yourself, never to be presented as something the owner said. Related older entries may be attached to the owner\'s message. Never pass any of it to agents, reviewers or the advisor.',
+        const text=JSON.stringify({note:'Layer "core" keeps standing preferences and policies first. Layer "recent" holds recent facts and decisions. Find older entries with find_memories. What the owner says now wins. 你說的 is the owner\'s own words. Attribute Mira 記的 to yourself. Related entries may accompany the owner\'s message. Never pass this memory to agents, reviewers or the advisor.',
           brief:memory!.brief(options.memory!)});
         journal.fixed(key,{text});return text;}),
       ...(diary?[section('mira_style',()=>{

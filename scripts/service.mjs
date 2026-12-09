@@ -5,6 +5,7 @@ import {randomUUID} from 'node:crypto';
 import {createInterface} from 'node:readline';
 import {MainService} from '../src/runtime/main/main-service.ts';
 import {openMain} from '../src/runtime/main/main.ts';
+import {personalMemoryKey} from '../src/runtime/context/context-memory.ts';
 import {loadMainHost,readHostJson} from '../src/runtime/host/main-host.mjs';
 import {acquireHostControl,hostEndpoint} from '../src/runtime/host/host-control.mjs';
 
@@ -30,8 +31,17 @@ export async function openServiceHost(configPath,control,{loader=loadMainHost}={
       },...(origin?.contextId?{inbound:{id:origin.contextId,sourceWorkId:origin.sourceWorkId,requestId:origin.requestId}}:{})};
       return openMain({...scoped,...(input?{inputFiles:input.inputFiles,historyInputFilePolicy:host.inputFileIntake.policy}:{}),workId,
         conversationModes:()=>service.inbox.modesForWork(workId),projectRouting:service.routingForWork(workId),routeContext,isolatedConversationStorage:workId!==options.workId,historyCatalog:()=>{
+        const currentPersonalKey=personalMemoryKey(scoped.memory);
         const ids=[];let before;
-        do{const page=service.inbox.conversations(before);ids.push(...page.items.filter(item=>item.project?.id===selected?.id).map(item=>item.workId));before=page.nextBefore;}while(before!==null);
+        do{const page=service.inbox.conversations(before);
+          for(const item of page.items){
+            if(item.project?.id===selected?.id){ids.push(item.workId);continue;}
+            if(currentPersonalKey===undefined)continue;
+            try{if(personalMemoryKey(host.resolveProject(item.project).memory)===currentPersonalKey)ids.push(item.workId);}
+            catch{/* A stored project may no longer be configured. */}
+          }
+          before=page.nextBefore;
+        }while(before!==null);
         return ids;
       }});}});
   service.inbox.registerConversation('chat-'+options.workId,options.workId);
