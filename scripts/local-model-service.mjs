@@ -12,7 +12,7 @@ const psQuote=value=>"'"+String(value).replaceAll("'","''")+"'";
 const canonicalPath=path=>process.platform==='win32'?resolve(path).toLowerCase():resolve(path);
 
 /** The refusal that means another launcher runs a verified local server (the idle host matches it exactly). */
-export const OTHER_LAUNCHER='Qwen 由其他啟動流程管理；未接管服務。';
+export const OTHER_LAUNCHER='本機模型由其他啟動流程管理；未接管服務。';
 
 const drivers=new Map();
 export const LOCAL_MODEL_BACKENDS=['wsl-docker','windows-llama','external'];

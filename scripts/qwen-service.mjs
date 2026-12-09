@@ -14,10 +14,10 @@ export function validateQwenTopology(containers,network){
   if(!model||!proxy||!network.Internal||network.Name!=='qwen-vllm-internal'||
     Object.keys(model.NetworkSettings.Networks).join()!=='qwen-vllm-internal'||
     model.HostConfig.Privileged||Object.keys(model.HostConfig.PortBindings??{}).length)
-    throw Error('Qwen 的隔離網路不符，未啟動任何服務。');
+    throw Error('本機模型的隔離網路不符，未啟動任何服務。');
   const ports=Object.values(proxy.HostConfig.PortBindings??{}).flat();
   if(!ports.length||ports.some(p=>p.HostIp!=='127.0.0.1'||p.HostPort!=='18020')||
-    !proxy.NetworkSettings.Networks['qwen-vllm-internal'])throw Error('Qwen 代理不是指定的本機入口。');
+    !proxy.NetworkSettings.Networks['qwen-vllm-internal'])throw Error('本機模型代理不是指定的本機入口。');
 }
 function isDockerSocketPermissionError(error){
   const details=`${error?.stderr??''}\n${error?.message??''}`;
@@ -65,7 +65,7 @@ async function manageWslDocker(action,p,{execute=run,probe=ready,keeper=keepAliv
   // Reuse the kernel-owned host lease: closing the console/crashing releases it.
   // No persistent lock directory and no PID-based lock deletion.
   const lock=s.stateFile+'.lease';let lease;
-  try{lease=await acquire(lock);}catch{throw Error('Qwen 服務正在切換；請查看狀態，不重複執行。服務紀錄：'+s.stateFile);}
+  try{lease=await acquire(lock);}catch{throw Error('本機模型服務正在切換；請查看狀態，不重複執行。服務紀錄：'+s.stateFile);}
   try{
     // Decisions must use an inventory obtained AFTER the lease, not a pre-lock snapshot.
     let current=await inventory();
@@ -104,25 +104,25 @@ async function manageWslDocker(action,p,{execute=run,probe=ready,keeper=keepAliv
     let created=false;
     if(!current[0]&&!current[1]){
       // No pair to start: create it with the same launcher delegate uses, so both paths serve the same window and limits.
-      if(!s.createScript)throw Error('Qwen 容器不存在，設定也沒有建立腳本；未啟動任何服務。');
-      if(on(current[2]))throw Error('Gemma 正在執行；不自動建立 Qwen，請先停止 Gemma。');
-      if(!existsSync(s.createScript))throw Error('Qwen 建立腳本不存在：'+s.createScript);
+      if(!s.createScript)throw Error('本機模型容器不存在，設定也沒有建立腳本；未啟動任何服務。');
+      if(on(current[2]))throw Error('Gemma 正在執行；不自動建立本機模型，請先停止 Gemma。');
+      if(!existsSync(s.createScript))throw Error('本機模型建立腳本不存在：'+s.createScript);
       const script=s.createScript.replace(/\\/g,'/').replace(/^([A-Za-z]):\//,(_,d)=>'/mnt/'+d.toLowerCase()+'/');
       // Record the attempt first: if the script dies midway, the next stop can still stop what it left running.
       save({phase:'creating',ids:null,restoreGemma:false});
-      console.log('Qwen 容器不存在，正在建立；不會重開 Windows。');
+      console.log('本機模型容器不存在，正在建立；不會重開 Windows。');
       try{await wsl(['--exec','bash',script,'plain'],{windowsHide:true,timeout:900000,maxBuffer:1024*1024});}
       catch(error){save({phase:'creating',ids:null,restoreGemma:false,failed:String(error?.message??error).slice(0,300)});throw error;}
       current=await inventory();created=true;
-      if(!current[0]||!current[1])throw Error('Qwen 建立腳本結束後仍找不到容器；保留現場，請查看服務紀錄。');
-      if(on(current[2]))throw Error('建立期間 Gemma 被啟動；Qwen 與 Gemma 不同時執行，請停止服務後核對。');
-    }else if(!current[0]||!current[1])throw Error('Qwen 容器只剩一半；未刪除或重建，請先核對。');
+      if(!current[0]||!current[1])throw Error('本機模型建立腳本結束後仍找不到容器；保留現場，請查看服務紀錄。');
+      if(on(current[2]))throw Error('建立期間 Gemma 被啟動；本機模型與 Gemma 不同時執行，請停止服務後核對。');
+    }else if(!current[0]||!current[1])throw Error('本機模型容器只剩一半；未刪除或重建，請先核對。');
     validateQwenTopology(current,(await docker('network','inspect','qwen-vllm-internal'))[0]);
     const reused=!created&&on(current[0])&&on(current[1]);
-    if(reused&&on(current[2]))throw Error('Qwen 與 Gemma 同時執行；未繼續使用或變更服務，請先核對。');
+    if(reused&&on(current[2]))throw Error('本機模型與 Gemma 同時執行；未繼續使用或變更服務，請先核對。');
     if(reused&&(!prior||prior.phase==='closed'))throw Error(OTHER_LAUNCHER);
     if(!reused&&!created&&(on(current[0])||on(current[1])))
-      throw Error('Qwen 啟動狀態未完整確認，請查看服務紀錄，不自動重試。');
+      throw Error('本機模型啟動狀態未完整確認，請查看服務紀錄，不自動重試。');
     // A stopped, still-identical owned service can resume after a crash/reboot.
     // This reconciles container lifecycle only; it never retries a model request.
     const receipt={phase:'starting',ids:current.map(c=>c?.Id??null),
@@ -132,11 +132,11 @@ async function manageWslDocker(action,p,{execute=run,probe=ready,keeper=keepAliv
       await command('start','qwen-vllm');await command('start','qwen-vllm-proxy');
     }
     const keeperReceipt=await keeper('qwen-vllm',s,prior?.keeper,{useRoot});save({...receipt,keeper:keeperReceipt});
-    if(!reused)console.log('Qwen 正在載入；不會重開 Windows。');
+    if(!reused)console.log('本機模型正在載入；不會重開 Windows。');
     const deadline=now()+10*60*1000;
     while(true){
-      try{await probe(p);break;}catch(error){if(error.permanent)throw error;if(now()>=deadline)throw Error('Qwen 尚未就緒；保留現場，請查看狀態或停止服務。');}
-      const state=await inventory();if(!on(state[0])||!on(state[1]))throw Error('Qwen 容器已停止；保留服務紀錄，沒有重新啟動。');
+      try{await probe(p);break;}catch(error){if(error.permanent)throw error;if(now()>=deadline)throw Error('本機模型尚未就緒；保留現場，請查看狀態或停止服務。');}
+      const state=await inventory();if(!on(state[0])||!on(state[1]))throw Error('本機模型容器已停止；保留服務紀錄，沒有重新啟動。');
       await pause(5000);
     }
     save({...receipt,phase:'ready',keeper:keeperReceipt});return {state:'ready',reused};
@@ -156,12 +156,12 @@ async function ready(p){
   const c=modelConfig(p);
   const key=readFileSync(c.server.apiKeyFile,'utf8').trim();
   const r=await fetch(c.baseUrl+'/models',{headers:{Authorization:'Bearer '+key},redirect:'error',signal:AbortSignal.timeout(5000)});
-  if(r.status===401||r.status===403)throw Object.assign(Error('Qwen 驗證失敗，請核對主機 API 金鑰檔。'),{permanent:true});
+  if(r.status===401||r.status===403)throw Object.assign(Error('本機模型驗證失敗，請核對主機 API 金鑰檔。'),{permanent:true});
   if(!r.ok||!(await r.json()).data?.some(m=>m.id===c.server.servedModel))throw Error('qwen-not-ready');
 }
 function modelConfig(p){
   const config=JSON.parse(readFileSync(p.config,'utf8')),c=config.localMain;
-  if(config.grant?.provider!=='local-openai'||!['Qwen3.8-27B','Qwen4-35B-A3B','Cyber-Frost-35B'].includes(config.grant.model)||
+  if(config.grant?.provider!=='local-openai'||typeof config.grant?.model!=='string'||!config.grant.model.trim()||
     c?.baseUrl!=='http://127.0.0.1:18020/v1'||typeof c.server?.servedModel!=='string'||!/^[a-z0-9][a-z0-9._-]{0,100}$/.test(c.server.servedModel)||
     !isAbsolute(c.server.apiKeyFile))throw Error('unexpected-local-model');
   if(!readFileSync(c.server.apiKeyFile,'utf8').trim())throw Error('empty-local-model-key');

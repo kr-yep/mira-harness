@@ -163,7 +163,7 @@ async function main(){
   try{
     console.log('\nMira 手動控制台（沿用原帳本、工作範圍及額度）\n私人連線選 2；已啟動時選 6 開啟網頁。只需要本機網址時選 1。\n切換模式會正常停止目前的 Mira 工作，再啟動；沒有自動續額或開機排程。');
     while(true){
-      const action=(await rl.question('\n1 改用本機 HTTP 網頁（沿用系統休眠，中斷私人網頁登入）\n2 啟動私人連線（本機／手機共用，服務期間防休眠）\n3 查看主機與模型服務狀態'+(privateNetwork?'':'\n4 用記事本開啟配對碼檔（遠端／備用）')+'\n5 停止 Mira 與其 Qwen 服務\n6 開啟目前的網頁（不切換模式）\n7 切換 Main 模型（本地／OpenAI／Claude／agy；會先停止 Mira）\n0 關閉控制台，保持背景服務\n請輸入數字：')).trim();
+      const action=(await rl.question('\n1 改用本機 HTTP 網頁（沿用系統休眠，中斷私人網頁登入）\n2 啟動私人連線（本機／手機共用，服務期間防休眠）\n3 查看主機與模型服務狀態'+(privateNetwork?'':'\n4 用記事本開啟配對碼檔（遠端／備用）')+'\n5 停止 Mira 與其本機模型服務\n6 開啟目前的網頁（不切換模式）\n7 切換 Main 模型（本地／OpenAI／Claude／agy；會先停止 Mira）\n0 關閉控制台，保持背景服務\n請輸入數字：')).trim();
       try{
         if(action==='0')break;
         if(action==='1'||action==='2'){
