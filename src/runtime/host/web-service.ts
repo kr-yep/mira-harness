@@ -5,8 +5,10 @@ import {dirname,resolve} from 'node:path';
 import type {MainService} from '../main/main-service.ts';
 import {validateImageRefs} from '../knowledge/pasted-images.ts';
 import {liveStreamHub} from './live-stream.ts';
+import {hostApprovalGate,type ApprovalDecision,type ApprovalGate} from './approval-gate.ts';
 
 type Options={service:MainService;workId:string;conversationId:string;accessCode:string;accessMode?:'paired'|'private-network';port?:number;conversations?:boolean;externalOrigin?:string;localSessionFile?:string;
+  approvalGate?:ApprovalGate;
   powerStatus?:()=>{mode:string;state:string};
   /** The owner's quota reserve, drawn as a line on the quota bars. */
   reservePercent?:number;
@@ -194,6 +196,7 @@ export async function serveMainWeb(options:Options){
     }
   }
   let currentReserve=options.reservePercent;
+  const approvalGate=options.approvalGate??hostApprovalGate;
   async function state(workId:string,conversationId:string){
     const status=await service.status(workId);
     const {agents,...directWorkers}=status.main.resources.workers;
@@ -203,7 +206,7 @@ export async function serveMainWeb(options:Options){
       status.main.workers.some(worker=>['running','pending','unconfirmed','quota-exhausted','rate-limited'].includes(worker.state));
     return {workId,conversationId,...(options.conversations?{title:service.inbox.conversation(conversationId).title,sourceCursor:service.inbox.sourceCursor(),
       project:service.projectForWork(workId),projectsEnabled:service.projects().items.length>0}:{}),revision:status.main.binding.revision,paused:status.paused,
-      inputs:await service.inputs(workId,100),routes:await service.routesView(workId),inputFiles:service.files(conversationId),running:status.running.length,liveSteps:liveStreamHub.stepsFor(workId),liveDispatches:liveStreamHub.dispatchesFor(workId),power:options.powerStatus?.(),...(currentReserve!==undefined?{reservePercent:currentReserve}:{}),...(options.setReservePercent?{reserveEditable:true}:{}),...(options.mainRoutes?{mainRoutesEnabled:true}:{}),localModel:service.localModelState,reminders:await service.memoryReminders(workId),diary:await service.latestDiary(workId),
+      inputs:await service.inputs(workId,100),routes:await service.routesView(workId),inputFiles:service.files(conversationId),running:status.running.length,liveSteps:liveStreamHub.stepsFor(workId),liveDispatches:liveStreamHub.dispatchesFor(workId),pendingApprovals:approvalGate.pendingFor(workId),power:options.powerStatus?.(),...(currentReserve!==undefined?{reservePercent:currentReserve}:{}),...(options.setReservePercent?{reserveEditable:true}:{}),...(options.mainRoutes?{mainRoutesEnabled:true}:{}),localModel:service.localModelState,reminders:await service.memoryReminders(workId),diary:await service.latestDiary(workId),
       ...(status.main.routedContext?{routedContext:{...status.main.routedContext,
         turns:status.main.routedContext.turns.map(turn=>({...turn,sourceConversationId:service.inbox.conversationForWork(turn.sourceWorkId??status.main.routedContext!.source.workId).id})),
         sourceConversationId:service.inbox.conversationForWork(status.main.routedContext.source.workId).id}}:{}),
@@ -449,6 +452,8 @@ export async function serveMainWeb(options:Options){
           if(!res.write(`event: steps\ndata: ${JSON.stringify(ev.steps)}\n\n`))res.end();
         }else if(ev.kind==='dispatch'){
           if(!res.write(`event: dispatch\ndata: ${JSON.stringify(ev.jobs)}\n\n`))res.end();
+        }else if(ev.kind==='approvals'){
+          if(!res.write(`event: approvals\ndata: ${JSON.stringify(ev.approvals)}\n\n`))res.end();
         }
       });
       const timer=setInterval(()=>{if(session.expires<=Date.now())res.end();else if(!res.write(': keepalive\n\n'))res.end();},20000);timer.unref();
@@ -536,6 +541,13 @@ export async function serveMainWeb(options:Options){
       case '/api/stop':await service.stopWork(workId);break;
       case '/api/resume':service.resumeWork(workId);break;
       case '/api/amend':await service.amend(workId,integer(input.revision));break;
+      case '/api/approvals':{
+        if(Object.keys(input).some(k=>!['id','decision'].includes(k))||typeof input.id!=='string'||!input.id||input.id.length>120||
+          (input.decision!=='allow-once'&&input.decision!=='allow-conversation'&&input.decision!=='deny'))
+          throw new HttpError(400,'invalid-approval');
+        if(!approvalGate.resolve(workId,input.id,input.decision as ApprovalDecision))throw new HttpError(404,'approval-not-found');
+        json(res,200,{ok:true,pendingApprovals:approvalGate.pendingFor(workId)});return;
+      }
       default:throw new HttpError(404,'not-found');
     }
     json(res,200,await state(workId,conversationId));
@@ -547,9 +559,9 @@ export async function serveMainWeb(options:Options){
       'file-revision-conflict','file-draft-conflict','file-withdrawal-conflict','file-not-accepted','file-not-draft','file-withdrawal-resolution-conflict','file-unavailable','file-withdrawal-pending'].includes(code);
     const invalid=['invalid-branch-selection','invalid-branch-cursor','branch-cutoff-outside-source','branch-selection-outside-cutoff','branch-draft-too-large-select-fewer-requirements','rerun-outside-conversation','invalid-conversation-query','invalid-conversation-pin','input-contains-nul','invalid-conversation-title','invalid-inbox-id','invalid-inbox-input','invalid-conversation-project','invalid-memory-query','invalid-memory-id','invalid-memory-edit','memory-edit-sensitive','invalid-conversation-cursor','invalid-topic-query',
       'invalid-inbox-attachments','invalid-file-id','invalid-file-revision','invalid-file-preview-query','invalid-input-file-envelope','invalid-input-file-base64','invalid-input-file-name',
-      'invalid-input-file-media-type','unsupported-input-file-format','input-file-not-utf8-text','input-files-not-enabled','invalid-pasted-images','invalid-image-upload','unsupported-image-format','model-images-unsupported','pasted-image-project-route-unsupported','workspace-path-not-writable'].includes(code);
+      'invalid-input-file-media-type','unsupported-input-file-format','input-file-not-utf8-text','input-files-not-enabled','invalid-pasted-images','invalid-image-upload','unsupported-image-format','model-images-unsupported','pasted-image-project-route-unsupported','workspace-path-not-writable','invalid-approval'].includes(code);
     const missing=['conversation-input-not-found','memory-disabled','memory-not-in-scope','stale-memory-version','conversation-not-found','conversation-project-not-configured','conversation-topic-source-unavailable','topics-disabled',
-      'file-draft-not-found','input-file-unavailable','input-file-byte-identity-conflict','pasted-image-not-found','workspace-backup-unavailable'].includes(code);
+      'file-draft-not-found','input-file-unavailable','input-file-byte-identity-conflict','pasted-image-not-found','workspace-backup-unavailable','approval-not-found'].includes(code);
     const large=code==='input-file-too-large'||code==='pasted-image-storage-full'||code==='pasted-image-too-large';
     // An unexpected failure is written to the host log (local only), so a broken page can be traced without a debugger.
     if(!known&&!large&&!conflict&&!invalid&&!missing)console.error('host-operation-failed',req.method,(req.url??'').split('?')[0],error instanceof Error?error.stack:String(error));

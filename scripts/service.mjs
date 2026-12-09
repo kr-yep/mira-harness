@@ -7,6 +7,7 @@ import {MainService} from '../src/runtime/main/main-service.ts';
 import {openMain} from '../src/runtime/main/main.ts';
 import {personalMemoryKey} from '../src/runtime/context/context-memory.ts';
 import {loadMainHost,readHostJson} from '../src/runtime/host/main-host.mjs';
+import {hostApprovalGate} from '../src/runtime/host/approval-gate.ts';
 import {acquireHostControl,hostEndpoint} from '../src/runtime/host/host-control.mjs';
 
 const help='/status 狀態、/history 紀錄、/stop 停止、/resume 啟動未送出的排隊訊息、/amend 更正版本、/recover 補回已完成結果、/reconcile 主機核對、/exit 結束服務。';
@@ -29,7 +30,7 @@ export async function openServiceHost(configPath,control,{loader=loadMainHost}={
         return {project:source.project,
           ...(inherited?.contextId?{inbound:{id:inherited.contextId,sourceWorkId:inherited.sourceWorkId,requestId:inherited.requestId}}:{}),memory:source.memory};
       },...(origin?.contextId?{inbound:{id:origin.contextId,sourceWorkId:origin.sourceWorkId,requestId:origin.requestId}}:{})};
-      return openMain({...scoped,...(input?{inputFiles:input.inputFiles,historyInputFilePolicy:host.inputFileIntake.policy}:{}),workId,
+      return openMain({...scoped,...(input?{inputFiles:input.inputFiles,historyInputFilePolicy:host.inputFileIntake.policy}:{}),workId,approvalGate:hostApprovalGate,
         conversationModes:()=>service.inbox.modesForWork(workId),projectRouting:service.routingForWork(workId),routeContext,isolatedConversationStorage:workId!==options.workId,historyCatalog:()=>{
         const currentPersonalKey=personalMemoryKey(scoped.memory);
         const ids=[];let before;

@@ -598,6 +598,45 @@ function renderAttention(region,state){
   if(stopped)part.append(node('p','上一輪停在一半，要先在你的電腦上看看做到哪裡。'));
   region.append(part);
 }
+function renderApprovals(approvals){
+  const box=$('live-approvals');if(!box)return;
+  const list=Array.isArray(approvals)?approvals:[];
+  if(!list.length){box.hidden=true;box.replaceChildren();return;}
+  box.replaceChildren();box.hidden=false;
+  for(const item of list){
+    const card=node('div','','approval-card');
+    const head=node('div','','approval-header');
+    head.append(node('span','L2 權限確認','approval-badge'),node('strong',String(item.title??'需要確認操作')));
+    const detail=node('pre',String(item.detail??''),'approval-detail');
+    const actions=node('div','','approval-actions');
+    const decisions=[
+      ['allow-once','允許這次','approval-allow'],
+      ...(item.scopeKey?[['allow-conversation','這段對話都允許','quiet']]:[]),
+      ['deny','拒絕','quiet approval-deny'],
+    ];
+    const buttons=[];
+    for(const [decision,label,cls] of decisions){
+      const btn=document.createElement('button');
+      btn.type='button';
+      if(cls)btn.className=cls;
+      btn.textContent=label;
+      btn.addEventListener('click',async()=>{
+        for(const b of buttons)b.disabled=true;
+        try{
+          const res=await api('approvals',{id:item.id,decision});
+          renderApprovals(res?.pendingApprovals??[]);
+        }catch(e){
+          for(const b of buttons)b.disabled=false;
+          error(e.message);
+        }
+      });
+      buttons.push(btn);
+      actions.append(btn);
+    }
+    card.append(head,detail,actions);
+    box.append(card);
+  }
+}
 function renderLiveDispatch(jobs,workers){
   const box=$('live-dispatch');if(!box)return;
   const merged=[];const seen=new Set();
@@ -906,7 +945,7 @@ const readState=coalescedRead(readContext,refreshOnce);
 function refresh(){if(!csrf||!current)return Promise.resolve();return readState();}
 async function refreshOnce(owns){
   const issued=modesEpoch+1;
-  const state=await api('state',undefined,false,owns);if(!owns())return;current=state;inputFiles.update(state.inputFiles);renderResources(state.resources,state);renderLiveDispatch(state.liveDispatches,state.workers);renderLiveSteps(state.liveSteps);renderModes(state,issued);
+  const state=await api('state',undefined,false,owns);if(!owns())return;current=state;inputFiles.update(state.inputFiles);renderResources(state.resources,state);renderApprovals(state.pendingApprovals);renderLiveDispatch(state.liveDispatches,state.workers);renderLiveSteps(state.liveSteps);renderModes(state,issued);
   observeSearchSource(state.sourceCursor);
   const settled=state.inputs.filter(item=>!['queued','running'].includes(item.state)).length;
   if(memoryOpen&&lastSettled!==undefined&&settled!==lastSettled&&$('memory-detail').hidden)void browseMemory();
@@ -941,7 +980,7 @@ async function connected(){
   const epoch=sessionEpoch,issued=modesEpoch+1;let state;
   try{state=await api('state');}catch(e){if(e.code!=='conversation-not-found'||!selectedConversation)throw e;
     selectedConversation='';localStorage.removeItem('mira-conversation');state=await api('state');}
-  if(epoch!==sessionEpoch)return;current=state;renderResources(state.resources,state);renderLiveDispatch(state.liveDispatches,state.workers);renderLiveSteps(state.liveSteps);renderModes(state,issued);renderRoutedContext(state.routedContext);storageKey='mira-pending:'+state.workId;
+  if(epoch!==sessionEpoch)return;current=state;renderResources(state.resources,state);renderApprovals(state.pendingApprovals);renderLiveDispatch(state.liveDispatches,state.workers);renderLiveSteps(state.liveSteps);renderModes(state,issued);renderRoutedContext(state.routedContext);storageKey='mira-pending:'+state.workId;
   selectedConversation=state.conversationId??'';inputFiles.bind(state);
   try{pending=JSON.parse(localStorage.getItem(storageKey)??'null')??undefined;}catch{pending=undefined;}
   rerunOf=pending?.rerunOf??localStorage.getItem('mira-rerun:'+state.workId)??undefined;
@@ -986,6 +1025,10 @@ async function connected(){
   events.addEventListener('dispatch',event=>{
     if(epoch!==sessionEpoch||sourceConversation!==selectedConversation)return;
     try{renderLiveDispatch(JSON.parse(event.data),current?.workers);}catch{}
+  });
+  events.addEventListener('approvals',event=>{
+    if(epoch!==sessionEpoch||sourceConversation!==selectedConversation)return;
+    try{renderApprovals(JSON.parse(event.data));}catch{}
   });
   events.onopen=()=>{if(epoch===sessionEpoch&&sourceConversation===selectedConversation){$('connection').textContent='已連線';pollRefresh();if(readSwitch()&&current?.mainRoutesEnabled)void loadMainRoutes(true);}};events.onerror=()=>{allowRouteFollow=false;if(epoch===sessionEpoch&&sourceConversation===selectedConversation)disconnected();};
   await refresh();

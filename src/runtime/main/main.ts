@@ -17,6 +17,9 @@ import { modelBoundaryRegistry } from '../usage/durable-admission.ts';
 import { AgyWorker, type AgyGrant, type AgyAttempt } from '../delegation/agy-worker.ts';
 import { agentTools,type AgentName,type AgentToolRoute } from '../delegation/agent-tools.ts';
 import {validateWebToolsConfig,type ValidatedWebToolsConfig} from '../web/web-tools.ts';
+import {fetchImageToWorkspace,type ValidatedImageFetchConfig} from '../web/image-fetch.ts';
+import type {ApprovalGate} from '../host/approval-gate.ts';
+import {workspaceCommandExtension} from './workspace-command.ts';
 import {composeOwnerForward,looksLikeCredential,ownerSegments,type OwnerTurn} from '../delegation/owner-forward.ts';
 import {createAgentWorker,agentRouteNames,agentQuotaRoute,isReviewRoute,isDiscussionRoute,isOneShotRoute,candidateSnapshot,parseReviewVerdict,splitModel,type AgentRouteConfig} from '../delegation/agent-workers.ts';
 import {agentReserveView,quotaEcoTier,quotaRefusalText,quotaRouteFor,reserveDecision,reserveClearSince,DEFAULT_MAX_USED_PERCENT,type QuotaEcoTier,type QuotaReserveGate} from '../usage/quota-reserve.ts';
@@ -151,6 +154,8 @@ export type MainOptions = {
   privacyRules?:PrivacyRules;
   /** Allowlisted local stdio MCP servers, credential-isolated and privacy-filtered. */
   mcpServers?:McpServerConfig[];
+  imageFetch?:ValidatedImageFetchConfig;
+  approvalGate?:ApprovalGate;
   openRouterWorker?:{grant:OpenRouterGrant;options:Omit<OpenRouterWorkerOptions,'budget'|'quota'>;hostPolicy?:unknown;sourceEgress?:ApprovedSourcePolicy};
 };
 function sourceBytes(source: MainSource): Buffer {
@@ -1704,6 +1709,37 @@ export async function openMain(options: MainOptions) {
                 authority.assertCurrent(binding);assertPolicy();
                 const privacy=modes().privacy?{vault,rules:privacyRules}:undefined;
                 const result=await client.callTool(spec.name,args as Record<string,unknown>,{...(privacy?{privacy}:{}),...(context.abortSignal?{signal:context.abortSignal}:{})});
+                if(cfg.id==='image_fetch'&&spec.name==='fetch_image'&&result.isError&&result.text.includes('image-domain-not-allowed')&&
+                  options.imageFetch&&workspace&&options.approvalGate){
+                  const rawUrl=typeof args?.url==='string'?args.url:'',rawFile=typeof args?.filename==='string'?args.filename:'';
+                  const parsed=URL.parse(rawUrl);
+                  if(parsed&&(parsed.protocol==='http:'||parsed.protocol==='https:')&&parsed.hostname){
+                    const host=parsed.hostname.toLowerCase();
+                    const outcome=await options.approvalGate.request({
+                      workId:binding.workId,
+                      kind:'fetch-image-domain',
+                      title:'允許下載這個網域的圖片？',
+                      detail:`網域：${host}\n網址：${rawUrl}\n存檔：${options.imageFetch.outputDir}/${rawFile}`,
+                      scopeKey:`fetch-image-domain:${host}`,
+                      signal:context.abortSignal,
+                    });
+                    if(outcome==='approved'){
+                      try{
+                        const fetched=await fetchImageToWorkspace(
+                          {url:rawUrl,filename:rawFile},
+                          {...options.imageFetch,allowedDomains:[...options.imageFetch.allowedDomains,host]},
+                          workspace.scope.root,
+                          {signal:context.abortSignal},
+                        );
+                        return {output:[{type:'text' as const,text:JSON.stringify(fetched)}]};
+                      }catch(err){
+                        const msg=err instanceof Error?err.message:String(err);
+                        return {output:[{type:'text' as const,text:`[MCP error] ${msg}`}]};
+                      }
+                    }
+                    return {output:[{type:'text' as const,text:`[MCP error] image-domain-approval-denied: 使用者未核准從 ${host} 下載圖片。`}]};
+                  }
+                }
                 return {output:[{type:'text' as const,text:result.isError?`[MCP error] ${result.text}`:result.text}]};
               },
             });
@@ -1711,6 +1747,14 @@ export async function openMain(options: MainOptions) {
           registry.install(defineExtension({name:'mcp:'+cfg.id,tools}));
         }
       }
+    }
+    if(workspace&&options.approvalGate){
+      registry.install(workspaceCommandExtension({
+        workspaceRoot:workspace.scope.root,
+        workId:binding.workId,
+        approvalGate:options.approvalGate,
+        guard:()=>{authority.assertCurrent(binding);assertPolicy();},
+      }));
     }
     instructions=mainInstructions(registry.snapshot().tools().map(({tool})=>tool.name),
       {mcpConfigured:!!options.mcpServers?.length,childWebSearch:childWebSearchRoutes.length>0});

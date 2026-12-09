@@ -309,6 +309,7 @@ export async function loadMainHost(path){
   }
   const options={directory,workId:config.workId,grant:config.grant,models,authorize,thinking:config.thinking,
     ...(webTools?{webTools}:{}),
+    ...(imageFetch?{imageFetch}:{}),
     ...(hostMcpServers.length?{mcpServers:hostMcpServers}:{}),
     ...(configIdentity?{connectionProfile:configIdentity}:{}),
     ...(config.localMain?.requestTimeoutMs!==undefined?{localRequestTimeoutMs:config.localMain.requestTimeoutMs}:{}),

@@ -7,6 +7,7 @@ import {branchSourceBlockers,type BranchSourceSnapshot} from './branch-source.ts
 import {InputFileStore,type InputFileProvider} from '../knowledge/input-file-store.ts';
 import {PastedImageStore,validateImageRefs,type PastedImageRef} from '../knowledge/pasted-images.ts';
 import {liveStreamHub} from '../host/live-stream.ts';
+import {hostApprovalGate} from '../host/approval-gate.ts';
 import {validateTextUploadPolicy,type DecodePolicy} from '../knowledge/input-file-format.ts';
 import {validateDocumentInputPolicy,type DocumentInputPolicy} from '../documents/document-input-format.ts';
 import type {RecoveryDecision} from './main-recovery.ts';
@@ -461,7 +462,7 @@ export class MainService {
       const claim=this.inbox.claimNext(this.executorId,[...this.transitions.keys()]);
       if(!claim)return;
       const abort=new AbortController();
-      const promise=this.execute(claim,abort.signal).finally(()=>{this.jobs.delete(claim.request.id);liveStreamHub.clearSteps(claim.request.binding.workId);this.wake();
+      const promise=this.execute(claim,abort.signal).finally(()=>{this.jobs.delete(claim.request.id);liveStreamHub.clearSteps(claim.request.binding.workId);hostApprovalGate.cancelWork(claim.request.binding.workId);this.wake();
         if(!this.jobs.size)this.localModel?.settled();this.changed();});
       this.jobs.set(claim.request.id,{workId:claim.request.binding.workId,abort,promise});
       this.changed();
