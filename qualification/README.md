@@ -27,7 +27,7 @@ schema 3 回條只有外部範圍完整、前後身分相同、檢查通過且�
 
 文件主機在啟動時核對已准入的 runtime、工具鏈與快取身分，各專案與工作共用該次 admission。新操作記錄 `environment-startup.json`，不是執行後重新雜湊的證明；舊操作仍依原 `toolchain-after.json`／`runtime-after.json` 契約讀取。執行期間變更固定環境須關閉主機、重新驗證與啟動；不支援熱替換。來源、當次權限、停止證據與輸出內容仍逐操作檢查。
 
-`experiments/` 保留凍結實驗與舊啟動器，不是現行操作入口；其中舊 grant 自動建立、agy Claude 與未隔離 Qwen 路線不符合現在規範，不能直接重跑。這輪只讀程式、保留原 bytes，未重新驗收歷史結果。
+歷史 `experiments/`（含舊版未隔離的 Qwen 啟動器及舊版 grant 腳本）已封存在儲存庫之外。現行離線測試矩陣仍位於 `qualification/lib/cost-convergence-offline.mjs` 與 `test/cost-convergence-offline.test.mjs`。
 
 Rust `crates/mira-core` 是未採用且執行路徑已停用的原型，詳見 [原型邊界](../crates/mira-core/README.md)。模型、工具、子程序與 supervisor 入口均拒絕執行，固定展示不繞過關卡；帳務、隔離及完成判定缺口保留，不計入正式產品驗收。新增 Rust 隔離測試尚未編譯／執行，本機無 Cargo。
 
