@@ -11,7 +11,7 @@ import {classifyRead,classifyWrite,classifyCommand,effectiveDecision,resolvePerm
   type EffectiveDecision,type PermissionDecision,type PermissionMode,type PermissionPolicy,type Tier,type WriteOp} from '../host/permission-policy.ts';
 import {executeWorkspaceCommand} from './workspace-command.ts';
 
-const tools=['read_path','list_path','search_paths','write_path','edit_path','delete_path','run_command'] as const;
+const tools=['read_path','list_path','search_paths','write_path','edit_path','delete_path','run_command','diagnose_system','run_system_repair'] as const;
 type ToolName=typeof tools[number];
 type ToolKind='read'|'write'|'command';
 type AuditOutcome='success'|'denied'|'timeout'|'aborted'|'approval-unavailable'|'error';
@@ -47,6 +47,13 @@ export function readPermissionAudit(auditFile:string,workId:string,limit=20):Per
   let content:string;
   try{content=readFileSync(auditFile,'utf8');}catch(error){if(errno(error)==='ENOENT')return [];throw error;}
   return content.split('\n').map(line=>auditRow(line,workId)).filter(entry=>entry!==undefined).slice(-limit);
+}
+
+export function appendPermissionAudit(stateDirectory:string,entry:PermissionAuditEntry):void {
+  const file=join(stateDirectory,auditName);
+  const existing=lstatSync(file,{throwIfNoEntry:false});
+  if(existing&&!existing.isFile())return refusal('audit-unavailable');
+  appendFileSync(file,JSON.stringify(entry)+'\n',{mode:0o600});
 }
 
 function pathTarget(path:string,policy:PermissionPolicy) {
@@ -210,7 +217,7 @@ function moveToBackup(path:string,backup:string) {
   }
 }
 
-function maskStrings(value:unknown,mask:(text:string)=>string):unknown {
+export function maskStrings(value:unknown,mask:(text:string)=>string):unknown {
   if(typeof value==='string')return mask(value);
   if(Array.isArray(value))return value.map(item=>maskStrings(item,mask));
   if(value&&typeof value==='object')return Object.fromEntries(Object.entries(value).map(([key,item])=>[key,maskStrings(item,mask)]));
@@ -229,8 +236,11 @@ export function machineToolsExtension(o:MachineToolsOptions) {
   // State holds private journals and copies of user files, and is never a model-facing read root.
   const readPolicy={...policy,extraDeniedPaths:[...(policy.extraDeniedPaths??[]),...policy.protectedPaths]};
   const canRead=(path:string)=>classifyRead(path,readPolicy).tier==='L0';
-  const auditFile=join(stateDirectory,auditName);
-  const execute=o.execute??executeWorkspaceCommand;
+  // The default Windows PowerShell alias sc runs Set-Content, not Service Control.
+  const execute=o.execute??((options:Parameters<typeof executeWorkspaceCommand>[0])=>executeWorkspaceCommand({
+    ...options,command:process.platform==='win32'
+      ?'Set-Alias -Name sc -Value "$env:SystemRoot\\System32\\sc.exe" -Option ReadOnly,AllScope -Force; '+options.command:options.command,
+  }));
   const path=Type.String({minLength:1});
   const strict={additionalProperties:false};
   const decisionFor=(tier:Tier,mode:PermissionMode,kind:ToolKind)=>effectiveDecision(tier,mode,{mainIsLocal:o.mainIsLocal,kind});
@@ -263,9 +273,7 @@ export function machineToolsExtension(o:MachineToolsOptions) {
         result.aborted||result.error==='aborted'?'aborted':
         result.error==='permission-denied'||result.error==='denied'?'denied':
         result.error==='approval-unavailable'?'approval-unavailable':'error';
-      const existing=lstatSync(auditFile,{throwIfNoEntry:false});
-      if(existing&&!existing.isFile())return refusal('audit-unavailable');
-      appendFileSync(auditFile,JSON.stringify({...entry,outcome,...(backupPath?{backupPath}:{})})+'\n',{mode:0o600});
+      appendPermissionAudit(stateDirectory,{...entry,outcome,...(backupPath?{backupPath}:{})});
     }
     const masked=(value:Result)=>o.maskText?maskStrings(value,o.maskText) as Result:value;
     const output=masked(result);

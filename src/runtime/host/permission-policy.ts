@@ -318,7 +318,13 @@ const fileWriters=new Set(['out-file','set-content','add-content','tee-object'])
 const fileTransfers=new Set(['cp','copy','copy-item','mv','move','move-item']);
 const fileCreators=new Set(['mkdir','md','new-item','ni','touch']);
 const readers=new Set(['rg','grep','select-string','findstr','ls','dir','get-childitem','gci','pwd','get-location','get-content','gc',
-  'cat','type','head','tail','wc','which','where','get-command','pytest','nvidia-smi','cd','set-location']);
+  'cat','type','head','tail','wc','which','where','get-command','pytest','nvidia-smi','cd','set-location',
+  'get-winevent','get-eventlog','get-pnpdevice','get-service','get-netadapter','get-netipaddress','get-netipconfiguration',
+  'get-dnsclientserveraddress','ipconfig','test-netconnection','ping','tracert','nslookup','netstat','get-physicaldisk',
+  'get-disk','get-volume','get-psdrive','get-computerinfo','get-ciminstance','systeminfo','driverquery','tasklist','get-process']);
+const registryHive=/^(?:Microsoft\.PowerShell\.Core[\\/])?(?:Registry::)?(?:[\\/]{2}[^\\/]+[\\/])?(?:HKLM|HKEY_LOCAL_MACHINE):?((?:[\\/].*)|(?:sam|security)(?:[\\/].*)?)$/i;
+const ipconfigRead=new Set(['/all','/allcompartments','/displaydns','/showclassid','/?']);
+const dismRead=new Set(['/online','/cleanup-image','/checkhealth','/scanhealth']);
 const diskCommands=new Set(['format','format-volume','diskpart','clear-disk','initialize-disk','remove-partition','bcdedit','bootrec']);
 const registryWriters=new Set(['set-itemproperty','new-itemproperty','remove-itemproperty']);
 const serviceWriters=new Set(['start-service','stop-service','restart-service','set-service','new-service','remove-service']);
@@ -392,6 +398,11 @@ function classifySegment(segment: Segment,scope: ReturnType<typeof pathPolicy>,b
       word.split(/['"(),=]/).some(fragment=>fragment!==word&&fragment!==value&&paths(fragment).some(scope.credential));
   }))
     return decision('L3','command-credential','指令會存取憑證或主機禁止存取的路徑。');
+
+  if(scope.platform==='win32'&&args.some(word=>{
+    const path=registryHive.exec(argumentPath(word).replace(/^[‘’“”]|[‘’“”]$/g,''))?.[1];
+    return path!==undefined&&/^\\(?:sam|security)(?:\\|$)/i.test(win32.normalize('\\'+path.replace(/^[\\/]+/,'')));
+  }))return decision('L3','command-credential','指令會存取受保護的系統登錄。');
 
   if(diskCommands.has(command)||(command==='vssadmin'&&first==='delete')||(command==='cipher'&&lower.some(arg=>/^\/w(?::|$)/.test(arg))))
     return decision('L3','command-system-destructive','指令可能破壞磁碟、開機資料或系統備份。');
@@ -467,7 +478,13 @@ function classifySegment(segment: Segment,scope: ReturnType<typeof pathPolicy>,b
   const safeNode=command==='node'&&(
     (args.length===1&&['-v','--version'].includes(first))||first==='--check'||first==='--test'||(first==='--experimental-strip-types'&&second==='--test'))&&
     !args.some(arg=>/^(?:-[er]|--(?:eval|require|import|loader|experimental-loader))(?:=|$)/.test(arg));
-  const allowed=(readers.has(command)&&!args.some(arg=>/^--(?:pre|pre-glob)(?:=|$)/.test(arg)))||safeGit||safeNode||
+  const diagnostic=(command==='sc'&&['query','qc','queryex'].includes(first))||
+    (command==='pnputil'&&/^[-/]enum-(?:devices|drivers)$/.test(first))||
+    (command==='reg'&&first==='query')||
+    (command==='dism'&&lower.includes('/online')&&lower.includes('/cleanup-image')&&
+      lower.some(arg=>arg==='/checkhealth'||arg==='/scanhealth')&&lower.every(arg=>dismRead.has(arg)));
+  const allowed=(readers.has(command)&&!args.some(arg=>/^--(?:pre|pre-glob)(?:=|$)/.test(arg))&&
+    (command!=='ipconfig'||lower.every(arg=>!/^[-/]/.test(arg)||ipconfigRead.has(arg))))||diagnostic||safeGit||safeNode||
     (command==='npm'&&(first==='test'||(first==='run'&&/^(?:typecheck|test(?::.+)?|build|lint|check)$/.test(second))))||
     command==='tsc'||(command==='npx'&&first==='tsc')||
     (command==='cargo'&&['check','test','build','clippy'].includes(first))||

@@ -22,6 +22,7 @@ import {fetchImageToWorkspace,type ValidatedImageFetchConfig} from '../web/image
 import type {ApprovalGate} from '../host/approval-gate.ts';
 import {isPermissionMode,type PermissionMode,type PermissionPolicy} from '../host/permission-policy.ts';
 import {machineToolsExtension,readPermissionAudit} from './machine-tools.ts';
+import {systemToolsExtension} from './system-tools.ts';
 import {workspaceCommandExtension} from './workspace-command.ts';
 import {composeOwnerForward,looksLikeCredential,ownerSegments,type OwnerTurn} from '../delegation/owner-forward.ts';
 import {createAgentWorker,agentRouteNames,agentQuotaRoute,isReviewRoute,isDiscussionRoute,isOneShotRoute,candidateSnapshot,parseReviewVerdict,splitModel,type AgentRouteConfig} from '../delegation/agent-workers.ts';
@@ -1773,14 +1774,16 @@ export async function openMain(options: MainOptions) {
       }
     }
     if(options.permissions){
-      registry.install(machineToolsExtension({
-        policy:options.permissions,stateDirectory:directory,workId:binding.workId,
-        defaultCwd:workspace?.scope.root??process.cwd(),mainIsLocal:options.grant.provider==='local-openai',
+      const machineOptions={
+        policy:options.permissions,stateDirectory:directory,workId:binding.workId,defaultCwd:workspace?.scope.root??process.cwd(),
         getMode:()=>modes().permissionMode??options.permissions?.defaultMode??'default',approvalGate:options.approvalGate,
-        judgeCommand:cloudJudge,
         guard:()=>{authority.assertCurrent(binding);assertPolicy();},
-        maskText:text=>modes().privacy?vault.mask(text,privacyRules).text:text,
+        maskText:(text:string)=>modes().privacy?vault.mask(text,privacyRules).text:text,
+      };
+      registry.install(machineToolsExtension({
+        ...machineOptions,mainIsLocal:options.grant.provider==='local-openai',judgeCommand:cloudJudge,
       }));
+      registry.install(systemToolsExtension(machineOptions));
     }else if(workspace&&options.approvalGate){
       registry.install(workspaceCommandExtension({
         workspaceRoot:workspace.scope.root,

@@ -172,6 +172,34 @@ test('credentials are denied in all modes, with ordinary system and Gemini reads
   for(const path of ['','x\0y','C:relative'])assert.equal(classifyRead(path,policy).category,'invalid-path');
 });
 
+test('Windows diagnostic queries are L1; mutating switches, redirects and protected hives stay restricted',()=>{
+  const queries=['Get-WinEvent','Get-EventLog','Get-PnpDevice','Get-Service','Get-NetAdapter','Get-NetIPAddress',
+    'Get-NetIPConfiguration','Get-DnsClientServerAddress','ipconfig','ipconfig /allcompartments /all','ipconfig /displaydns',
+    'Test-NetConnection localhost','ping localhost','tracert localhost','nslookup localhost','netstat','Get-PhysicalDisk',
+    'Get-Disk','Get-Volume','Get-PSDrive','Get-ComputerInfo','Get-CimInstance Win32_ReliabilityRecords','systeminfo',
+    'driverquery','tasklist','Get-Process','sc query','sc.exe qc EventLog','SC QUERYEX','PnPUtil /ENUM-DEVICES',
+    'pnputil /enum-drivers','pnputil -enum-drivers',String.raw`reg query HKLM\SOFTWARE\Fixture`,
+    'DISM.EXE /Online /Cleanup-Image /CheckHealth','dism /scanhealth /cleanup-image /online'];
+  const changes=['sc start EventLog','sc stop EventLog','sc delete Fixture','sc config Fixture','sc create Fixture',
+    'pnputil /scan-devices','pnputil /add-driver ./driver.inf','reg copy HKCU/Software/Fixture HKCU/Software/Copy',
+    'reg add HKLM/Software/Fixture','reg delete HKLM/Software/Fixture','reg import fixture.reg','reg restore HKCU/Soft fixture.hiv',
+    'dism /online /cleanup-image /restorehealth','dism /online /cleanup-image /checkhealth /restorehealth',
+    'dism /online /cleanup-image /scanhealth /logpath:C:/work/custom.log','dism /cleanup-image /checkhealth',
+    'ipconfig /release','ipconfig /renew6','ipconfig /flushdns','ipconfig /registerdns','ipconfig /setclassid Adapter',
+    'sc query > listing.txt','Get-WinEvent > listing.txt'];
+  const restricted=[String.raw`reg query HKLM\SAM`,String.raw`reg query "HKLM\SECURITY"`,
+    String.raw`reg.exe query HKEY_LOCAL_MACHINE\SECURITY`,String.raw`reg query hklm:\Sam\Domains`,
+    String.raw`reg add HKEY_LOCAL_MACHINE:\Security\Policy`,String.raw`reg query \\remote\HKLM\SAM`,
+    'Get-ChildItem hKlM:/SeCuRiTy/Policy','Get-ChildItem HKLM:/SOFTWARE/../SAM',
+    'Get-ChildItem ‘HKLM:/SAM’',
+    String.raw`Get-ItemProperty -LiteralPath:Registry::HKEY_LOCAL_MACHINE\SAM\Domains`,
+    String.raw`Get-EventLog -LogName System > C:\work\private\out.log`,
+    String.raw`Get-WinEvent -Path C:\Users\EXAMPLE\.ssh\id_ed25519`,'sc stop WinDefend'];
+  for(const [tier,commands] of [['L1',queries],['L2',changes],['L3',restricted]]){
+    for(const command of commands)assert.equal(classifyCommand(command,cwd,windows).tier,tier,command);
+  }
+});
+
 test('write tiers protect host, Git and system files and never make deletes L1',()=>{
   const policy={...windows,gitRunner:foundGit};
   for(const path of ['C:/Windows/a','C:/PROGRAM FILES (X86)/a','C:/ProgramData/a','C:/work/.GIT/objects/1',
