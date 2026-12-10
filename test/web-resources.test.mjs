@@ -196,3 +196,18 @@ test('slash command /plan expands to a structured plan directive on submit',asyn
  assert.equal(sent.length,1);
  assert.match(JSON.parse(sent[0].body).message,/計畫模式.*重構登入模組/s);
 });
+test('provider-usage-refresh shows cooldown reason when disabled and resets when allowed',async()=>{
+ const r1=base();r1.providerUsage={...quota(),refreshAllowedInMs:45000};
+ const f1=await client(r1);
+ const btn1=f1.elements.get('provider-usage-refresh');
+ assert.equal(btn1.disabled,true);
+ assert.equal(btn1.textContent,'更新額度（45 秒後可再查）');
+ const r2=base();r2.providerUsage={...quota(),refreshAllowedInMs:90000};
+ const f2=await client(r2);
+ assert.equal(f2.elements.get('provider-usage-refresh').textContent,'更新額度（2 分鐘後可再查）');
+ const r3=base();r3.providerUsage={...quota(),refreshAllowedInMs:0};
+ const f3=await client(r3);
+ const btn3=f3.elements.get('provider-usage-refresh');
+ assert.equal(btn3.disabled,false);
+ assert.equal(btn3.textContent,'更新額度');
+});

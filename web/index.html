@@ -30,9 +30,8 @@
           <button id="conversation-clear" class="quiet" type="button" aria-label="清除對話搜尋">清除</button>
         </div>
         <details class="search-help"><summary aria-label="對話搜尋說明">搜尋說明</summary><p id="conversation-search-help" class="subtle">搜尋對話名稱、你的訊息和 Mira 的回答。多個詞用空白分隔。</p></details>
-        <p id="conversation-search-status" class="subtle" role="status" aria-live="polite" aria-atomic="true"></p>
       </div>
-      <button id="conversation-trash-toggle" class="quiet" type="button" aria-pressed="false">垃圾桶</button><div id="conversation-list" aria-label="已載入的對話"></div>
+      <div class="conversation-list-bar"><p id="conversation-search-status" class="subtle" role="status" aria-live="polite" aria-atomic="true"></p><button id="conversation-trash-toggle" class="quiet" type="button" aria-pressed="false">垃圾桶</button></div><div id="conversation-list" aria-label="已載入的對話"></div>
       <button id="more-chats" class="quiet" type="button" hidden>更多對話</button>
     </details>
     <nav aria-label="工作頁面">
@@ -67,7 +66,7 @@
           <section id="live-steps" class="live-steps" aria-label="任務進度清單" hidden></section>
           <p id="context-status" class="context-status" role="status" hidden></p>
           <p id="execution-status" class="notice" role="status" hidden></p>
-          <p id="notice" class="notice" role="status" hidden></p>
+          <div id="notice-bar" class="notice-bar" hidden><p id="notice" class="notice" role="status" hidden></p><button id="notice-dismiss" class="icon-button notice-dismiss" type="button" aria-label="關閉提示">✕</button></div>
           <p id="night-note" class="notice" role="status" hidden><span id="night-text"></span> <button id="night-off" type="button" class="quiet">不用再提醒</button></p>
           <p id="rerun-draft" class="notice" hidden>這是重做的草稿，送出後會開始新的一次執行。<button id="cancel-rerun" type="button" class="quiet">取消重做</button></p>
           <form id="composer"><details id="input-files"><summary>加入檔案</summary><p id="input-file-policy" class="subtle"></p><button id="start-pdf-chat" type="button" class="quiet" hidden>開啟可上傳 PDF 的新對話</button><label id="input-file-label" for="input-file-picker">選擇檔案</label><input id="input-file-picker" type="file" multiple aria-describedby="input-file-policy"><div id="input-file-list" aria-live="polite"></div><section id="input-file-preview" aria-label="來源檔案預覽" hidden></section></details><div id="pasted-images" class="pasted-images" aria-live="polite" hidden></div><div id="slash-menu" class="slash-menu" role="listbox" aria-label="快捷指令" hidden></div><label for="message" class="sr-only">交辦或接續工作</label><textarea id="message" name="message" rows="1" placeholder="跟 Mira 說…（輸入 / 使用快捷指令，Ctrl+V 可直接貼圖）" required></textarea><div class="send-row"><span id="main-route" class="main-route" role="group" aria-label="主模型" hidden><span>主模型</span><select id="main-route-select" aria-label="主模型"></select><select id="main-effort-select" aria-label="思考強度" hidden></select><button id="main-apply" type="button" class="quiet" hidden>切換</button></span><span id="conversation-modes" class="mode-toggles" role="group" aria-label="對話模式" hidden><label class="mode-toggle" title="開：送到雲端的內容只帶任務需要的部分，私人詞與個資換成代號。關：可以帶完整前因後果。"><input type="checkbox" id="mode-privacy"><span>隱私</span></label><label class="mode-toggle" title="開：Mira 覺得值得時，會請三家最強的模型各自獨立回答，再由 Mira 依證據選一個。"><input type="checkbox" id="mode-discussion"><span>討論</span></label><select id="mode-permission" class="mode-select" aria-label="權限模式"><option value="plan">唯讀規劃</option><option value="default" selected>標準</option><option value="full-auto">全自動</option></select></span><span id="draft-state" class="subtle">Enter 送出，Shift + Enter 換行</span><button id="discard" type="button" class="quiet" hidden>放棄重試</button><button id="send" type="submit">送出</button></div></form>
@@ -101,8 +100,8 @@
         </div>
       </section>
       <section id="topics-panel" hidden aria-label="依主題找對話">
-        <div class="memory-intro"><h2>主題</h2><p class="subtle">每段對話回覆後，本機模型會幫它取一句標題、分到一個主題。點一段就回到那段對話。</p></div>
-        <form id="topics-search"><label for="topics-query" class="sr-only">搜尋主題</label><div class="search-row"><input id="topics-query" type="search" maxlength="200" autocomplete="off" placeholder="篩選主題或標題…"><button type="submit" class="quiet">搜尋</button></div></form>
+        <div class="memory-intro"><p class="subtle">每段對話回覆後，本機模型會幫它取一句標題、分到一個主題。點一段就回到那段對話。</p></div>
+        <form id="topics-search"><label for="topics-query" class="sr-only">搜尋主題</label><div class="search-row"><input id="topics-query" type="search" maxlength="200" autocomplete="off" placeholder="篩選主題或標題…"><button type="submit" class="quiet">搜尋</button><button id="topics-clear" type="button" class="quiet" hidden>清除</button></div></form>
         <p id="topics-status" class="subtle" role="status"></p><div id="topics-list"></div>
         <div class="pagination"><button id="topics-prev" class="quiet" hidden>上一頁</button><button id="topics-next" class="quiet" hidden>下一頁</button></div>
         <section id="topics-detail" class="memory-detail" hidden tabindex="-1" aria-label="主題來源"></section>

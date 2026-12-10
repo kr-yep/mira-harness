@@ -56,8 +56,20 @@ Object.assign(errors,{
   'work-transition-in-progress':'Mira 正在更新這項工作，請稍候再試。',
   'service-state-changed':'狀態剛有變動；這次沒有開始新的工作，草稿仍保留。'});
 const inputFiles=createInputFiles({document,api,context:()=>[sessionEpoch,current?.workId,selectedConversation],storage:localStorage,uuid:()=>crypto.randomUUID(),onError:message=>error(message),onImageFiles:files=>attachImageFiles(files)});
+let noticeTimer;
 function error(message){$('error').textContent=message;$('error').hidden=!message;}
-function notice(message){$('notice').textContent=message;$('notice').hidden=!message;}
+function notice(message,options){
+  clearTimeout(noticeTimer);
+  const el=$('notice'),bar=$('notice-bar');
+  el.textContent=message;el.hidden=!message;
+  if(bar)bar.hidden=!message;
+  const autoHideMs=options?.autoHideMs??0;
+  if(message&&autoHideMs>0){
+    noticeTimer=setTimeout(()=>{if($('notice')?.textContent===message)notice('');},autoHideMs);
+    noticeTimer?.unref?.();
+  }
+}
+$('notice-dismiss')?.addEventListener?.('click',()=>notice(''));
 /** Upcoming schedule items from personal memory on the welcome page (Mira cannot message the owner at a set time). */
 function renderReminders(list){
   const box=$('welcome-reminders');if(!box)return;
@@ -154,10 +166,15 @@ function schedulePrivateRetry(){
   },Math.min(10000,1000+privateRetries*500));
   privateRetry?.unref?.();
 }
+function updateComposerPlaceholder(){
+  const message=$('message');if(!message||message.dataset?.ideaPrompt==='1')return;
+  message.placeholder=presentation.mobile()?'跟 Mira 說…（輸入 / 用指令）':'跟 Mira 說…（輸入 / 使用快捷指令，Ctrl+V 可直接貼圖）';
+}
 function draft(){
-  $('discard').hidden=!pending;$('draft-state').textContent=pending?'這則訊息的保存回覆尚待確認。':presentation.mobile()?'Enter 換行，按送出才會交給 Mira':'Enter 送出，Shift + Enter 換行';
+  $('discard').hidden=!pending;$('draft-state').textContent=pending?'這則訊息的保存回覆尚待確認。':presentation.mobile()?'Enter 換行':'Enter 送出，Shift + Enter 換行';
   $('send').textContent=pending?'重試保存':rerunOf?'送出並重做這題':'送出';inputFiles.lock(!!pending||busy);
   $('rerun-draft').hidden=!rerunOf;$('cancel-rerun').disabled=!!pending||busy;
+  updateComposerPlaceholder();
   presentation.resizeComposer();
 }
 function clearPending(){pending=undefined;localStorage.removeItem(storageKey);draft();}
@@ -302,7 +319,7 @@ function render(){
       section.append(heading,p);
       if(className==='question'||item.outcome?.message){
         const actions=node('div','','message-actions'),copy=button(className==='question'?'複製訊息':'複製回答',async()=>{
-          try{await navigator.clipboard.writeText(text);notice(className==='question'?'訊息已複製。':'回答已複製。');}
+          try{await navigator.clipboard.writeText(text);notice(className==='question'?'訊息已複製。':'回答已複製。',{autoHideMs:3500});}
           catch{error('瀏覽器未允許複製，請長按或選取文字複製。');}
         });copy.dataset.focusKey='copy:'+item.id+':'+className;actions.append(copy);
         if(className==='question'&&current?.conversationsEnabled){
@@ -532,7 +549,16 @@ function renderResources(resources,state){
   const auditOpen=[...region.children].some(child=>child.open&&child.dataset?.permissionAudit===state?.workId);
   try{region.replaceChildren();
   const quota=resources?.providerUsage,quotaButton=$('provider-usage-refresh');quotaButton.hidden=!quota;
-  quotaButton.disabled=quotaRefreshing||quota?.state==='refreshing'||quota?.state==='storage-unavailable'||quota?.clockRegressed===true||quota?.refreshAllowedInMs>0;
+  const refreshCooldownMs=quota?.refreshAllowedInMs>0?quota.refreshAllowedInMs:0;
+  quotaButton.disabled=quotaRefreshing||quota?.state==='refreshing'||quota?.state==='storage-unavailable'||quota?.clockRegressed===true||refreshCooldownMs>0;
+  let refreshLabel='更新額度';
+  if(quotaRefreshing||quota?.state==='refreshing')refreshLabel='正在更新額度…';
+  else if(refreshCooldownMs>0){
+    const secs=Math.max(1,Math.ceil(refreshCooldownMs/1000));
+    refreshLabel=`更新額度（${secs>=60?Math.ceil(secs/60)+' 分鐘後可再查':secs+' 秒後可再查'}）`;
+  }else if(quota?.state==='storage-unavailable')refreshLabel='更新額度（紀錄暫時無法寫入）';
+  else if(quota?.clockRegressed===true)refreshLabel='更新額度（請先確認電腦時間）';
+  quotaButton.textContent=refreshLabel;quotaButton.title=refreshLabel;
   renderAttention(region,state);
   const main=node('div','','resource-group');main.append(node('h3','主模型'));
   const m=resources?.main;
@@ -800,7 +826,17 @@ async function loadWorkspaceDiffs(){
     }
   }catch{if(owns())diffsBox.replaceChildren(node('p','異動對照暫時無法讀取。','subtle'));}
 }
-$('output-files').addEventListener('toggle',()=>{if($('output-files').open)void loadOutputs();else clearOutputs();});
+$('output-files').addEventListener('toggle',()=>{
+  if($('output-files').open){
+    if(presentation.mobile()&&$('input-files')?.open)$('input-files').open=false;
+    void loadOutputs();
+  }else clearOutputs();
+  presentation.resizeComposer();
+});
+$('input-files')?.addEventListener?.('toggle',()=>{
+  if($('input-files').open&&presentation.mobile()&&$('output-files')?.open)$('output-files').open=false;
+  presentation.resizeComposer();
+});
 if($('workspace-diffs'))$('workspace-diffs').addEventListener('toggle',()=>{if($('workspace-diffs').open)void loadWorkspaceDiffs();});
 $('output-files-refresh').onclick=()=>void loadOutputs();
 // Opening the panel refreshes quota that is more than 30 minutes old (owner 2026-12-02: the 11/17 numbers were still shown).
@@ -1216,7 +1252,7 @@ function renderConversations(){
       if(rowTrashed){void changeConversationTrash(chat,false);return;}
       actions.replaceChildren(node('p','移到垃圾桶後仍可還原。'),
         button('確認移到垃圾桶',()=>void changeConversationTrash(chat,true)),button('取消',()=>{menu.open=false;resetActions();summary.focus();}));
-      actions.children[1]?.focus();
+      actions.children[1]?.focus();actions.scrollIntoView?.({block:'nearest'});
      });
     const renameButton=button('重新命名',()=>{
       const label=node('label','對話名稱'),name=node('input','');name.value=chat.title;name.maxLength=240;name.setAttribute('aria-label','對話名稱');
@@ -1229,7 +1265,7 @@ function renderConversations(){
         try{const result=await api('conversations/rename',{conversationId:chat.id,title,expectedTitle:chat.title});
           if(epoch!==sessionEpoch)return;
           conversations.set(chat.id,result);if(selectedConversation===chat.id&&current){current.title=result.title;if(!onSidePage())$('view-title').textContent=result.title;}
-          await loadConversations();if(epoch!==sessionEpoch)return;restoreFocus($('conversation-list'),'conversation:'+chat.id,$('conversation-trash-toggle'));notice('對話名稱已更新。');error('');
+          await loadConversations();if(epoch!==sessionEpoch)return;restoreFocus($('conversation-list'),'conversation:'+chat.id,$('conversation-trash-toggle'));notice('對話名稱已更新。',{autoHideMs:3500});error('');
         }catch(e){
           if(epoch!==sessionEpoch){if(auth&&auth===csrf)await loadConversations();return;}
           const message=e.code?e.message:'暫時無法儲存名稱，已保留你的輸入，請再試一次。';hint.textContent=message;
@@ -1250,11 +1286,11 @@ function renderConversations(){
     const pinButton=button(chat.pinned?'取消置頂':'置頂對話',async()=>{
       if(pinButton.disabled)return;pinButton.disabled=true;const epoch=sessionEpoch;
       try{await api('conversations/pin',{conversationId:chat.id,pinned:!chat.pinned});if(epoch!==sessionEpoch)return;
-        await loadConversations();restoreFocus($('conversation-list'),'conversation:'+chat.id,$('conversation-query'));notice(chat.pinned?'已取消置頂。':'已置頂；手機與電腦共用。');
+        await loadConversations();restoreFocus($('conversation-list'),'conversation:'+chat.id,$('conversation-query'));notice(chat.pinned?'已取消置頂。':'已置頂；手機與電腦共用。',{autoHideMs:3500});
       }catch(e){if(epoch===sessionEpoch)error(e.message);}finally{pinButton.disabled=false;}
     });
     function resetActions(){actions.replaceChildren(renameButton,pinButton,manageButton);}
-    resetActions();menu.append(actions);menu.addEventListener('toggle',()=>{if(menu.open)actions.children[0]?.focus();});entry.append(row,menu);
+    resetActions();menu.append(actions);menu.addEventListener('toggle',()=>{if(menu.open){actions.children[0]?.focus();actions.scrollIntoView?.({block:'nearest'});}});entry.append(row,menu);
     // Pinned conversations come first and carry their own label; the rest are newest first. A conversation with no
     // message yet stays in the group above it, and groups only move towards 更早, so each heading appears once, in order.
     if(grouped&&!chat.pinned){
@@ -1374,7 +1410,7 @@ $('new-chat').onclick=async()=>{
   }catch(e){if(epoch===sessionEpoch){error(e.message);$('new-chat').textContent='重試建立對話';}}
   finally{creatingConversation=false;$('new-chat').disabled=false;try{if(!sessionStorage.getItem('mira-new-chat-request'))$('new-chat').textContent='新增對話';}catch{}}
 };
-$('start-idea').onclick=()=>{$('message').placeholder='你在想什麼？從還沒整理好的念頭開始也可以。';$('message').focus();};
+$('start-idea').onclick=()=>{if($('message').dataset)$('message').dataset.ideaPrompt='1';$('message').placeholder='你在想什麼？從還沒整理好的念頭開始也可以。';$('message').focus();};
 $('start-files').onclick=()=>{$('input-files').open=true;presentation.resizeComposer();$('input-file-picker').focus();};
 $('start-continue').onclick=()=>{presentation.openNavigation?.();$('conversation-navigation').open=true;$('conversation-query').focus();};
 $('start-pdf-chat').onclick=async()=>{
@@ -1513,13 +1549,15 @@ function selectTab(memory){clearTopics();clearSettings();memoryOpen=memory;$('me
 }
 // Side pages hide the conversation's subtitle, progress line and work controls; they belong to the chat.
 function markPage(){$('stage').dataset.page=onSidePage()?'side':'chat';}
+function syncTopicsClear(){const btn=$('topics-clear');if(btn)btn.hidden=!$('topics-query')?.value.trim();}
 function clearTopics(){topicsOpen=false;topicsRequest++;topicDetailRequest++;topicsPage=undefined;topicsSearch=undefined;
   $('topics-panel').hidden=true;$('topics-tab').setAttribute('aria-pressed','false');$('topics-list').replaceChildren();
-  $('topics-detail').replaceChildren();$('topics-detail').hidden=true;$('topics-status').textContent='';$('topics-query').value='';
+  $('topics-detail').replaceChildren();$('topics-detail').hidden=true;$('topics-status').textContent='';$('topics-query').value='';syncTopicsClear();
   $('topics-prev').hidden=true;$('topics-next').hidden=true;}
 function selectTopics(){selectTab(false);topicsOpen=true;$('chat-panel').hidden=true;$('topics-panel').hidden=false;
   $('topics-tab').setAttribute('aria-pressed','true');$('chat-tab').setAttribute('aria-pressed','false');$('view-title').textContent='主題';markPage();}
 async function browseTopics(){
+  syncTopicsClear();
   const ticket=++topicsRequest,epoch=sessionEpoch;$('topics-detail').hidden=true;$('topics-prev').hidden=true;$('topics-next').hidden=true;
   $('topics-list').replaceChildren();$('topics-status').textContent='正在整理…';
   const owns=()=>ticket===topicsRequest&&epoch===sessionEpoch&&topicsOpen;
@@ -1568,6 +1606,11 @@ if($('reserve-range')){
 for(const value of ['system','light','dark'])$('theme-'+value).onchange=()=>{try{if(value==='system')localStorage.removeItem(THEME_KEY);else localStorage.setItem(THEME_KEY,value);}catch{}applyTheme(value);};
 $('night-reminder').onchange=()=>{try{if($('night-reminder').checked)localStorage.removeItem('mira-night-off');else localStorage.setItem('mira-night-off','1');}catch{}};
 $('topics-search').onsubmit=event=>{event.preventDefault();void browseTopics();};
+$('topics-query')?.addEventListener?.('input',syncTopicsClear);
+$('topics-query')?.addEventListener?.('keydown',event=>{
+  if(event.key==='Escape'&&!event.isComposing&&$('topics-query').value){event.preventDefault();$('topics-query').value='';syncTopicsClear();void browseTopics();}
+});
+if($('topics-clear'))$('topics-clear').onclick=()=>{$('topics-query').value='';syncTopicsClear();void browseTopics();$('topics-query').focus();};
 async function browseMemory(offset=0,continuation=false){
   const ticket=++memoryRequest,epoch=sessionEpoch;clearDetail();memoryPage=undefined;
   $('memory-prev').hidden=true;$('memory-next').hidden=true;$('memory-export-note').hidden=true;$('memory-list').replaceChildren();$('memory-status').textContent='正在讀取記憶清單…';
@@ -1625,7 +1668,7 @@ async function inspectMemory(id,offset=0){
     history.append(versions);const pages=node('div','','controls');
     if(offset)pages.append(button('較新的版本',()=>void inspectMemory(id,Math.max(0,offset-20))));
     if(packet.history.nextOffset!==null)pages.append(button('較舊的版本',()=>void inspectMemory(id,packet.history.nextOffset)));
-    history.append(pages,oldBody);detail.focus();
+    history.append(pages,oldBody);detail.scrollIntoView?.({block:'start'});detail.focus();
   }catch(e){if(valid())detail.replaceChildren(button('返回清單',()=>{clearDetail();$('memory-query').focus();}),node('p',e.message));}
 }
 // The owner edits or deletes an entry directly; the change is recorded as the owner's own words and the old
@@ -1714,7 +1757,7 @@ $('composer').addEventListener('submit',async event=>{
   finally{busy=false;$('send').disabled=!!current?.trashed;draft();}
 });
 $('discard').onclick=()=>{if(confirm('放棄重試？已送出的工作不會取消。')){rerunOf=undefined;saveRerun();clearPastedImages();clearPending();$('message').value='';presentation.resizeComposer();try{saveDraft();error('');}catch{error('清除草稿尚未保存到瀏覽器。');}}};
-$('cancel-rerun').onclick=()=>{if(pending||busy||!confirm('取消並清除這份重做草稿？已保存的原本工作不受影響。'))return;rerunOf=undefined;$('message').value='';saveRerun();saveDraft();draft();notice('已取消重做。');};
+$('cancel-rerun').onclick=()=>{if(pending||busy||!confirm('取消並清除這份重做草稿？已保存的原本工作不受影響。'))return;rerunOf=undefined;$('message').value='';saveRerun();saveDraft();draft();notice('已取消重做。',{autoHideMs:3500});};
 for(const action of ['stop','resume','amend'])$(action).onclick=async()=>{
   if(action==='amend'&&!confirm('更正會停止目前的工作，之前的要求會保留。要繼續嗎？'))return;
   $(action).disabled=true;actionBusy++;error('');
@@ -1766,6 +1809,7 @@ function setupPresentation(){
     const viewport=window.visualViewport;
     if(viewport&&viewport.scale===1)document.documentElement.style.setProperty('--viewport-height',viewport.height+'px');
     else document.documentElement.style.removeProperty('--viewport-height');
+    updateComposerPlaceholder();
     resizeComposer();
   }
   narrow.addEventListener('change',()=>{

@@ -44,6 +44,7 @@ async function client(route,stateOverride,initialSession=new Map(),boot={}){
   sandbox.document.createElement=tag=>{const e=new Element();e.ownerDocument=sandbox.document;boot.onCreateElement?.(tag,e);return e;};
   sandbox.navigator={clipboard:{writeText:boot.copy??(async()=>{})}};
   sandbox.localStorage=storage(saved);sandbox.sessionStorage=storage(sessionSaved);if(boot.Date)sandbox.Date=boot.Date;
+  if(boot.setTimeout)sandbox.setTimeout=boot.setTimeout;if(boot.clearTimeout)sandbox.clearTimeout=boot.clearTimeout;
   let browser;
   if(boot.presentation){
     const narrow={matches:boot.presentation.mobile??true,listeners:{},addEventListener(name,fn){this.listeners[name]=fn;}};
@@ -1089,4 +1090,56 @@ test('a 你說的 entry does not show the 依你說的原話 placeholder; other 
     assert.equal(/適用條件/.test(c.$('memory-detail').textContent),shown);
     assert.equal(/依你說的原話/.test(c.$('memory-detail').textContent),false);
   }
+});
+
+test('notice bar shows dismiss button, closes on click, and copy toast auto-hides',async()=>{
+  const scheduled=[];
+  const state={conversationId:'active',workId:'test',revision:1,conversationsEnabled:true,modes:{privacy:false,discussion:false},
+    inputs:[{id:'r1',sequence:1,state:'answered',message:'問題',outcome:{message:'回答內容'}}],calls:[],workers:[],paused:false,running:0};
+  const c=await client(async()=>({}),async()=>state,new Map(),{
+    setTimeout:(fn,ms)=>{const id={fn,ms,cleared:false,unref(){}};scheduled.push(id);return id;},
+    clearTimeout:id=>{if(id)id.cleared=true;}
+  });
+  await settle();
+  const copyAnswer=find(c.$('messages'),'複製回答');
+  assert.ok(copyAnswer);
+  await copyAnswer.onclick();await settle();
+  assert.equal(c.$('notice-bar').hidden,false);
+  assert.equal(c.$('notice').hidden,false);
+  assert.equal(c.$('notice').textContent,'回答已複製。');
+  const timer=scheduled.find(t=>t.ms===3500&&!t.cleared);
+  assert.ok(timer,'copy toast schedules a 3.5s auto-hide timer');
+  timer.fn();
+  assert.equal(c.$('notice-bar').hidden,true);
+  assert.equal(c.$('notice').hidden,true);
+  assert.equal(c.$('notice').textContent,'');
+  c.$('mode-privacy').checked=true;
+  const route=c.$('mode-privacy');
+  assert.ok(route);
+  await copyAnswer.onclick();await settle();
+  assert.equal(c.$('notice-bar').hidden,false);
+  c.$('notice-dismiss').listeners.click();
+  assert.equal(c.$('notice-bar').hidden,true);
+  assert.equal(c.$('notice').textContent,'');
+});
+
+test('topics-clear resets the topic query and reloads all topics',async()=>{
+  const conversations=[
+    {id:'1',title:'海報排版修改',topic:'畢業專題'},
+    {id:'2',title:'這週的進度報告',topic:'畢業專題'},
+    {id:'3',title:'其他話題',topic:'生活'},
+  ];
+  const c=await client(path=>path.startsWith('/api/conversations')?{items:conversations,nextBefore:null}:[]);
+  await settle();
+  c.$('topics-tab').onclick();await settle();
+  assert.equal(c.$('topics-clear').hidden,true);
+  c.$('topics-query').value='進度';
+  c.$('topics-query').listeners.input();
+  assert.equal(c.$('topics-clear').hidden,false);
+  c.$('topics-search').onsubmit({preventDefault(){}});await settle();
+  assert.equal(c.$('topics-list').textContent,'畢業專題（1）這週的進度報告');
+  c.$('topics-clear').onclick();await settle();
+  assert.equal(c.$('topics-query').value,'');
+  assert.equal(c.$('topics-clear').hidden,true);
+  assert.match(c.$('topics-status').textContent,/2 個主題，3 段對話/);
 });
