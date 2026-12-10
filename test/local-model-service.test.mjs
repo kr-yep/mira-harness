@@ -190,3 +190,27 @@ test('custom backends can register through the driver interface and qwenReady de
   await new Promise(resolve=>server.close(resolve));
   await assert.rejects(qwenReady({config:f.config,localModelService:{backend:'external'}}),/ECONNREFUSED|fetch failed|local-model-not-ready/);
 });
+
+test('windows-llama validates prewarmFiles and prewarms only on cold start before launch',async t=>{
+  const f=windowsFixture(t);
+  for(const bad of ['not-an-array',['relative-ple.gguf'],[123],['   ']])
+    await assert.rejects(manageLocalModelService('status',{...f.p,localModelService:{...f.p.localModelService,prewarmFiles:bad}},f.deps),/invalid-local-model-profile/);
+
+  const missingPle=join(f.dir,'missing-ple.gguf');
+  await assert.rejects(manageLocalModelService('start',{...f.p,localModelService:{...f.p.localModelService,prewarmFiles:[missingPle]}},f.deps),/必要檔案不存在/);
+
+  const pleFile=join(f.dir,'ple-shard.gguf');
+  writeFileSync(pleFile,'engram-shard-bytes');
+  const order=[];
+  const deps={
+    ...f.deps,
+    prewarmFiles:async files=>{order.push({phase:'prewarm',files:[...files]});},
+    launchProcess:async req=>{order.push({phase:'launch'});return f.deps.launchProcess(req);},
+  };
+  const profile={...f.p,localModelService:{...f.p.localModelService,prewarmFiles:[pleFile]}};
+  await manageLocalModelService('start',profile,deps);
+  assert.deepEqual(order,[{phase:'prewarm',files:[pleFile]},{phase:'launch'}]);
+
+  await manageLocalModelService('start',profile,deps);
+  assert.deepEqual(order,[{phase:'prewarm',files:[pleFile]},{phase:'launch'}]);
+});

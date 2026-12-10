@@ -1,6 +1,7 @@
 import {execFile,spawn} from 'node:child_process';
 import {promisify} from 'node:util';
 import {readFileSync,writeFileSync,existsSync,mkdirSync,renameSync,appendFileSync,openSync,closeSync} from 'node:fs';
+import {open} from 'node:fs/promises';
 import {dirname,join,resolve,isAbsolute} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {randomUUID} from 'node:crypto';
@@ -93,9 +94,26 @@ function validateWindowsLlamaProfile(s){
     typeof s.model!=='string'||!isAbsolute(s.model)||
     (s.draftModel!==undefined&&(typeof s.draftModel!=='string'||!isAbsolute(s.draftModel)))||
     (s.mmproj!==undefined&&(typeof s.mmproj!=='string'||!isAbsolute(s.mmproj)))||
+    (s.prewarmFiles!==undefined&&(!Array.isArray(s.prewarmFiles)||s.prewarmFiles.some(f=>typeof f!=='string'||!f.trim()||!isAbsolute(f))))||
     (s.requireFirewallBlock!==undefined&&typeof s.requireFirewallBlock!=='boolean'))
     throw Error('invalid-local-model-profile');
   validateWindowsLlamaArgs(s.args);
+}
+
+/** Sequentially read targeted files into the OS page cache without retaining extra heap memory. */
+async function defaultPrewarmFiles(files){
+  const buf=Buffer.allocUnsafe(8*1024*1024);
+  for(const file of files){
+    const fh=await open(file,'r');
+    try{
+      let pos=0;
+      while(true){
+        const {bytesRead}=await fh.read(buf,0,buf.length,pos);
+        if(bytesRead===0)break;
+        pos+=bytesRead;
+      }
+    }finally{await fh.close();}
+  }
 }
 
 function createReceiptStore(stateFile,now){
@@ -181,6 +199,7 @@ export async function manageWindowsLlama(action,p,{
   launchProcess=defaultLaunchProcess,
   stopProcess=defaultStopProcess,
   checkFirewall=defaultCheckFirewall,
+  prewarmFiles=defaultPrewarmFiles,
 }={}){
   const s=localModelProfile(p);
   validateWindowsLlamaProfile(s);
@@ -193,7 +212,7 @@ export async function manageWindowsLlama(action,p,{
   if(!['start','stop'].includes(action))throw Error('invalid-local-model-action');
   if(action==='start'){
     const modelCfg=readLoopbackLocalModelConfig(p,{requireApiKeyFile:true});
-    for(const file of [s.executable,s.model,s.draftModel,s.mmproj].filter(Boolean))
+    for(const file of [s.executable,s.model,s.draftModel,s.mmproj,...(s.prewarmFiles??[])].filter(Boolean))
       if(!existsSync(file))throw Error('本機模型必要檔案不存在：'+file);
     mkdirSync(dirname(s.stateFile),{recursive:true});
     let lease;
@@ -212,6 +231,7 @@ export async function manageWindowsLlama(action,p,{
           const blocked=await checkFirewall(s.executable);
           if(!blocked)throw Error('Windows 防火牆尚未設定此 llama-server 的出站封鎖規則，未啟動服務。');
         }
+        if(s.prewarmFiles?.length)await prewarmFiles(s.prewarmFiles);
         const args=buildWindowsLlamaArgs(s,modelCfg);
         const launched=await launchProcess({executable:s.executable,args,env:{LLAMA_API_KEY:modelCfg.apiKey},apiKeyFile:modelCfg.apiKeyFile,logBase:join(dirname(s.stateFile),'windows-llama')});
         pid=launched.pid;startedAt=launched.startedAt;
