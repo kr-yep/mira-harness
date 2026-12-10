@@ -33,7 +33,7 @@ export function mainProgressFeedbackExtension(o:{journal:MainJournal;binding:Bin
  return defineExtension({name:'mira-qwen-progress-feedback',hooks:[hook(GenerationTask,{async beforeRequest(request,api,context){
   o.guard();const key=prefix+o.runtimeId()+':'+api.taskId;
   // Never retrofit an observation into an already reserved Durable generation.
-  if(o.journal.calls().some(c=>c.id.startsWith(o.runtimeId()+':'+api.taskId+':request:'))&&!o.journal.get(key))return;
+  if(o.journal.hasCallWithPrefix(o.runtimeId()+':'+api.taskId+':request:')&&!o.journal.get(key))return;
   let record=await api.memo<Record>('mira-qwen-progress-feedback',context);
   if(!record){const computed=(()=>{
    const history=o.journal.entries<Record>(prefix),prior=history.at(-1);

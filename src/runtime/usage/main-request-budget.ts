@@ -8,7 +8,7 @@ export type Budget={maxCalls:number;counted:number;remainingCalls:number;expires
 export const budgetText=(b:Pick<Budget,'maxCalls'|'remainingCalls'>|undefined):string|undefined=>
  b&&b.maxCalls<Number.MAX_SAFE_INTEGER?JSON.stringify({remainingCalls:b.remainingCalls}):undefined;
 export type BudgetPolicyMode='section-per-input-v1'|'section-per-input-v2'|'input-snapshot-v1'|'legacy';
-type Ledger=Pick<MainJournal,'calls'|'resources'>;
+type Ledger=Pick<MainJournal,'hasCallWithPrefix'|'resources'>;
 const memoKey='mira-main-request-budget';
 const nativeModes:readonly BudgetPolicyMode[]=['section-per-input-v1','section-per-input-v2'];
 export const isSectionPerInput=(mode:BudgetPolicyMode)=>nativeModes.includes(mode);
@@ -126,7 +126,7 @@ export async function mainRequestBudget(journal:Ledger,api:Pick<HookApi,'taskId'
  // Preserve legacy request hashes: only generations without prior admissions
  // can acquire this new prefix. A cached observation survives replay unchanged.
  const prefix=runtimeId+':'+api.taskId+':request:';
- if(journal.calls().some(call=>call.id.startsWith(prefix)))return undefined;
+ if(journal.hasCallWithPrefix(prefix))return undefined;
  const {maxCalls,counted,remainingCalls,expiresAt,expired}=journal.resources();
  return api.memo<Budget>(memoKey,{maxCalls,counted,remainingCalls,expiresAt,expired},context);
 }

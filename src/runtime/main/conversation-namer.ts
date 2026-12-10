@@ -1,4 +1,4 @@
-import {readFileSync} from 'node:fs';
+import {readLocalApiKey} from '../providers/local-main-connection.ts';
 
 /** One short label per conversation (owner 2026-12-02: 「用模型生成的一句話來幫我精準定位每個對話框的意義」).
  * A side call to the local model, outside Main's journal: it reads no tools, sends nothing to the cloud,
@@ -33,7 +33,7 @@ export function localConversationNamer({baseUrl,model,apiKeyFile,timeoutMs=60_00
   {baseUrl:string;model:string;apiKeyFile:string;timeoutMs?:number;fetch?:typeof globalThis.fetch}):ConversationNamer{
   if(!/^http:\/\/(?:127\.0\.0\.1|localhost|\[::1\]):\d+\/v1$/.test(baseUrl))throw Error('conversation-namer-must-be-local');
   return async ({first,reply})=>{
-    const key=readFileSync(apiKeyFile,'utf8').trim();
+    const key=readLocalApiKey(apiKeyFile);
     if(!key)throw Error('conversation-namer-key-missing');
     const response=await fetch(baseUrl+'/chat/completions',{method:'POST',signal:AbortSignal.timeout(timeoutMs),
       headers:{'content-type':'application/json',authorization:'Bearer '+key},

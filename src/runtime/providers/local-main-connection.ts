@@ -1,5 +1,6 @@
 import {request,type ClientRequest,type IncomingMessage} from 'node:http';
-import {readFileSync} from 'node:fs';
+import {readFileSync,statSync,type BigIntStats} from 'node:fs';
+import {resolve} from 'node:path';
 import {createHash,randomUUID} from 'node:crypto';
 import {StringDecoder} from 'node:string_decoder';
 import {createModels, createProvider, createAssistantMessageEventStream, collapseSystemMessages,normalizeContext,
@@ -9,6 +10,19 @@ import {REQUEST_NOT_SENT,type MainAuth} from '../main/main-journal.ts';
 import {localContextBudget,localGenerationSelection,type LocalContextCounter,type AdaptiveGenerationPolicy} from './local-context-budget.ts';
 import {localThinkingSelection,validateLocalThinkingBudget,type LocalThinkingBudgetPolicy} from './local-thinking-budget.ts';
 import {liveStreamHub,currentLiveWorkId} from '../host/live-stream.ts';
+
+const apiKeys=new Map<string,{stat:BigIntStats;key:string}>();
+
+export function readLocalApiKey(file:string):string {
+  const path=resolve(file);
+  try{
+    const stat=statSync(path,{bigint:true}),cached=apiKeys.get(path);
+    if(cached&&stat.ino===cached.stat.ino&&stat.size===cached.stat.size&&
+      stat.mtimeNs===cached.stat.mtimeNs&&stat.ctimeNs===cached.stat.ctimeNs)return cached.key;
+    const key=readFileSync(path,'utf8').trim();
+    apiKeys.set(path,{stat,key});return key;
+  }catch(error){apiKeys.delete(path);throw error;}
+}
 
 export const LOCAL_MAIN_PROVIDER = 'local-openai';
 const LOCAL_AUTH = 'local-no-secret';
@@ -246,7 +260,7 @@ function postRequestOnce(config:LocalMainConfig,body:unknown,options:SimpleStrea
   return new Promise((resolve,reject)=>{
     let connected=false;
     const encoded=JSON.stringify(body),url=new URL(config.baseUrl);url.pathname=path;
-    const authorization=config.server?{authorization:'Bearer '+readFileSync(config.server.apiKeyFile,'utf8').trim()}:{};
+    const authorization=config.server?{authorization:'Bearer '+readLocalApiKey(config.server.apiKeyFile)}:{};
     // Opt-in only: retain legacy idle deadlines/identity when absent. A trickling response
     // cannot reset this total elapsed bound; a caller may select a shorter bound.
     const timeoutMs=config.requestTimeoutMs===undefined?options.timeoutMs??(config.reasoning!=='none'?600000:120000):

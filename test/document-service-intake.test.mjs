@@ -93,9 +93,11 @@ test('omitted document opt-in retains exact legacy policy and text owner identit
  await assert.rejects(f.upload('doc','pdf'),/unsupported-input-file-format/);
 });
 
-test('document policies and project scope fail closed before creating Inbox',()=>{
- const base={inboxFile:'unused.sqlite',openWork:async()=>{throw Error('unreachable');},projects:[{...project,title:'PDF'}]};
- const make=inputFiles=>new MainService({...base,inputFiles:{directory:'unused',policy,...inputFiles}});
+test('document policies and project scope fail closed before creating Inbox',t=>{
+ const root=mkdtempSync(join(tmpdir(),'mira-doc-policy-'));
+ t.after(()=>rmSync(root,{recursive:true,force:true}));
+ const base={inboxFile:join(root,'inbox.sqlite'),openWork:async()=>{throw Error('unreachable');},projects:[{...project,title:'PDF'}]};
+ const make=inputFiles=>new MainService({...base,inputFiles:{directory:root,policy,...inputFiles}});
  for(const input of [{documentPolicy},{documentProjects:[project]},{documentPolicy:{maxBytes:Infinity},documentProjects:[project]},
   {documentPolicy:{maxBytes:0},documentProjects:[project]},{documentPolicy:{maxBytes:Number.MAX_SAFE_INTEGER},documentProjects:[project]},
   {documentPolicy:{maxBytes:100,unknown:true},documentProjects:[project]}])assert.throws(()=>make(input),/document-input/);

@@ -1,4 +1,4 @@
-import {DatabaseSync} from 'node:sqlite';
+import {DatabaseSync,type StatementSync} from 'node:sqlite';
 import {existsSync,lstatSync,realpathSync,mkdirSync} from 'node:fs';
 import {resolve,dirname,basename,sep} from 'node:path';
 import {digest} from '../main/main-journal.ts';
@@ -83,6 +83,8 @@ function validate(input:MemoryWrite){
  */
 export class ContextMemory {
   private readonly db:DatabaseSync;
+  private readonly dataVersion:StatementSync;
+  private readonly recordsCache=new Map<string,{version:number;records:ContextRecord[]}>();
   private closed=false;
   constructor(filename:string){
     assertMemoryLocation(filename);mkdirSync(dirname(resolve(filename)),{recursive:true});this.db=new DatabaseSync(filename);
@@ -92,14 +94,20 @@ export class ContextMemory {
         CREATE TABLE IF NOT EXISTS context_versions(id TEXT NOT NULL,version INTEGER NOT NULL,record TEXT NOT NULL,PRIMARY KEY(id,version));
         CREATE TABLE IF NOT EXISTS context_operations(id TEXT PRIMARY KEY,hash TEXT NOT NULL,receipt TEXT NOT NULL);
         PRAGMA user_version=1;`);
+      this.dataVersion=this.db.prepare('PRAGMA data_version');
     }catch(error){this.db.close();throw error;}
   }
-  close(){if(!this.closed){this.db.close();this.closed=true;}}
+  close(){if(!this.closed){this.db.close();this.recordsCache.clear();this.closed=true;}}
   private all(access:MemoryAccess):ContextRecord[]{
     accessCheck(access);
-    return this.db.prepare(`SELECT record FROM context_records WHERE scope IN (${access.scopes.map(()=>'?').join(',')})
-      AND dataClass IN (${access.dataClasses.map(()=>'?').join(',')}) ORDER BY id`).all(...access.scopes,...access.dataClasses)
+    const scopes=[...access.scopes].sort(),dataClasses=[...new Set(access.dataClasses)].sort();
+    const key=JSON.stringify([scopes,dataClasses]),version=Number(this.dataVersion.get()?.data_version);
+    const cached=this.recordsCache.get(key);
+    if(cached?.version===version)return [...cached.records];
+    const records=this.db.prepare(`SELECT record FROM context_records WHERE scope IN (${scopes.map(()=>'?').join(',')})
+      AND dataClass IN (${dataClasses.map(()=>'?').join(',')}) ORDER BY id`).all(...scopes,...dataClasses)
       .map(row=>JSON.parse(String(row.record)) as ContextRecord);
+    this.recordsCache.set(key,{version,records});return [...records];
   }
   fingerprint(access:MemoryAccess){return digest(this.all(access));}
   /** Active entries as the welcome page's reminder reader needs them (src/runtime/main/reminders.ts). */
@@ -114,7 +122,7 @@ export class ContextMemory {
         for(const row of rows){const old=JSON.parse(String(row.record)) as ContextRecord;
           if(old.status!=='active'||!statement.startsWith(old.statement))break;said=old.capturedAt;}
       }
-      return {id,title,statement,topics,origin,capturedAt:said,kind};
+      return {id,title,statement,topics:[...topics],origin,capturedAt:said,kind};
     });
   }
   snapshot(access:MemoryAccess):MemoryView{
@@ -171,7 +179,7 @@ export class ContextMemory {
     // The owner panel lists the newest first, so a note Mira just saved is at the top (2026-12-02).
     if(newestFirst)records.sort((a,b)=>(b.capturedAt??0)-(a.capturedAt??0));
     return {total:records.length,offset,nextOffset:offset+limit<records.length?offset+limit:null,
-      items:records.slice(offset,offset+limit).map(({id,version,scope,kind,title,conditions,topics,origin,status})=>({id,version,scope,kind,title,conditions,topics,origin,status}))};
+      items:records.slice(offset,offset+limit).map(({id,version,scope,kind,title,conditions,topics,origin,status})=>({id,version,scope,kind,title,conditions,topics:[...topics],origin,status}))};
   }
   /** Owner inspection, separate from model retrieval. Body only for the selected current record;
    * older bodies require an explicit version read. One SQLite snapshot keeps the detail coherent.
@@ -189,7 +197,7 @@ export class ContextMemory {
   }
   obligations(access:MemoryAccess,maxBytes=16384){
     const records=this.all(access).filter(record=>record.status==='active'&&['policy','preference'].includes(record.kind));
-    if(Buffer.byteLength(JSON.stringify(records))>maxBytes)throw Error('memory-obligations-exceed-context-budget');return records;
+    if(Buffer.byteLength(JSON.stringify(records))>maxBytes)throw Error('memory-obligations-exceed-context-budget');return structuredClone(records);
   }
   write(operationId:string,input:MemoryWrite,access:MemoryAccess,expectedFingerprint?:string){
     if(!text(operationId,240))throw Error('invalid-memory-operation');accessCheck(access);validate(input);
@@ -212,11 +220,13 @@ export class ContextMemory {
       this.db.prepare('INSERT INTO context_versions VALUES (?,?,?)').run(record.id,record.version,raw);
       this.db.prepare('INSERT INTO context_records VALUES (?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET version=excluded.version,record=excluded.record')
         .run(record.id,record.version,record.scope,record.dataClass,raw);
+      // data_version only changes for commits from other connections.
+      this.recordsCache.clear();
       const view=this.snapshot(access);
       const receipt={id:record.id,version:record.version,status:record.status,viewHash:view.hash,view};
       this.db.prepare('INSERT INTO context_operations VALUES (?,?,?)').run(operationId,hash,JSON.stringify(receipt));
       this.db.exec('COMMIT');return receipt;
-    }catch(error){if(this.db.isTransaction)this.db.exec('ROLLBACK');throw error;}
+    }catch(error){this.recordsCache.clear();if(this.db.isTransaction)this.db.exec('ROLLBACK');throw error;}
   }
   /** Personal brief: standing preferences and policies first, with space reserved for recent context. */
   brief(access:MemoryAccess,maxBytes=4500){
@@ -284,7 +294,7 @@ export class ContextMemory {
   export(access:MemoryAccess){
     this.db.exec('BEGIN');
     try{
-      const packet={schemaVersion:1,records:this.all(access).map(current=>({current,versions:this.db.prepare('SELECT record FROM context_versions WHERE id=? ORDER BY version')
+      const packet={schemaVersion:1,records:this.all(access).map(current=>({current:structuredClone(current),versions:this.db.prepare('SELECT record FROM context_versions WHERE id=? ORDER BY version')
         .all(current.id).map(row=>JSON.parse(String(row.record)) as ContextRecord)}))};
       this.db.exec('COMMIT');return packet;
     }catch(error){if(this.db.isTransaction)this.db.exec('ROLLBACK');throw error;}

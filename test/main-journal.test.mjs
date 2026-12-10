@@ -17,6 +17,33 @@ function setup(t,{responses=[fauxAssistantMessage('ok')],maxCalls=3,authorize=as
  reopen(){j.close();j=new MainJournal(join(dir,'main.sqlite'),grant,now);}};
 }
 
+test('journal prefix lookups preserve insertion order and include only matching keys',t=>{
+ const {j}=setup(t);
+ for(const key of ['scope:z','scope;','scope:a','x\uFFFF:a','x\u{1F600}','\uD7FF:a','\uE000','\u{1F7FF}:a','\uFFFF:a','x\uFFFD:a','\u{10FFFF}:a'])j.put(key,key);
+ j.put('scope:z','updated');
+ assert.deepEqual(j.entries('scope:'),['updated','scope:a']);assert.equal(j.latestEntry('scope:'),'scope:a');
+ assert.deepEqual(j.entries('missing'),[]);assert.equal(j.latestEntry('missing'),undefined);
+ assert.equal(j.entries('').length,11);assert.equal(j.latestEntry(''),'\u{10FFFF}:a');
+ for(const prefix of ['x\uFFFF','\uD7FF','\u{1F7FF}','\uFFFF','\u{10FFFF}']){
+  assert.deepEqual(j.entries(prefix),[prefix+':a']);assert.equal(j.latestEntry(prefix),prefix+':a');
+ }
+ assert.deepEqual(j.entries('x\uD800'),['x\uFFFD:a']);
+});
+
+test('call prefix lookups include completed calls while unresolved holds stay scoped',async t=>{
+ const f=setup(t,{responses:[fauxAssistantMessage('ok'),fauxAssistantMessage('',{stopReason:'error',errorMessage:'timeout'})]});
+ assert.equal(f.j.hasCallWithPrefix(''),false);
+ const pending=f.run('run:completed');
+ const pendingHolds=f.j.unresolvedCalls('other');
+ await pending;
+ assert.deepEqual(pendingHolds.map(({id,state})=>[id,state]),[['run:completed','pending']]);
+ await f.run('run:unknown');
+ for(const prefix of ['','run:','run:completed','run:unknown'])assert.equal(f.j.hasCallWithPrefix(prefix),true);
+ assert.equal(f.j.hasCallWithPrefix('run;'),false);
+ assert.deepEqual(f.j.unresolvedCalls('work').map(({id,state})=>[id,state]),[['run:unknown','unconfirmed']]);
+ assert.deepEqual(f.j.unresolvedCalls('other'),[]);
+});
+
 test('daily Main limit shares a persistent grant across UTC days without replaying completed work',async t=>{
  let now=Date.UTC(2026,9,8,23,59,59);const end=now+3*86400000;
  const f=setup(t,{maxCalls:1,window:'utc-day',now:()=>now,expiresAt:end,responses:[fauxAssistantMessage('one'),fauxAssistantMessage('two')]});

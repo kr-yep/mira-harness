@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createServer} from 'node:http';
 import {once} from 'node:events';
-import {mkdirSync,mkdtempSync,rmSync,writeFileSync} from 'node:fs';
+import {mkdirSync,mkdtempSync,rmSync,utimesSync,writeFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {createHash} from 'node:crypto';
@@ -406,6 +406,16 @@ test('vLLM profile keeps the Mira model name, sends the served name and key, and
   assert.equal(packet.body.repetition_penalty,1);assert.equal('repeat_penalty' in packet.body,false);
   assert.deepEqual(message.usage.cacheRead,0);assert.equal(message.model,'Qwen3.8-27B');
   assert.deepEqual(message.content.map(item=>item.type),['thinking','text']);
+});
+test('a same-size key rotation with the same mtime changes the next Authorization header',async t=>{
+  const {start,apiKeyFile}=vllmFixture(t,(_req,res)=>json(res,response({model:'qwen3.8-27b'})));
+  const f=await start(),rotated='rotated'+vllmKey.slice(7),mtime=new Date('2025-01-01T00:00:00Z');
+  utimesSync(apiKeyFile,mtime,mtime);
+  assert.equal((await infer(f)).stopReason,'stop');
+  writeFileSync(apiKeyFile,rotated+'\n');
+  utimesSync(apiKeyFile,mtime,mtime);
+  assert.equal((await infer(f)).stopReason,'stop');
+  assert.deepEqual(f.packets.map(packet=>packet.headers.authorization),['Bearer '+vllmKey,'Bearer '+rotated]);
 });
 test('vLLM profile counts through /tokenize with the packet tools and sends thinking history as reasoning',async t=>{
   const {start}=vllmFixture(t,(req,res)=>json(res,{count:321,max_model_len:40960,tokens:[]}));

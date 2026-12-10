@@ -48,7 +48,7 @@ export function recordCapacityHandoff(o:{journal:MainJournal;authority:WorkAutho
   authority.assertCurrent(binding);
   if(proof.capacity.state!=='blocked'||proof.capacity.inputTokens===null||proof.capacity.inputTokens<=proof.capacity.hardInputCap||
     !/^[a-f0-9]{64}$/.test(proof.viewHash)||!proof.generationPrefix||
-    journal.calls().some(c=>c.id.startsWith(proof.generationPrefix)))throw Error('capacity-stop-not-proved-unsent');
+    journal.hasCallWithPrefix(proof.generationPrefix))throw Error('capacity-stop-not-proved-unsent');
   const input=journal.get<{message:string}>('input:conversation:'+binding.workId+':'+binding.revision+':'+o.requestId);
   if(input?.message!==o.message)throw Error('capacity-input-conflict');
   const stop:Stop={schema:'local-capacity-stop-1',binding,requestId:o.requestId,inputHash:digest(o.message),...proof,
@@ -93,7 +93,7 @@ export function validateCapacityHandoff(o:{journal:MainJournal;authority:WorkAut
     snapshot.stopId!==change.stopId||!stop||change.stopId!=='stop-'+digest(stop)||
     stop.schema!=='local-capacity-stop-1'||digest(stop.binding)!==digest(snapshot.binding)||stop.requestId!==snapshot.requestId||
     stop.inputHash!==snapshot.inputHash||stop.capacity.state!=='blocked'||!stop.reservationAbsent||!stop.executionDrained||
-    journal.calls().some(c=>c.id.startsWith(stop.generationPrefix)))throw Error('capacity-handoff-evidence-changed');
+    journal.hasCallWithPrefix(stop.generationPrefix))throw Error('capacity-handoff-evidence-changed');
   const oldBinding=snapshot.binding;
   if(digest(inputs(journal,oldBinding))!==digest(snapshot.inputs)||
     digest(checks(journal,oldBinding))!==digest(snapshot.checks)||

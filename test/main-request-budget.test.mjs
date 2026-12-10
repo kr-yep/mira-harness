@@ -9,14 +9,14 @@ const budget=context=>JSON.parse(getCurrentSystemPrompt(normalizeContext(context
 
 test('generation snapshot is immutable across usage changes and new admissions',async()=>{
  const values=new Map(),api={taskId:7,memo:async(name,...args)=>{if(args.length===2&&!values.has(name))values.set(name,args[0]);return values.get(name);}};
- let remaining=3;const journal={calls:()=>remaining===3?[]:[{id:'main:7:request:1:0',state:'pending'}],resources:()=>({maxCalls:3,counted:3-remaining,remainingCalls:remaining,expiresAt:100,expired:false})};
+ let remaining=3;const journal={hasCallWithPrefix:prefix=>remaining!==3&&'main:7:request:1:0'.startsWith(prefix),resources:()=>({maxCalls:3,counted:3-remaining,remainingCalls:remaining,expiresAt:100,expired:false})};
  const before=await mainRequestBudget(journal,api,'main',{});remaining=0;
  assert.deepEqual(await mainRequestBudget(journal,api,'main',{}),before);assert.equal(before.remainingCalls,3);
 });
 
-for(const state of ['completed','pending','unconfirmed'])test('legacy '+state+' generation cannot acquire a new request prefix',async()=>{
+test('a legacy generation with a reservation cannot acquire a new request prefix',async()=>{
  let reads=0,writes=0;const api={taskId:7,memo:async(_name,...args)=>{if(args.length===2)writes++;return undefined;}};
- const journal={calls:()=>[{id:'main:7:request:1:0',state}],resources:()=>{reads++;throw Error('legacy snapshot must not change');}};
+ const journal={hasCallWithPrefix:prefix=>'main:7:request:1:0'.startsWith(prefix),resources:()=>{reads++;throw Error('legacy snapshot must not change');}};
  assert.equal(await mainRequestBudget(journal,api,'main',{}),undefined);assert.equal(reads,0);assert.equal(writes,0);
 });
 

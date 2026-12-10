@@ -418,32 +418,37 @@ export async function openMain(options: MainOptions) {
   const mainThinking:ModelThinkingLevel=options.thinking??'high';
   // Personal memory recalled into earlier user turns stays on the local personal Main: any other Main continuing the
   // same conversation gets those turns without it (review 2026-11-30).
-  const withoutRecall=(context:Context):Context=>options.memory?.personal?context:{...context,messages:context.messages.map(m=>{
-    if(m.role!=='user')return m;
-    const strip=(text:string)=>{const at=text.indexOf(RECALL_OPEN);return at<0?text:text.slice(0,at).replace(/\n+$/,'');};
-    return typeof m.content==='string'?{...m,content:strip(m.content)}:{...m,content:m.content.map(part=>part.type==='text'?{...part,text:strip(part.text)}:part)};
-  })};
+  const stripRecallText=(text:string)=>{const at=text.indexOf(RECALL_OPEN);return at<0?text:text.slice(0,at).replace(/\n+$/,'');};
   // Any Main with the personal memory book, local or cloud, gets it (owner 2026-12-02: 「雲端也用記憶」). A conversation
   // continued without personal memory drops the brief and style notes stored in its earlier system messages too.
   // Style notes exist only with personal memory; the memory brief is dropped only when there is no memory at all (an
   // ordinary memory book renders its own brief under the same name).
-  const PERSONAL_SECTIONS=options.memory?.personal?[]:options.memory?['mira_style']:['user_memory','mira_style'];
-  const withoutPersonalSections=(context:Context):Context=>!PERSONAL_SECTIONS.length?context:{...context,messages:context.messages.map(m=>{
-    if(m.role!=='system'||!('sections' in m)||!m.sections||!PERSONAL_SECTIONS.some(name=>name in m.sections!))return m;
-    const sections=Object.fromEntries(Object.entries(m.sections).filter(([name])=>!PERSONAL_SECTIONS.includes(name)));
-    return {...m,sections} as typeof m;
-  })};
+  const dropSections=options.memory?.personal?[]:options.memory?['mira_style']:['user_memory','mira_style'];
   const isLocalMain=options.grant.provider==='local-openai';
   const supportsImages=Boolean(isLocalMain&&options.models.getModel(options.grant.provider,mainModel)?.input.includes('image'));
   // Pasted images stay local-only by default: strip historical images when Main is cloud or a text-only local model.
-  const withoutUnsupportedPastedImages=(context:Context):Context=>supportsImages?context:{...context,messages:context.messages.map(m=>{
-    if(m.role!=='user'||typeof m.content==='string')return m;
-    if(!m.content.some(part=>part.type==='image'))return m;
-    const notice=isLocalMain?'[先前貼圖已省略，目前本機模型不支援看圖]':'[本機貼圖已省略，不送往雲端]';
-    return {...m,content:m.content.map(part=>part.type==='image'?{type:'text' as const,text:notice}:part)};
-  })};
-  const prepareRequest=(_id:string,_binding:Binding,context:Context,supplied?:SimpleStreamOptions)=>
-    ({context:withoutUnsupportedPastedImages(withoutPersonalSections(withoutRecall(context))),supplied:{...supplied,...(mainThinking==='off'?{}:{reasoning:mainThinking})}});
+  const stripImages=!supportsImages;
+  const imageNotice=isLocalMain?'[先前貼圖已省略，目前本機模型不支援看圖]':'[本機貼圖已省略，不送往雲端]';
+  const prepareRequest=(_id:string,_binding:Binding,context:Context,supplied?:SimpleStreamOptions)=>{
+    const stripRecall=!options.memory?.personal;
+    const requestOptions={...supplied,...(mainThinking==='off'?{}:{reasoning:mainThinking})};
+    if(!stripRecall&&!dropSections.length&&!stripImages)return {context,supplied:requestOptions};
+    const messages=context.messages.map(m=>{
+      if(m.role==='system'&&'sections' in m&&m.sections&&dropSections.some(name=>name in m.sections!)){
+        const sections=Object.fromEntries(Object.entries(m.sections).filter(([name])=>!dropSections.includes(name)));
+        return {...m,sections} as typeof m;
+      }
+      if(m.role!=='user')return m;
+      if(typeof m.content==='string')return stripRecall?{...m,content:stripRecallText(m.content)}:m;
+      if(!stripRecall&&(!stripImages||!m.content.some(part=>part.type==='image')))return m;
+      return {...m,content:m.content.map(part=>{
+        if(stripImages&&part.type==='image')return {type:'text' as const,text:imageNotice};
+        if(stripRecall&&part.type==='text')return {...part,text:stripRecallText(part.text)};
+        return part;
+      })};
+    });
+    return {context:{...context,messages},supplied:requestOptions};
+  };
   const continuations=new MainContinuations(journal,authority,binding);
   let memory:ContextMemory|undefined;let diary:MiraDiary|undefined;
   let topics:ReturnType<typeof conversationTopicTools>|undefined;

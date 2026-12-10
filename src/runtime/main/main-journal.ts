@@ -21,6 +21,18 @@ export const digest = (value: unknown): string => createHash('sha256').update(JS
   item && typeof item === 'object' && !Array.isArray(item)
     ? Object.fromEntries(Object.keys(item).sort().map(key => [key,item[key]])) : item)).digest('hex');
 
+function prefixRange(prefix:string):[string,string]|undefined {
+  if(!/[^\uFFFF]/.test(prefix))return undefined;
+  // SQLite's UTF-8 BINARY index orders by code point, including across the surrogate gap.
+  for(let end=prefix.length;end>0;){
+    const pair=prefix.codePointAt(end-2);
+    const unit=pair!==undefined&&pair>0xFFFF?pair:prefix.charCodeAt(end-1);
+    const code=unit>=0xD800&&unit<=0xDFFF?0xFFFD:unit; // Node binds an unpaired surrogate as U+FFFD.
+    end-=code>0xFFFF?2:1;
+    if(code<0x10FFFF)return [prefix,prefix.slice(0,end)+String.fromCodePoint(code===0xD7FF?0xE000:code+1)];
+  }
+}
+
 /** Subscription attempts are not API-dollar charges. Unknown sends stay blocked across reopen. */
 export class MainJournal {
   private readonly db: DatabaseSync;
@@ -41,6 +53,7 @@ export class MainJournal {
       CREATE TABLE IF NOT EXISTS grants (id TEXT PRIMARY KEY, policy TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS calls (id TEXT PRIMARY KEY, grantId TEXT NOT NULL, hash TEXT NOT NULL,
         state TEXT NOT NULL, response TEXT);
+      CREATE INDEX IF NOT EXISTS calls_unresolved ON calls(state) WHERE state IN ('pending','unconfirmed');
       CREATE TABLE IF NOT EXISTS state (key TEXT PRIMARY KEY, value TEXT NOT NULL);`);
     initializeCallWindows(this.db);
     this.recovery = new RecoveryLedger(this.db, 'calls');
@@ -70,12 +83,18 @@ export class MainJournal {
     return this.db.prepare('INSERT OR IGNORE INTO state VALUES (?,?)').run(key, JSON.stringify(value)).changes === 1;
   }
   entries<T>(prefix: string): T[] {
-    return this.db.prepare('SELECT value FROM state WHERE substr(key,1,?)=? ORDER BY rowid').all(prefix.length,prefix)
-      .map(row => JSON.parse(String(row.value)) as T);
+    const range=prefixRange(prefix);
+    const rows=!prefix?this.db.prepare('SELECT value FROM state ORDER BY rowid').all():range?
+      this.db.prepare('SELECT value FROM state WHERE key>=? AND key<? ORDER BY rowid').all(...range):
+      this.db.prepare('SELECT value FROM state WHERE substr(key,1,?)=? ORDER BY rowid').all([...prefix].length,prefix);
+    return rows.map(row => JSON.parse(String(row.value)) as T);
   }
   /** Latest insertion, independent of key ordering or the query planner. Updates do not reorder entries. */
   latestEntry<T>(prefix: string): T | undefined {
-    const row=this.db.prepare('SELECT value FROM state WHERE substr(key,1,?)=? ORDER BY rowid DESC LIMIT 1').get(prefix.length,prefix);
+    const range=prefixRange(prefix);
+    const row=!prefix?this.db.prepare('SELECT value FROM state ORDER BY rowid DESC LIMIT 1').get():range?
+      this.db.prepare('SELECT value FROM state WHERE key>=? AND key<? ORDER BY rowid DESC LIMIT 1').get(...range):
+      this.db.prepare('SELECT value FROM state WHERE substr(key,1,?)=? ORDER BY rowid DESC LIMIT 1').get([...prefix].length,prefix);
     return row?JSON.parse(String(row.value)) as T:undefined;
   }
   /** Accepted user turns only, in admission order. Legacy journals have no admission marker;
@@ -86,8 +105,8 @@ export class MainJournal {
     const prefix='input:conversation:'+workId+':';
     const rows=this.db.prepare(`SELECT i.key,i.value FROM state i LEFT JOIN state a
       ON a.key='accepted:'||substr(i.key,7)
-      WHERE substr(i.key,1,?)=? ORDER BY COALESCE(a.rowid,i.rowid)`)
-      .all(prefix.length,prefix);
+      WHERE i.key>=? AND i.key<? ORDER BY COALESCE(a.rowid,i.rowid)`)
+      .all(...prefixRange(prefix)!);
     return rows.flatMap(row=>{
       const [revisionText,requestId,...extra]=String(row.key).slice(prefix.length).split(':');
       const revision=Number(revisionText);
@@ -117,11 +136,18 @@ export class MainJournal {
   calls(): { id: string; state: string }[] {
     return this.db.prepare('SELECT id,state FROM calls ORDER BY rowid').all() as {id: string; state: string}[];
   }
+  hasCallWithPrefix(prefix:string):boolean {
+    const range=prefixRange(prefix);
+    return !!(!prefix?this.db.prepare('SELECT 1 FROM calls LIMIT 1').get():range?
+      this.db.prepare('SELECT 1 FROM calls WHERE id>=? AND id<? LIMIT 1').get(...range):
+      this.db.prepare('SELECT 1 FROM calls WHERE substr(id,1,?)=? LIMIT 1').get([...prefix].length,prefix));
+  }
   /** Work-local unknowns across revisions; shared in-flight pending reservations and unattributed legacy calls still fail closed. */
   unresolvedCalls(workId:string): {id:string;state:string}[] {
-    return this.calls().filter(call=>{
+    const calls=this.db.prepare("SELECT id,state FROM calls WHERE state IN ('pending','unconfirmed') ORDER BY rowid")
+      .all() as {id:string;state:string}[];
+    return calls.filter(call=>{
       if(call.state==='pending')return true;
-      if(call.state!=='unconfirmed')return false;
       const owner=this.get<Binding>('call-binding:'+call.id);
       return !owner?.workId||owner.workId===workId;
     });

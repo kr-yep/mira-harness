@@ -10,6 +10,25 @@ const record=(extra={})=>({id:'language',expectedVersion:0,scope:'user:owner',ki
   origin:'user-statement',status:'active',dataClass:'private',source:{kind:'user-message',ref:'input:one',hash:digest('用繁體中文'),quote:'用繁體中文'},reason:'使用者明示',...extra});
 function fixture(t){const root=mkdtempSync(join(tmpdir(),'mira-context-memory-')),file=join(root,'memory.sqlite'),store=new ContextMemory(file);
   t.after(()=>{store.close();assert.ok(resolve(root).startsWith(resolve(tmpdir())+sep+'mira-context-memory-'));rmSync(root,{recursive:true,force:true});});return {root,file,store};}
+test('cached scopes see local writes, retractions, and another connection’s commit',t=>{
+  const {file,store}=fixture(t),other=new ContextMemory(file);
+  const reordered={scopes:[...access.scopes].reverse(),dataClasses:['private','public','private']};
+  try{
+    const empty=store.snapshot(access);assert.deepEqual(store.snapshot(reordered),empty);
+    const first=store.write('create',record(),access,empty.hash);
+    assert.deepEqual(store.snapshot(reordered),first.view);
+    assert.notEqual(first.view.hash,empty.hash);
+    store.search(access).items[0].topics.push('changed by caller');
+    store.obligations(access)[0].source.quote='changed by caller';
+    assert.deepEqual(store.snapshot(access),first.view);
+    const retracted=store.ownerEdit('retract','language',{remove:true},access,1);
+    assert.deepEqual(store.snapshot(reordered),retracted.view);
+    assert.equal(store.search(access).total,0);assert.equal(retracted.view.entries[0].version,2);
+    const external=other.write('external',record({id:'external',dataClass:'public'}),access);
+    assert.deepEqual(store.snapshot(access),external.view);
+    assert.deepEqual(store.search({...access,dataClasses:['public']}).items.map(r=>r.id),['external']);
+  }finally{other.close();}
+});
 test('memory discovery separates scopes, privacy and candidates while source bodies stay deferred',t=>{
   const f=fixture(t);f.store.write('one',record(),access);
   f.store.write('two',record({id:'facts',kind:'fact',scope:'project:mira',statement:'private detail marker',topics:['代理','研究']}),access);
