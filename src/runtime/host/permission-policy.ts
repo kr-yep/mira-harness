@@ -76,6 +76,7 @@ const geminiCredentials=/(?:auth|cred|token|secret|(?:api|private|access)[_-]?ke
 const windowsHive=/\/windows\/(?:system32\/config\/(?:regback\/)?|repair\/)(?:sam|security|system)(?:\.log[^/]*|\.sav)?(?:\/|$)/i;
 const stateFilename=/^(?:service\.sqlite.*|main\.sqlite.*|work-authority\.sqlite.*|openrouter-budget\.sqlite.*|mira-host.*\.json|access\.json|.*\.local-sessions\.json|permission-policy.*\.json|permission-audit.*\.jsonl)$/i;
 const systemDir=/^[a-z]:\/(?:windows|program files[^/]*|programdata)(?:\/|$)/i;
+const securityCoreSource=/(?:^|\/)src\/runtime\/(?:host\/(?:permission-policy|approval-gate)\.ts|main\/machine-tools\.ts)$/i;
 
 function pathPolicy(policy: PermissionPolicy) {
   const platform=policy.platform??process.platform,windows=platform==='win32',paths=windows?win32:posix;
@@ -199,6 +200,8 @@ export function classifyWrite(path: string,op: WriteOp,policy: PermissionPolicy=
   if(!target.real)return invalidPath();
   if(names.some(file=>scope.dailyRoots.some(root=>scope.inside(file,root))))
     return decision('L2','daily-use-write','會變更 Mira 的日常使用資料。');
+  if(names.some(file=>securityCoreSource.test(file)))
+    return decision('L2','security-core-write','會變更 Mira 自己的權限與確認核心原始碼。');
   if(op==='delete')return decision('L2','delete','會刪除檔案，需要確認。');
   let git: GitProbeResult;
   try{git=(policy.gitRunner??defaultGitRunner)(target.destination);}

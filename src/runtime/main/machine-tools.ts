@@ -253,7 +253,8 @@ export function machineToolsExtension(o:MachineToolsOptions) {
     try{
       result=await operation({
         check(classification,action=kind){
-          const {tier,reason}=classification,decision=decisionFor(tier,mode,action);
+          const {tier,reason,category}=classification;
+          const decision=decisionFor(tier,category==='security-core-write'&&mode==='full-auto'?'default':mode,action);
           entry={at:new Date().toISOString(),workId:o.workId,tool,tier,decision,mode,target,...(cwd!==undefined?{cwd}:{}),outcome:'error',reason};
           if(decision==='deny')return refusal('permission-denied');
           return decision;
@@ -339,7 +340,8 @@ export function machineToolsExtension(o:MachineToolsOptions) {
       const detail='edits' in data?`精確替換 ${data.edits.length} 處`:op;
       await approve({kind:'machine-write',title:'允許這次檔案寫入？',
         ...describeWriteApproval({targetPath:target.path,category:classification.category,op,editsCount:'edits' in data?data.edits.length:undefined}),
-        detail:`${classification.reason}\n${target.path}\n${detail}`,scopeKey:'machine-write:'+target.path,signal});
+        detail:`${classification.reason}\n${target.path}\n${detail}`,
+        ...(classification.category==='security-core-write'?{}:{scopeKey:'machine-write:'+target.path}),signal});
       if(decisionFor(classifyWrite(target.path,op,policy).tier,o.getMode(),'write')==='deny')return refusal('permission-denied');
       if(original&&!lstatSync(target.path,{throwIfNoEntry:false})?.isFile())return refusal('not-regular-file');
     }

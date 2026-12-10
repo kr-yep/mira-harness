@@ -8,6 +8,7 @@ export type CloudJudgeFn=(prompt:string,key:string,signal:AbortSignal)=>Promise<
 
 type Verdict={risk:ApprovalRisk;recommendation:ApprovalRecommendation;explanation:string};
 export type JudgeSummary=Verdict&{judgeSource:string};
+const securityCoreExplanation='這會變更 Mira 自己的權限與確認核心原始碼。';
 
 function ruleSummary(explanation:string,high=false):JudgeSummary {
   return {risk:high?'high':'medium',recommendation:high?'deny':'allow',explanation,judgeSource:'規則說明'};
@@ -19,6 +20,7 @@ export function describeWriteApproval({targetPath,category,op,editsCount}:{
   const daily=category==='daily-use-write';
   const action=op==='create'?`會建立檔案「${targetPath}」。`
     :`會修改檔案「${targetPath}」${editsCount===undefined?'':`中的 ${editsCount} 處內容`}。Mira 會先備份原檔。`;
+  if(category==='security-core-write')return ruleSummary(action+securityCoreExplanation,true);
   const tracking=category==='gitignored-write'?'這個檔案被 Git 忽略，這次修改不會由 Git 記錄。'
     :'這項變更在 Git 追蹤範圍外。';
   return ruleSummary(action+tracking+(daily?'這會變更 Mira 的日常使用資料。':''),daily);
@@ -26,8 +28,9 @@ export function describeWriteApproval({targetPath,category,op,editsCount}:{
 
 export function describeDeleteApproval({targetPath,category}:{targetPath:string;category:string}):JudgeSummary {
   const daily=category==='daily-use-write';
-  return ruleSummary(`會將「${targetPath}」移到 Mira 的備份區。原本的資料夾裡會移除這個項目，資料不會永久刪除，可以從備份取回。`
-    +(daily?'這會影響 Mira 的日常使用資料。':''),daily);
+  const action=`會將「${targetPath}」移到 Mira 的備份區。原本的資料夾裡會移除這個項目，資料不會永久刪除，可以從備份取回。`;
+  if(category==='security-core-write')return ruleSummary(action+securityCoreExplanation,true);
+  return ruleSummary(action+(daily?'這會影響 Mira 的日常使用資料。':''),daily);
 }
 
 type CommandInput={command:string;cwd:string;classification:Pick<PermissionDecision,'category'|'reason'|'needsJudge'>};

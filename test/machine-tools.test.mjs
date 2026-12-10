@@ -333,6 +333,34 @@ test('write and exact edit keep restorable snapshots, while invalid edits fail b
   assert.equal(f.requests.length,2);
 });
 
+test('each security-core change requires an unscoped high-risk approval, including in full-auto',async t=>{
+  const gate=new ApprovalGate();
+  const f=fixture(t,{approvalGate:{request(req){f.requests.push(req);return gate.request(req);}}});
+  const path=join(f.repo,'src','runtime','host','approval-gate.ts');
+  const create=f.run('write_path',{path,content:'original'});
+  assert.equal(existsSync(path),false);
+  const createCard=pending(gate,f.workId,'allow-once');
+  assert.equal((await create).ok,true);
+
+  f.setMode('full-auto');
+  const edit=f.run('edit_path',{path,edits:[{find:'original',replace:'replacement'}]});
+  const editCard=pending(gate,f.workId,'deny');
+  assert.equal((await edit).error,'denied');
+  assert.equal(readFileSync(path,'utf8'),'original');
+
+  const drop=f.run('delete_path',{path});
+  const deleteCard=pending(gate,f.workId,'allow-once');
+  assert.equal((await drop).ok,true);
+  assert.equal(existsSync(path),false);
+  for(const approval of [...f.requests,createCard,editCard,deleteCard]){
+    assert.equal(Object.hasOwn(approval,'scopeKey'),false);
+    assert.equal(approval.risk,'high');
+    assert.equal(approval.recommendation,'deny');
+    assert.ok(approval.explanation.includes(path));
+  }
+  assert.equal(f.requests.length,3);
+});
+
 test('approvals include exact targets and surface denial, timeout, abort and unavailable',async t=>{
   const gate=new ApprovalGate({defaultTimeoutMs:100}),f=fixture(t,{approvalGate:gate});
   const path=join(f.outside,'sample.txt'),created=join(f.outside,'new.txt');writeFileSync(path,'exact bytes');

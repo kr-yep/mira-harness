@@ -39,6 +39,18 @@ test('write and delete rule cards identify targets, changes, backup behavior and
   }
 });
 
+test('security-core write and delete cards recommend denying the change',()=>{
+  const category='security-core-write',targetPath=cwd+'\\src\\runtime\\host\\permission-policy.ts';
+  for(const card of [describeWriteApproval({targetPath,category,op:'create'}),
+    describeWriteApproval({targetPath,category,op:'modify',editsCount:1}),describeDeleteApproval({targetPath,category})]){
+    assert.equal(card.risk,'high');
+    assert.equal(card.recommendation,'deny');
+    assert.ok(card.explanation.includes(targetPath));
+    assert.ok(card.explanation.includes('這會變更 Mira 自己的權限與確認核心原始碼。'));
+    assert.doesNotMatch(card.explanation,/在 Git 追蹤範圍外/);
+  }
+});
+
 test('command rule cards cover all L2 classifications and distinguish Git push from branch changes',()=>{
   const cases=[
     ['command-install','npm install','medium',/安裝或變更軟體套件/],

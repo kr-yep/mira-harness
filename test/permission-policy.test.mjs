@@ -227,6 +227,27 @@ function scratch(t){
   return root;
 }
 
+test('Mira security-core files require approval for every write operation inside a Git work tree',()=>{
+  const repo='C:/work/mira-thin-dev',policy={...windows,gitRunner:foundGit};
+  for(const file of ['src/runtime/host/permission-policy.ts','src/runtime/host/approval-gate.ts','src/runtime/main/machine-tools.ts']){
+    for(const op of ['create','modify','delete']){
+      const result=classifyWrite(`${repo}/${file}`,op,policy);
+      assert.equal(result.tier,'L2',`${op} ${file}`);
+      assert.equal(result.category,'security-core-write',`${op} ${file}`);
+    }
+  }
+  for(const file of ['AGENTS.md','src/runtime/main/persona.ts','test/permission-policy.test.mjs']){
+    for(const op of ['create','modify']){
+      const result=classifyWrite(`${repo}/${file}`,op,policy);
+      assert.equal(result.tier,'L1',file);
+      assert.equal(result.category,'git-tracked-write',file);
+    }
+  }
+  const path=`${repo}/src/runtime/host/permission-policy.ts`;
+  assert.equal(classifyWrite(path,'modify',{...policy,protectedPaths:[path]}).tier,'L3');
+  assert.equal(classifyWrite(path,'modify',{...policy,extraDeniedPaths:[path]}).tier,'L3');
+});
+
 test('real Git detects a tracked file, a new candidate, an ignored path, and paths outside a repo',t=>{
   const root=scratch(t),repo=join(root,'repo');
   mkdirSync(repo);
