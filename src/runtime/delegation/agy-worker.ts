@@ -7,7 +7,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { createHash } from 'node:crypto';
 import { mkdirSync, readFileSync, writeFileSync, realpathSync, readdirSync, statSync } from 'node:fs';
 import { dirname, relative, sep } from 'node:path';
-import {summarizeWorkerProgress} from './worker-progress.ts';
+import {summarizeWorkerProgress,WORKER_PROGRESS_TOOLS} from './worker-progress.ts';
 import type {ValidatedWebToolsConfig} from '../web/web-tools.ts';
 
 export type AgyGrant = WorkerGrant & {
@@ -259,10 +259,9 @@ export class AgyWorker extends SubscriptionWorker {
     const rows=this.sessionDb.prepare('SELECT id,event FROM events WHERE requestId=? ORDER BY id').all(id);
     const counts:Record<string,number>={};let lastTool:string|undefined;
     const kinds=new Set(['init','result','tool','tool_use','tool_result','assistant','message','send','ack','usage-observation','late-transport-fault','mailbox-blocked']);
-    const tools=new Set(['view_file','grep_search','list_dir','find_by_name','write_to_file','replace_file_content','multi_replace_file_content']);
     const parsed=rows.map(row=>{const event=JSON.parse(String(row.event));return {cursor:Number(row.id),observedAt:event.observedAt,event};});
     for(const {event} of parsed){const kind=kinds.has(event.event)?event.event:'other';counts[kind]=(counts[kind]??0)+1;
-      const name=event.name??event.tool?.name??event.step_update?.tool_name;if(typeof name==='string'&&tools.has(name))lastTool=name;}
+      const name=event.name??event.tool?.name??event.step_update?.tool_name;if(typeof name==='string'&&WORKER_PROGRESS_TOOLS.has(name))lastTool=name;}
     const mailbox=this.sessionDb.prepare('SELECT state,count(*) AS n FROM mailbox WHERE parent=? GROUP BY state').all(id);
     const observed=summarizeWorkerProgress(parsed,Date.now());
     return {...observed,eventCounts:counts,lastTool,mailbox:Object.fromEntries(mailbox.map(row=>[String(row.state),Number(row.n)])),

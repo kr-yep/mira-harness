@@ -5,8 +5,8 @@ import {spawn,spawnSync} from 'node:child_process';
 import {createInterface} from 'node:readline/promises';
 import {validateExternalOrigin} from '../src/runtime/host/web-service.ts';
 import {readHostJson} from '../src/runtime/host/main-host.mjs';
-import {manageQwenService,localModelProfile} from './qwen-service.mjs';
-import {mainRouteStatus,switchMainRoute,MAIN_ROUTES} from './main-route.mjs';
+import {manageLocalModelService,localModelProfile} from './local-model-service.mjs';
+import {mainRouteStatus,switchMainRoute,syncAllCandidates,MAIN_ROUTES} from './main-route.mjs';
 
 // Operator-owned launcher: never changes grants, credentials, Serve or power policy.
 export function readProfile(path){
@@ -65,7 +65,7 @@ function isTailscaleOnline(p){
   }catch{return false;}
 }
 export async function switchHost(p,remote,manage,preflight=()=>verifyPrivateServe(p,
-  tailscaleJson(p,['status','--json']),tailscaleJson(p,['serve','status','--json']),{requireOnline:false}),model=manageQwenService){
+  tailscaleJson(p,['status','--json']),tailscaleJson(p,['serve','status','--json']),{requireOnline:false}),model=manageLocalModelService){
   if(remote)preflight(); // Validate before stopping the existing local service.
   manage??=await selectHostManager(p);
   const args=hostArgs(p),origin=remote?p.externalOrigin:`http://127.0.0.1:${p.port}`,mode=remote?'service':'system';
@@ -106,7 +106,7 @@ function show(status){
     console.log('選 6 開啟目前網頁；'+(status.accessMode==='private-network'?'私人網路直接連接，不需配對碼。':'遠端首次使用需配對。')+'關閉此選單不會停止背景 Mira。');
   }
 }
-export async function stopHost(p,manage,model=manageQwenService){
+export async function stopHost(p,manage,model=manageLocalModelService){
   const status=await manage('stop',hostArgs(p));
   if(['offline','stopped'].includes(status.state)&&!status.replacementRunning)
     return {...status,modelService:await model('stop',p)};
@@ -114,7 +114,7 @@ export async function stopHost(p,manage,model=manageQwenService){
 }
 async function hostStatus(p,manage){
   const status=await manage('status',hostArgs(p));if(!localModelProfile(p))return status;
-  try{return {...status,modelService:await manageQwenService('status',p)};}
+  try{return {...status,modelService:await manageLocalModelService('status',p)};}
   catch{return {...status,modelService:{state:'unavailable',message:'無法讀取本機模型服務狀態。'}};}
 }
 /** The launcher owns the access file; browsers receive only a short-lived, single-use ticket. */
@@ -164,10 +164,14 @@ export async function chatUrl(p,status,local=localLaunchUrl,{tailscaleOnline=tru
 async function main(){
   const [path,flag,...extra]=process.argv.slice(2);
   const mainArgs=flag==='--main'&&extra.length>=1&&extra.length<=2&&Object.hasOwn(MAIN_ROUTES,extra[0])&&(extra[1]===undefined||extra[1]==='--stop-host');
-  if(!path||(extra.length&&!mainArgs)||(flag&&!['--check','--local','--remote','--status','--stop','--open','--main-status','--main'].includes(flag))||(flag==='--main'&&!mainArgs))
-    throw Error('Usage: manual-host.mjs PROFILE [--check|--local|--remote|--status|--stop|--open|--main-status|--main local|openai|claude|agy|openrouter [--stop-host]]');
+  if(!path||(extra.length&&!mainArgs)||(flag&&!['--check','--local','--remote','--status','--stop','--open','--main-status','--main','--sync-routes'].includes(flag))||(flag==='--main'&&!mainArgs))
+    throw Error('Usage: manual-host.mjs PROFILE [--check|--local|--remote|--status|--stop|--open|--main-status|--sync-routes|--main local|openai|claude|agy|openrouter [--stop-host]]');
   const p=readProfile(resolve(path));
-  const modelService=localModelProfile(p)?()=>manageQwenService('status',p):undefined;
+  if(flag==='--sync-routes'){
+    const result=syncAllCandidates(resolve(p.config),p);
+    console.log(JSON.stringify(result,null,2));return;
+  }
+  const modelService=localModelProfile(p)?()=>manageLocalModelService('status',p):undefined;
   if(flag==='--main-status'){showMainRoutes(await mainRouteStatus(p,{modelService}));return;}
   const privateNetwork=(await readHostJson(p.accessFile)).mode==='private-network';
   const manage=await selectHostManager(p);

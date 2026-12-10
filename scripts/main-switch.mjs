@@ -3,12 +3,12 @@ import {resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {readProfile,switchHost,selectHostManager,localMain,hostArgs} from './manual-host.mjs';
 import {switchMainRoute} from './main-route.mjs';
-import {manageQwenService,localModelProfile} from './qwen-service.mjs';
+import {manageLocalModelService,localModelProfile} from './local-model-service.mjs';
 
 /** Started detached by the web host when the owner picks another Main in the page (2026-12-02).
  * Stops the host, switches the Main, and starts the host again in the same mode. If the new Main does not start,
  * the previous profile is put back and the host starts with the Main it had. Each step is one line in the log. */
-export async function runMainSwitch(path,route,mode,log,{manage,start=switchHost,qwen=manageQwenService,switchRoute=switchMainRoute,choice}={}){
+export async function runMainSwitch(path,route,mode,log,{manage,start=switchHost,qwen=manageLocalModelService,switchRoute=switchMainRoute,choice}={}){
   const say=entry=>{try{appendFileSync(log,JSON.stringify({at:new Date().toISOString(),route,...entry})+'\n');}catch{/* the log is only for the page */}};
   const remote=mode==='remote';let p=readProfile(path);
   manage??=await selectHostManager(p);

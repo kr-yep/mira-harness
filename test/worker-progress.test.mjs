@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {summarizeWorkerProgress} from '../src/runtime/delegation/worker-progress.ts';
+import {summarizeWorkerProgress,WORKER_PROGRESS_TOOLS} from '../src/runtime/delegation/worker-progress.ts';
 const step=(cursor,index,type,state,tool,duration,observedAt=cursor)=>({cursor,observedAt,event:{event:'step_update',step_update:{step_index:index,step_type:type,state,tool_name:tool,duration_seconds:duration,tool_info:{parameters:{token:'secret'},error:{message:'private'}}}}});
 test('actual step_update progress deduplicates completion, retains failed reads and reported durations',()=>{
  const events=[step(1,2,'tool','RUNNING','view_file'),step(2,2,'tool','ERROR','view_file'),step(3,4,'tool','DONE','write_to_file'),
@@ -19,4 +19,11 @@ test('malformed updates are ignored, unknown tools are omitted and latest state 
  const r=summarizeWorkerProgress([step(1,0,'tool','ERROR','view_file'),step(2,0,'tool','DONE','view_file'),
   step(3,1,'tool','DONE','private-command'),step(4,-1,'tool','DONE','view_file'),{cursor:5,event:{event:'step_update',step_update:[]}}],9);
  assert.deepEqual(r.toolSteps,{completed:2,failed:0,running:0});assert.equal(r.lastStep.index,1);assert.equal(r.lastStep.tool,undefined);
+});
+test('the progress allowlist includes web tools and matches the summary',()=>{
+ for(const tool of ['web_search','web_fetch'])assert.ok(WORKER_PROGRESS_TOOLS.has(tool));
+ for(const tool of WORKER_PROGRESS_TOOLS){
+  assert.equal(summarizeWorkerProgress([step(1,0,'tool','DONE',tool)],2).lastStep.tool,tool);
+  assert.equal(summarizeWorkerProgress([{cursor:1,event:{event:'tool',name:tool}}],2).lastStep.tool,tool);
+ }
 });

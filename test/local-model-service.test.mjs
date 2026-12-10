@@ -171,7 +171,7 @@ test('external backend reports readiness, never kills external process, and disa
   idle.close();
 });
 
-test('custom backends can register through the driver interface and qwenReady delegates non-Docker backends',async t=>{
+test('custom backends register and readiness keeps the WSL endpoint and key requirements',async t=>{
   const f=windowsFixture(t);
   registerLocalModelBackend('mock-engine',async(action)=>({state:action==='start'?'ready':'running',backend:'mock-engine'}));
   assert.deepEqual(await manageLocalModelService('start',{config:f.config,localModelService:{backend:'mock-engine'}}),{state:'ready',backend:'mock-engine'});
@@ -187,6 +187,7 @@ test('custom backends can register through the driver interface and qwenReady de
     localMain:{baseUrl:`http://127.0.0.1:${port}/v1`,server:{servedModel:'cyber-frost-35b'}},
   }));
   await qwenReady({config:f.config,localModelService:{backend:'external'}});
+  await assert.rejects(qwenControl({config:f.config,qwenService:{}}).ready(),{message:'unexpected-local-model'});
   await new Promise(resolve=>server.close(resolve));
   await assert.rejects(qwenReady({config:f.config,localModelService:{backend:'external'}}),/ECONNREFUSED|fetch failed|local-model-not-ready/);
 });

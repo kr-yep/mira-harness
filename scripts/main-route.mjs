@@ -45,6 +45,20 @@ export function readMainRoutes(profile){
   }
   return routes;
 }
+function requireSameConfigDirectory(from,target){
+  if(realpathSync(dirname(from))!==realpathSync(dirname(target)))throw Error('候選設定必須與目前設定在同一資料夾。');
+}
+export function syncAllCandidates(fromPath,profile,now=Date.now){
+  const from=resolve(fromPath),synced=[],unchanged=[],missing=[];
+  for(const [id,entry] of Object.entries(readMainRoutes(profile))){
+    const target=resolve(entry.config);
+    if(target===from)continue;
+    if(!existsSync(target)){missing.push(id);continue;}
+    requireSameConfigDirectory(from,target);
+    (syncCandidate(from,target,now)?synced:unchanged).push(id);
+  }
+  return {synced,unchanged,missing};
+}
 const providerOf=async path=>{const config=await readHostJson(path);return {config,provider:config.grant?.provider};};
 /** "Available" must mean "will start": load the candidate with the real host loader (start-time invariants included) without touching state. */
 async function defaultValidate(path){
@@ -220,7 +234,7 @@ async function retuneMain(profile,routeId,choice,{manage,hostArgs,confirmStop,va
 }
 async function switchCandidate(profilePath,profile,routeId,entry,{manage,hostArgs,confirmStop,observe,modelService,validate,now}){
   const routes=readMainRoutes(profile);
-  if(realpathSync(dirname(resolve(profile.config)))!==realpathSync(dirname(resolve(entry.config))))throw Error('候選設定必須與目前設定在同一資料夾。');
+  requireSameConfigDirectory(resolve(profile.config),resolve(entry.config));
   const current=await providerOf(profile.config),target=await providerOf(entry.config);
   if(target.provider!==MAIN_ROUTES[routeId].provider)throw Error('候選設定的供應商與路線不符。');
   if(target.provider===current.provider)throw Error('目前已是這條路線。');

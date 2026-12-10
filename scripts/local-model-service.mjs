@@ -57,6 +57,8 @@ export function readLoopbackLocalModelConfig(p,{requireApiKeyFile=true}={}){
 }
 
 export async function localModelReady(p,{requireApiKeyFile=false}={}){
+  const service=localModelProfile(p);
+  if(service&&resolveBackendName(service)==='wsl-docker')return (await import('./qwen-service.mjs')).qwenReady(p);
   const c=readLoopbackLocalModelConfig(p,{requireApiKeyFile});
   const headers=c.apiKey?{Authorization:'Bearer '+c.apiKey}:{};
   const r=await fetch(c.baseUrl+'/models',{headers,redirect:'error',signal:AbortSignal.timeout(5000)});

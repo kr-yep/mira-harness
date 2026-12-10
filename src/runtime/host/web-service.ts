@@ -3,6 +3,7 @@ import {createHash,randomBytes,timingSafeEqual} from 'node:crypto';
 import {readFileSync,writeFileSync,renameSync,unlinkSync,chmodSync,lstatSync,realpathSync} from 'node:fs';
 import {dirname,resolve} from 'node:path';
 import type {MainService} from '../main/main-service.ts';
+import {WORKER_PROGRESS_TOOLS} from '../delegation/worker-progress.ts';
 import {validateImageRefs} from '../knowledge/pasted-images.ts';
 import {liveStreamHub} from './live-stream.ts';
 import {hostApprovalGate,type ApprovalDecision,type ApprovalGate} from './approval-gate.ts';
@@ -76,7 +77,6 @@ function workerProgress(value:unknown){
     if(!input||typeof input!=='object')return {};
     const record=input as Record<string,unknown>;return Object.fromEntries(allowed.flatMap(key=>
       Number.isSafeInteger(record[key])&&Number(record[key])>=0?[[key,record[key]]]:[]));};
-  const tools=['view_file','grep_search','list_dir','find_by_name','write_to_file','replace_file_content','multi_replace_file_content'];
   const nonnegative=(value:unknown)=>typeof value==='number'&&Number.isSafeInteger(value)&&value>=0;
   const timing=progress.timing&&typeof progress.timing==='object'?progress.timing as Record<string,unknown>:undefined;
   const selectedTiming=timing?Object.fromEntries(['startedAt','finishedAt','timeoutMs','maximumTimeoutMs','deadlineAt','remainingMs'].flatMap(key=>
@@ -87,7 +87,7 @@ function workerProgress(value:unknown){
     ...(nonnegative(progress.completedEdits)?{completedEdits:progress.completedEdits}:{}),
     ...(nonnegative(progress.lastObservedAt)||progress.lastObservedAt===null?{lastObservedAt:progress.lastObservedAt}:{}),
     ...(nonnegative(progress.quietMs)||progress.quietMs===null?{quietMs:progress.quietMs}:{}),
-    ...(typeof progress.lastTool==='string'&&tools.includes(progress.lastTool)?{lastTool:progress.lastTool}:{}),
+    ...(typeof progress.lastTool==='string'&&WORKER_PROGRESS_TOOLS.has(progress.lastTool)?{lastTool:progress.lastTool}:{}),
     eventCounts:counts(progress.eventCounts,['init','result','tool','tool_use','tool_result','assistant','message','send','ack','usage-observation','late-transport-fault','mailbox-blocked','other']),
     mailbox:counts(progress.mailbox,['queued','delivered','cancelled'])};
 }

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {mkdtempSync,writeFileSync,readFileSync,readdirSync,rmSync,mkdirSync} from 'node:fs';
 import {join,resolve,sep} from 'node:path';
 import {tmpdir} from 'node:os';
-import {mainRouteStatus,switchMainRoute,readMainRoutes,judge,MAIN_ROUTES} from '../scripts/main-route.mjs';
+import {mainRouteStatus,switchMainRoute,readMainRoutes,syncAllCandidates,judge,MAIN_ROUTES} from '../scripts/main-route.mjs';
 
 function fixture(t,{current='openai-codex',routes=['local','openai','claude','agy']}={}){
   const root=mkdtempSync(join(tmpdir(),'mira-main-route-'));
@@ -38,6 +38,34 @@ test('route table accepts only known routes with an absolute candidate file',()=
   for(const bad of [[],{codex:{config:'C:/x.json'}},{local:{config:'relative.json'}},{local:{config:'C:/x.json',extra:1}},{local:'C:/x.json'}])
     assert.throws(()=>readMainRoutes({mainRoutes:bad}),/invalid-main-routes/);
   assert.deepEqual(Object.keys(MAIN_ROUTES),['local','openai','claude','agy','openrouter']);assert.equal(readMainRoutes({mainRoutes:{agy:{config:'C:/x.json'}}}).agy.config,'C:/x.json');
+});
+test('syncAllCandidates copies shared settings and keeps each candidate’s Main fields',t=>{
+  const f=fixture(t);
+  const review=model=>({route:'local-review',grant:{models:{[model]:'local'}}});
+  const shared={imageFetch:{enabled:true,allowedDomains:['upload.wikimedia.org'],outputDir:'inbox/images'},agentRoutes:[review('local-main')]};
+  const main=(id,thinking)=>({grant:{model:id},localMain:{model:id},claudeCliMain:{model:id},agyCliMain:{model:id},thinking,mainModel:id});
+  const source={...shared,...main('local-main','high')};
+  writeFileSync(f.active,JSON.stringify(source));
+  f.profile.mainRoutes.local.config=f.active;
+  f.profile.mainRoutes.agy.config=join(f.root,'missing.json');
+  for(const id of ['openai','claude'])
+    writeFileSync(f.files[id],JSON.stringify({...main(id,'low'),agentRoutes:[review('old')]}));
+
+  assert.deepEqual(syncAllCandidates(f.active,f.profile,()=>42),{synced:['openai','claude'],unchanged:[],missing:['agy']});
+  for(const id of ['openai','claude']){
+    assert.deepEqual(JSON.parse(readFileSync(f.files[id],'utf8')),{...shared,...main(id,'low')});
+    assert.deepEqual(JSON.parse(readFileSync(f.files[id]+'.before-sync-42','utf8')).agentRoutes,[review('old')]);
+  }
+  assert.deepEqual(JSON.parse(readFileSync(f.active,'utf8')),source);
+  assert.deepEqual(syncAllCandidates(f.active,f.profile),{synced:[],unchanged:['openai','claude'],missing:['agy']});
+});
+test('syncAllCandidates refuses a candidate in another directory',t=>{
+  const f=fixture(t,{routes:['openai']});
+  const other=join(f.root,'other');mkdirSync(other);
+  const config=join(other,'openai.json');writeFileSync(config,'{}');
+  f.profile.mainRoutes.openai.config=config;
+  assert.throws(()=>syncAllCandidates(f.active,f.profile),/同一資料夾/);
+  assert.equal(readFileSync(config,'utf8'),'{}');
 });
 test('status lists every route with its own gate, including agy',async t=>{
   const f=fixture(t,{routes:['local','openai']});

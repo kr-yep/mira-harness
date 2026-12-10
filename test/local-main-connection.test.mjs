@@ -445,6 +445,16 @@ test('a non-200 reply keeps a short excerpt of the server error body',async t=>{
   assert.match(failed.errorMessage,/local-main-http-error:400 .*maximum context length is 4096 tokens\./);
   assert.ok(!failed.errorMessage.includes('\n'));assert.ok(failed.errorMessage.length<420);
 });
+test('local-main accepts all reasoning levels at 262144 and rejects oversized or unknown profiles',()=>{
+  const config={...base,baseUrl:'http://127.0.0.1:18020/v1',model:'local-main',contextWindow:262144,sampling:'qwen4-official-v1'};
+  for(const reasoning of ['none','low','medium','high','xhigh']){
+    const {models}=localMainConnection({...config,reasoning});
+    assert.equal(models.getModel(LOCAL_MAIN_PROVIDER,'local-main').contextWindow,262144);
+  }
+  assert.throws(()=>localMainConnection({...config,contextWindow:262145}),/invalid-local-main-model-profile/);
+  assert.throws(()=>localMainConnection({...config,model:'another'}),/invalid-local-main-model-profile/);
+});
+
 test('vLLM profile is rejected unless fully specified, and llama.cpp profiles keep their request bytes',()=>{
   const baseUrl='http://127.0.0.1:18020/v1';
   for(const server of [{kind:'vllm',servedModel:'qwen3.8-27b'},{kind:'other',servedModel:'q',apiKeyFile:'C:/k'},

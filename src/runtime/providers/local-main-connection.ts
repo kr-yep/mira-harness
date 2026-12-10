@@ -12,7 +12,7 @@ import {liveStreamHub,currentLiveWorkId} from '../host/live-stream.ts';
 
 export const LOCAL_MAIN_PROVIDER = 'local-openai';
 const LOCAL_AUTH = 'local-no-secret';
-export const LOCAL_MAIN_MODELS=['Qwen3.8-27B','Qwen4-35B-A3B','Cyber-Frost-35B'] as const;
+export const LOCAL_MAIN_MODELS=['Qwen3.8-27B','Qwen4-35B-A3B','Cyber-Frost-35B','local-main'] as const;
 export type LocalMainModel=(typeof LOCAL_MAIN_MODELS)[number];
 export const isLocalMainModel=(model:string):model is LocalMainModel=>(LOCAL_MAIN_MODELS as readonly string[]).includes(model);
 export type LocalMainConfig = Readonly<{baseUrl:string;model:LocalMainModel;contextWindow:number;
@@ -59,6 +59,7 @@ export function validateLocalMainConfig(config:LocalMainConfig):LocalMainConfig 
       !Number.isSafeInteger(config.generation.minOutputTokens)||config.generation.minOutputTokens<1||config.generation.minOutputTokens>config.maxTokens||
       config.reasoning==='none'||!validSampling||config.contextWindow>(config.model==='Qwen3.8-27B'?98304:262144))) ||
     !Number.isSafeInteger(config.contextWindow) || config.contextWindow<1 ||
+    (config.model==='local-main'&&config.contextWindow>262144) ||
     !Number.isSafeInteger(config.maxTokens) || config.maxTokens<1 || config.maxTokens>config.contextWindow)
     throw Error('invalid-local-main-model-profile');
   if(config.server!==undefined&&!validLocalServer(config.server))throw Error('invalid-local-server');

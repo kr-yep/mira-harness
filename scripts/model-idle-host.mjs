@@ -1,13 +1,12 @@
 import {readFileSync} from 'node:fs';
 import {resolve,dirname,join} from 'node:path';
-import {manageQwenService,qwenReady,OTHER_LAUNCHER,localModelProfile} from './qwen-service.mjs';
-import {resolveBackendName} from './local-model-service.mjs';
+import {manageLocalModelService,localModelReady,OTHER_LAUNCHER,localModelProfile,resolveBackendName} from './local-model-service.mjs';
 import {IdleModelRelease} from '../src/runtime/host/model-idle.ts';
 
-// OTHER_LAUNCHER is the one refusal that means "another launcher runs a verified Qwen": manageQwenService throws it
+// OTHER_LAUNCHER is the one refusal that means "another launcher runs a verified Qwen": manageLocalModelService throws it
 // only after the no-egress topology check passed. Any other refusal (replaced containers, wrong network, lease,
 // unconfirmed restore) must surface, never fall back to whatever is running (review 2026-11-29).
-export function qwenControl(p,manage=manageQwenService,{probe=qwenReady,pause=ms=>new Promise(r=>setTimeout(r,ms)),now=Date.now}={}){
+export function qwenControl(p,manage=manageLocalModelService,{probe=localModelReady,pause=ms=>new Promise(r=>setTimeout(r,ms)),now=Date.now}={}){
   return {
     // A loopback readiness check only: no lease, no container changes. Used while another launcher owns the model.
     ready:()=>probe(p),
@@ -26,7 +25,7 @@ export function qwenControl(p,manage=manageQwenService,{probe=qwenReady,pause=ms
 }
 // Host-owned idle release of the local Qwen Main (owner 2026-11-22: running while Mira is in use, not resident).
 // The launcher passes its own profile; only a profile that owns the Qwen service and a local-openai Main enable this.
-export function openModelIdle(profilePath,configPath,service,{manage=manageQwenService,log=console.log}={}){
+export function openModelIdle(profilePath,configPath,service,{manage=manageLocalModelService,log=console.log}={}){
   const p=JSON.parse(readFileSync(resolve(profilePath),'utf8'));
   const same=(a,b)=>process.platform==='win32'?resolve(a).toLowerCase()===resolve(b).toLowerCase():resolve(a)===resolve(b);
   if(typeof p.config!=='string'||!same(p.config,configPath))throw Error('model-profile-config-mismatch');
