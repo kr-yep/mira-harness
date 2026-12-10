@@ -9,6 +9,7 @@ import {hostApprovalGate,type ApprovalDecision,type ApprovalGate} from './approv
 import {isPermissionMode,type PermissionMode} from './permission-policy.ts';
 
 type Options={service:MainService;workId:string;conversationId:string;accessCode:string;accessMode?:'paired'|'private-network';port?:number;conversations?:boolean;externalOrigin?:string;localSessionFile?:string;
+  allowLocalOrigin?:boolean;
   defaultPermissionMode?:PermissionMode;
   approvalGate?:ApprovalGate;
   powerStatus?:()=>{mode:string;state:string};
@@ -16,7 +17,7 @@ type Options={service:MainService;workId:string;conversationId:string;accessCode
   reservePercent?:number;
   setReservePercent?:(percent:number)=>Promise<number>|number;
   mainRoutes?:{status():Promise<unknown[]>;change(route:string,choice?:{model:string;effort:string}):Promise<unknown>;last():unknown}};
-type Session={csrf:string;expires:number};
+type Session={csrf:string;expires:number;origin:string};
 class HttpError extends Error {status:number;constructor(status:number,message:string){super(message);this.status=status;}}
 const hash=(value:string)=>createHash('sha256').update(value).digest();
 const key=()=>randomBytes(32).toString('base64url');
@@ -136,8 +137,8 @@ export async function serveMainWeb(options:Options){
   if(!/^[A-Za-z0-9_-]{43,128}$/.test(options.accessCode))throw Error('strong-web-access-code-required');
   if(options.port!==undefined&&(!Number.isInteger(options.port)||options.port<0||options.port>65535))throw Error('invalid-web-port');
   const externalOrigin=options.externalOrigin===undefined?undefined:validateExternalOrigin(options.externalOrigin);
-  const cookieName=externalOrigin?'__Host-mira_session':'mira_session';
-  const cookie=(value:string,age:number)=>`${cookieName}=${value}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${age}${externalOrigin?'; Secure':''}`;
+  const cookieNameFor=(reqOrigin:string)=>reqOrigin===externalOrigin?'__Host-mira_session':'mira_session';
+  const cookieFor=(reqOrigin:string,value:string,age:number)=>`${cookieNameFor(reqOrigin)}=${value}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${age}${reqOrigin===externalOrigin?'; Secure':''}`;
   const {service}=options,accessHash=hash(options.accessCode);
   const sessionFile=externalOrigin||!options.localSessionFile?undefined:resolve(options.localSessionFile);
   const sessionSeconds=sessionFile?30*86400:86400;
@@ -173,7 +174,8 @@ export async function serveMainWeb(options:Options){
     validateSessionFile();
     const temp=`${sessionFile}.${key()}.tmp`;
     try{
-      writeFileSync(temp,JSON.stringify({version:1,origin,accessHash:accessHash.toString('hex'),sessions:[...sessions]}),{mode:0o600,flag:'wx'});
+      writeFileSync(temp,JSON.stringify({version:1,origin,accessHash:accessHash.toString('hex'),
+        sessions:[...sessions].map(([id,{csrf,expires}])=>[id,{csrf,expires}])}),{mode:0o600,flag:'wx'});
       chmodSync(temp,0o600);renameSync(temp,sessionFile);
     }finally{try{unlinkSync(temp);}catch{}}
   }
@@ -188,28 +190,30 @@ export async function serveMainWeb(options:Options){
         if(!Array.isArray(row)||row.length!==2||typeof row[0]!=='string'||!/^[a-f0-9]{64}$/.test(row[0])||restored.has(row[0]))return;
         const value=row[1];
         if(!value||typeof value.csrf!=='string'||!/^[A-Za-z0-9_-]{43}$/.test(value.csrf)||!Number.isSafeInteger(value.expires)||value.expires>Date.now()+sessionSeconds*1000)return;
-        if(value.expires>Date.now())restored.set(row[0],{csrf:value.csrf,expires:value.expires});
+        if(value.expires>Date.now())restored.set(row[0],{csrf:value.csrf,expires:value.expires,origin});
       }
       for(const [id,value] of restored)sessions.set(id,value);
     }catch{ /* Missing or malformed state never authenticates a browser. */ }
   }
-  function sessionFor(req:IncomingMessage){
+  function sessionFor(req:IncomingMessage,reqOrigin:string){
+    const cookieName=cookieNameFor(reqOrigin);
     const value=req.headers.cookie?.split(';').map(item=>item.trim()).find(item=>item.startsWith(cookieName+'='))?.slice(cookieName.length+1);
     const id=value?hash(value).toString('hex'):'',session=sessions.get(id);
-    if(!session||session.expires<=Date.now()){if(session)endSession(id);throw new HttpError(401,'login-required');}
+    const expired=session&&session.expires<=Date.now();
+    if(!session||expired||session.origin!==reqOrigin){if(expired)endSession(id);throw new HttpError(401,'login-required');}
     return {id,session};
   }
   function endSession(id:string){
     sessions.delete(id);
     try{persistSessions();}finally{for(const [res,item] of streams)if(item.session===id){item.dispose();res.end();}}
   }
-  function createSession(res:ServerResponse){
-    const token=key(),id=hash(token).toString('hex'),session={csrf:key(),expires:Date.now()+sessionSeconds*1000};
+  function createSession(res:ServerResponse,reqOrigin:string){
+    const token=key(),id=hash(token).toString('hex'),session={csrf:key(),expires:Date.now()+sessionSeconds*1000,origin:reqOrigin};
     for(const [old,value] of sessions)if(value.expires<=Date.now())endSession(old);
     if(sessions.size>=32)endSession(sessions.keys().next().value!);
     sessions.set(id,session);
     try{persistSessions();}catch(error){sessions.delete(id);throw error;}
-    res.setHeader('Set-Cookie',cookie(token,sessionSeconds));json(res,200,{csrf:session.csrf});
+    res.setHeader('Set-Cookie',cookieFor(reqOrigin,token,sessionSeconds));json(res,200,{csrf:session.csrf});
   }
   async function checkAccessCode(req:IncomingMessage){
     if(Date.now()-windowStart>60000){failures=0;windowStart=Date.now();}
@@ -260,30 +264,35 @@ export async function serveMainWeb(options:Options){
     const ids=page.items.map(chat=>chat.id),starts=service.inbox.conversationStarts(ids),blank=service.inbox.blankConversations(ids);
     return {...page,items:page.items.map(chat=>({...chat,...(starts.has(chat.id)?{startedAt:starts.get(chat.id)}:{}),...(blank.has(chat.id)?{blank:true}:{})}))};
   }
+  function resolveRequestOrigin(req:IncomingMessage):string{
+    const host=req.headers.host,primaryHost=new URL(origin).host;
+    if(host!==primaryHost&&host!==new URL(localOrigin).host)throw new HttpError(403,'host-not-allowed');
+    if(!externalOrigin||!options.allowLocalOrigin)return origin;
+    // HTTPS proxies may rewrite Host to loopback while retaining the browser Origin.
+    return host===primaryHost||req.headers.origin===externalOrigin?externalOrigin:localOrigin;
+  }
   async function handle(req:IncomingMessage,res:ServerResponse){
     res.setHeader('Cache-Control','no-store');res.setHeader('X-Content-Type-Options','nosniff');
     res.setHeader('Referrer-Policy','no-referrer');res.setHeader('X-Frame-Options','DENY');
     res.setHeader('Content-Security-Policy',"default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' blob:; font-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'");
     if(closing)throw new HttpError(503,'host-stopping');
-    // Some proxies retain the browser Host; others replace it with the loopback target.
-    // Neither form grants authentication, and all mutations still require the exact canonical Origin.
-    if(req.headers.host!==new URL(origin).host&&req.headers.host!==new URL(localOrigin).host)throw new HttpError(403,'host-not-allowed');
-    const url=new URL(req.url??'/',origin),method=req.method??'';
-    if(url.origin!==origin)throw new HttpError(403,'origin-not-allowed');
+    const reqOrigin=resolveRequestOrigin(req);
+    const url=new URL(req.url??'/',reqOrigin),method=req.method??'';
+    if(url.origin!==reqOrigin)throw new HttpError(403,'origin-not-allowed');
     // A link from another site/app may navigate to the public, static shell. This
     // grants no session or state; cross-site fetches, frames and every API stay denied.
     const landingNavigation=method==='GET'&&url.pathname==='/'&&
       req.headers['sec-fetch-mode']==='navigate'&&req.headers['sec-fetch-dest']==='document';
-    if(!landingNavigation&&(req.headers['sec-fetch-site']==='cross-site'||(req.headers.origin&&req.headers.origin!==origin)))
+    if(!landingNavigation&&(req.headers['sec-fetch-site']==='cross-site'||(req.headers.origin&&req.headers.origin!==reqOrigin)))
       throw new HttpError(403,'origin-not-allowed');
     if(method==='GET'&&assets.has(url.pathname)){
       const asset=assets.get(url.pathname)!;res.writeHead(200,{'Content-Type':asset.type,...(asset.cache?{'Cache-Control':asset.cache}:{})});res.end(asset.body);return;
     }
     if(!url.pathname.startsWith('/api/'))throw new HttpError(404,'not-found');
     if(method!=='GET'&&method!=='POST')throw new HttpError(405,'method-not-allowed');
-    if(method==='POST'&&req.headers.origin!==origin)throw new HttpError(403,'origin-required');
+    if(method==='POST'&&req.headers.origin!==reqOrigin)throw new HttpError(403,'origin-required');
     if(method==='POST'&&(url.pathname==='/api/local-launch'||url.pathname==='/api/local-login')){
-      if(externalOrigin)throw new HttpError(404,'local-login-disabled');
+      if(externalOrigin&&!(options.allowLocalOrigin&&reqOrigin===localOrigin))throw new HttpError(404,'local-login-disabled');
       for(const [ticket,expires] of tickets)if(expires<=Date.now())tickets.delete(ticket);
       if(url.pathname==='/api/local-launch'){
         await checkAccessCode(req);
@@ -293,24 +302,24 @@ export async function serveMainWeb(options:Options){
       const input=await body(req),id=typeof input.ticket==='string'&&input.ticket.length<=128?hash(input.ticket).toString('hex'):'';
       const expires=tickets.get(id);tickets.delete(id);
       if(!expires||expires<=Date.now())throw new HttpError(401,'invalid-launch-ticket');
-      createSession(res);return;
+      createSession(res,reqOrigin);return;
     }
     if(method==='POST'&&url.pathname==='/api/login'){
       if(accessMode==='private-network')throw new HttpError(404,'pairing-disabled');
-      await checkAccessCode(req);createSession(res);return;
+      await checkAccessCode(req);createSession(res,reqOrigin);return;
     }
     // Explicit owner configuration trusts access to the private network. Keep a
     // browser session and CSRF token so external websites cannot operate it.
     if(method==='GET'&&url.pathname==='/api/session'&&accessMode==='private-network'){
-      try{const {session}=sessionFor(req);json(res,200,{csrf:session.csrf});}
-      catch(error){if(!(error instanceof HttpError)||error.status!==401)throw error;createSession(res);}
+      try{const {session}=sessionFor(req,reqOrigin);json(res,200,{csrf:session.csrf});}
+      catch(error){if(!(error instanceof HttpError)||error.status!==401)throw error;createSession(res,reqOrigin);}
       return;
     }
-    const {id,session}=sessionFor(req);
+    const {id,session}=sessionFor(req,reqOrigin);
     if(method==='POST'&&req.headers['x-mira-csrf']!==session.csrf)throw new HttpError(403,'csrf-required');
     if(method==='GET'&&url.pathname==='/api/session'){json(res,200,{csrf:session.csrf});return;}
     if(method==='POST'&&url.pathname==='/api/logout'){
-      await body(req);endSession(id);res.setHeader('Set-Cookie',cookie('',0));json(res,200,{ok:true});return;
+      await body(req);endSession(id);res.setHeader('Set-Cookie',cookieFor(reqOrigin,'',0));json(res,200,{ok:true});return;
     }
     if(method==='GET'&&url.pathname==='/api/main-routes'){
       if(!options.mainRoutes)throw new HttpError(404,'main-routes-disabled');
@@ -342,7 +351,7 @@ export async function serveMainWeb(options:Options){
       if(method==='GET'){
         if(url.searchParams.has('q')||url.searchParams.has('cursor')){
           const page=await service.searchConversations(url.searchParams.get('q')??'',url.searchParams.get('trash')==='true',url.searchParams.get('cursor')??undefined);
-          sessionFor(req);json(res,200,withStarts(page));return;
+          sessionFor(req,reqOrigin);json(res,200,withStarts(page));return;
         }
         const cursor=url.searchParams.get('before'),page=service.inbox.conversations(cursor===null?undefined:memoryOffset(cursor),url.searchParams.get('trash')==='true');
         json(res,200,withStarts(page));return;
@@ -368,7 +377,7 @@ export async function serveMainWeb(options:Options){
       const sourceCursor=service.inbox.sourceCursor();
       const item=await service.conversationInput(conversationId,url.searchParams.get('id')??'');
       if(sourceCursor!==service.inbox.sourceCursor())throw Error('conversation-search-changed');
-      sessionFor(req);json(res,200,{id:item.id,message:item.message,revision:item.binding.revision,state:item.state,sourceCursor,
+      sessionFor(req,reqOrigin);json(res,200,{id:item.id,message:item.message,revision:item.binding.revision,state:item.state,sourceCursor,
         ...(item.outcome?{answer:item.outcome.message}:{})});return;
     }
     if(method==='GET'&&url.pathname==='/api/state'){
@@ -383,7 +392,7 @@ export async function serveMainWeb(options:Options){
       if(!/^[A-Za-z0-9_-]{1,120}$/.test(uploadId)||!/^[a-f0-9]{64}$/.test(sha256))throw new HttpError(400,'invalid-file-preview-query');
       const preview=await service.previewFile(conversationId,uploadId,sha256,integer(revision),memoryOffset(url.searchParams.get('offset')));
       // Keep the session and withdrawal checks after the awaited preview.
-      sessionFor(req);service.assertFilePreviewCurrent(conversationId,preview);json(res,200,preview);return;
+      sessionFor(req,reqOrigin);service.assertFilePreviewCurrent(conversationId,preview);json(res,200,preview);return;
     }
     if(method==='POST'&&url.pathname==='/api/files'){
       const policy=service.inputFilePolicy(conversationId);if(!policy.enabled)throw new HttpError(400,'input-files-not-enabled');

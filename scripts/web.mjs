@@ -53,14 +53,19 @@ export function createWebAccess(path,workspaceRoot){
 }
 export async function runWebCli(args=process.argv.slice(2)){
   if(!args.length||args.includes('--help')){
-    console.log('Mira web --config <host.json> --access-file <access.json> [--port 8787] [--external-origin https://host.tailnet.ts.net] [--keep-awake system|working|service] [--init-access]\n首次以 --init-access 建立配對碼檔；再去掉該選項啟動。僅監聽 127.0.0.1；遠端需另設私人 HTTPS 代理。防休眠預設沿用系統。');return;
+    console.log('Mira web --config <host.json> --access-file <access.json> [--port 8787] [--external-origin https://host.tailnet.ts.net [--allow-local-origin]] [--keep-awake system|working|service] [--init-access]\n首次以 --init-access 建立配對碼檔；再去掉該選項啟動。僅監聽 127.0.0.1；遠端需另設私人 HTTPS 代理。防休眠預設沿用系統。');return;
   }
-  const values=new Map();let init=false;
+  const values=new Map();let init=false,allowLocalOrigin=false;
   for(let i=0;i<args.length;i++){
     if(args[i]==='--init-access'){init=true;continue;}
+    if(args[i]==='--allow-local-origin'){
+      if(allowLocalOrigin)throw Error('invalid-arguments');
+      allowLocalOrigin=true;continue;
+    }
     if(!['--config','--access-file','--port','--external-origin','--keep-awake','--model-profile'].includes(args[i])||!args[i+1]||values.has(args[i]))throw Error('invalid-arguments');
     values.set(args[i],args[++i]);
   }
+  if(allowLocalOrigin&&!values.has('--external-origin'))throw Error('allow-local-origin-requires-external-origin');
   if(!values.has('--config')||!values.has('--access-file'))throw Error('config-and-access-file-required');
   const externalOrigin=values.has('--external-origin')?validateExternalOrigin(values.get('--external-origin')):undefined;
   const keepAwake=validateKeepAwake(values.get('--keep-awake')??'system');
@@ -74,14 +79,16 @@ export async function runWebCli(args=process.argv.slice(2)){
   process.once('SIGINT',stop);process.once('SIGTERM',stop);
   try{
     control=await acquireHostControl(host.options.directory,{token:hostControlToken(access.code),stop,
-      status:()=>({state:stopping?'stopping':web?'running':'starting',kind:'web',origin:web?.origin,accessMode,power:power?.status()})});
+      status:()=>({state:stopping?'stopping':web?'running':'starting',kind:'web',origin:web?.origin,accessMode,power:power?.status(),
+        ...(allowLocalOrigin&&web?.localOrigin?{localOrigin:web.localOrigin}:{})})});
     session=await openServiceHost(values.get('--config'),control);
     power=await manageKeepAwake(keepAwake,session.service);
     if(values.has('--model-profile'))model=openModelIdle(values.get('--model-profile'),values.get('--config'),session.service);
     if(stopping)return;
     const recovery=await session.service.recover();
     if(stopping)return;
-    web=await serveMainWeb({...session,externalOrigin,localSessionFile:externalOrigin?undefined:path+'.local-sessions.json',
+    web=await serveMainWeb({...session,externalOrigin,...(allowLocalOrigin?{allowLocalOrigin:true}:{}),
+      localSessionFile:externalOrigin?undefined:path+'.local-sessions.json',
       defaultPermissionMode:host.permissions?.defaultMode,
       powerStatus:power.status,accessCode:access.code,accessMode,reservePercent:hostReserve(values.get('--config')),
       setReservePercent:percent=>saveHostReserve(values.get('--config'),values.get('--model-profile'),percent,session.quotaReserve),

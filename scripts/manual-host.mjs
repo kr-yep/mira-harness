@@ -42,20 +42,30 @@ function tailscaleJson(p,args){
   if(r.error||r.status!==0)throw Error('Tailscale 查詢失敗；請先從 Tailscale 程式確認登入與連線。');
   try{return JSON.parse(r.stdout);}catch{throw Error('無法解析 Tailscale 狀態。');}
 }
-export function verifyPrivateServe(p,status,serve){
+export function verifyPrivateServe(p,status,serve,{requireOnline=true}={}){
   const url=new URL(p.externalOrigin),dns=url.hostname;
-  if(status.BackendState!=='Running'||status.Self?.Online!==true||status.Self?.DNSName?.replace(/\.$/,'')!==dns)
+  const online=status.BackendState==='Running'&&status.Self?.Online===true;
+  const selfDns=status.Self?.DNSName?.replace(/\.$/,'');
+  if(requireOnline&&(!online||selfDns!==dns))
     throw Error('Tailscale 尚未連線，或主機名稱與設定不符。');
+  if(!requireOnline&&selfDns&&selfDns!==dns)throw Error('Tailscale 主機名稱與設定不符。');
   const port=url.port||'443';
   const proxy=serve.Web?.[`${dns}:${port}`]?.Handlers?.['/']?.Proxy;
   if(serve.TCP?.[port]?.HTTPS!==true||proxy!==`http://127.0.0.1:${p.port}`)
     throw Error('私人 Serve 的 HTTPS／代理設定不符；本工具不會覆蓋 Serve 設定。');
   const publicFunnel=value=>value&&typeof value==='object'&&(Object.values(value.AllowFunnel??{}).some(v=>v===true)||Object.values(value).some(publicFunnel));
   if(publicFunnel(serve))throw Error('偵測到公開 Funnel；請先由主機管理者核對。');
-  return {privateServeConfigured:true,origin:p.externalOrigin};
+  return {privateServeConfigured:true,origin:p.externalOrigin,tailscaleOnline:online};
+}
+function isTailscaleOnline(p){
+  try{
+    const status=tailscaleJson(p,['status','--json']);
+    return status.BackendState==='Running'&&status.Self?.Online===true&&
+      status.Self?.DNSName?.replace(/\.$/,'')===new URL(p.externalOrigin).hostname;
+  }catch{return false;}
 }
 export async function switchHost(p,remote,manage,preflight=()=>verifyPrivateServe(p,
-  tailscaleJson(p,['status','--json']),tailscaleJson(p,['serve','status','--json'])),model=manageQwenService){
+  tailscaleJson(p,['status','--json']),tailscaleJson(p,['serve','status','--json']),{requireOnline:false}),model=manageQwenService){
   if(remote)preflight(); // Validate before stopping the existing local service.
   manage??=await selectHostManager(p);
   const args=hostArgs(p),origin=remote?p.externalOrigin:`http://127.0.0.1:${p.port}`,mode=remote?'service':'system';
@@ -76,7 +86,7 @@ export async function switchHost(p,remote,manage,preflight=()=>verifyPrivateServ
     if(!['stopped','offline'].includes(stopped.state)||stopped.replacementRunning)throw Error('尚未確認原主機停止，沒有啟動替代程序。');
   }
   const started=await manage('start',[...args,'--port',String(p.port),'--keep-awake',mode,
-    ...(remote?['--external-origin',origin]:[])]);
+    ...(remote?['--external-origin',origin,'--allow-local-origin']:[])]);
   if(started.state!=='running')throw Error('未取得啟動成功回條；請查看狀態與 host.log，勿連續重試。');
   current=await manage('status',args);
   if(current.state!=='running'||current.origin!==origin||current.power?.mode!==mode||
@@ -89,7 +99,12 @@ function showMainRoutes(rows){
 }
 function show(status){
   console.log(JSON.stringify(status,null,2));
-  if(status.state==='running')console.log('網址：'+status.origin+'\n選 6 開啟目前網頁；'+(status.accessMode==='private-network'?'私人網路直接連接，不需配對碼。':'遠端首次使用需配對。')+'關閉此選單不會停止背景 Mira。');
+  if(status.state==='running'){
+    console.log(status.localOrigin&&status.localOrigin!==status.origin
+      ?`本機網址：${status.localOrigin}\n私人網址（Tailscale 連上即自動可用，不需重開 Mira）：${status.origin}`
+      :`網址：${status.origin}`);
+    console.log('選 6 開啟目前網頁；'+(status.accessMode==='private-network'?'私人網路直接連接，不需配對碼。':'遠端首次使用需配對。')+'關閉此選單不會停止背景 Mira。');
+  }
 }
 export async function stopHost(p,manage,model=manageQwenService){
   const status=await manage('stop',hostArgs(p));
@@ -123,16 +138,27 @@ export function launchBrowser(url,browser,spawnFn=spawn){
     child.once('error',()=>reject(Error('無法開啟預設瀏覽器。')));child.once('spawn',()=>{child.unref();done();});
   });
 }
-export async function openLocalChat(p,status,{launch=launchBrowser,local=localLaunchUrl}={}){
-  const url=await chatUrl(p,status,local);
+export async function openLocalChat(p,status,{launch=launchBrowser,local=localLaunchUrl,tailscaleOnline=true}={}){
+  const url=await chatUrl(p,status,local,{tailscaleOnline});
   await launch(url,p.browser);
-  console.log(status.origin===p.externalOrigin
-    ?`已開啟私人網址：${url}；本機與手機共用此入口。`+(status.accessMode==='private-network'?'已關閉配對碼。':'首次使用需配對。')
-    :`已開啟本機聊天（${status.origin}），不需輸入配對碼。`);
+  if(url===p.externalOrigin){
+    console.log(`已開啟私人網址：${p.externalOrigin}。`+(status.localOrigin?`也可使用本機網址：${status.localOrigin}。`:'')+
+      (status.accessMode==='private-network'?'已關閉配對碼。':'首次使用需配對。'));
+  }else if(status.origin===p.externalOrigin){
+    console.log(`Tailscale 目前離線，已開啟本機網址：${status.localOrigin}。Tailscale 重新連線後，${p.externalOrigin} 會自動恢復連線，不需重開 Mira。`);
+  }else{
+    console.log(`已開啟本機聊天（${status.origin}），不需輸入配對碼。`);
+  }
 }
-export async function chatUrl(p,status,local=localLaunchUrl){
+export async function chatUrl(p,status,local=localLaunchUrl,{tailscaleOnline=true}={}){
   if(status.state!=='running')throw Error('Mira 尚未啟動。');
-  if(status.origin===p.externalOrigin){validateExternalOrigin(p.externalOrigin);return p.externalOrigin;}
+  if(status.origin===p.externalOrigin){
+    validateExternalOrigin(p.externalOrigin);
+    if(!tailscaleOnline&&status.localOrigin===`http://127.0.0.1:${p.port}`){
+      return status.accessMode==='private-network'?status.localOrigin:local(p,{...status,origin:status.localOrigin});
+    }
+    return p.externalOrigin;
+  }
   return local(p,status);
 }
 async function main(){
@@ -156,19 +182,20 @@ async function main(){
   if(flag){
     if(flag==='--status'){show(await hostStatus(p,manage));return;}
     if(flag==='--stop'){show(await stopHost(p,manage));return;}
-    if(flag==='--open'){await openLocalChat(p,await manage('status',hostArgs(p)));return;}
-    const status=await switchHost(p,flag==='--remote',manage);show(status);await openLocalChat(p,status);return;
+    if(flag==='--open'){await openLocalChat(p,await manage('status',hostArgs(p)),{tailscaleOnline:isTailscaleOnline(p)});return;}
+    const status=await switchHost(p,flag==='--remote',manage);show(status);
+    await openLocalChat(p,status,{tailscaleOnline:isTailscaleOnline(p)});return;
   }
   const rl=createInterface({input:process.stdin,output:process.stdout});
   try{
     console.log('\nMira 手動控制台（沿用原帳本、工作範圍及額度）\n私人連線選 2；已啟動時選 6 開啟網頁。只需要本機網址時選 1。\n切換模式會正常停止目前的 Mira 工作，再啟動；沒有自動續額或開機排程。');
     while(true){
-      const action=(await rl.question('\n1 改用本機 HTTP 網頁（沿用系統休眠，中斷私人網頁登入）\n2 啟動私人連線（本機／手機共用，服務期間防休眠）\n3 查看主機與模型服務狀態'+(privateNetwork?'':'\n4 用記事本開啟配對碼檔（遠端／備用）')+'\n5 停止 Mira 與其本機模型服務\n6 開啟目前的網頁（不切換模式）\n7 切換 Main 模型（本地／OpenAI／Claude／agy；會先停止 Mira）\n0 關閉控制台，保持背景服務\n請輸入數字：')).trim();
+      const action=(await rl.question('\n1 改用本機 HTTP 網頁（沿用系統休眠，中斷私人網頁登入）\n2 啟動本機與私人網頁（Tailscale 離線仍可用本機，服務期間防休眠）\n3 查看主機與模型服務狀態'+(privateNetwork?'':'\n4 用記事本開啟配對碼檔（遠端／備用）')+'\n5 停止 Mira 與其本機模型服務\n6 開啟目前的網頁（不切換模式）\n7 切換 Main 模型（本地／OpenAI／Claude／agy；會先停止 Mira）\n0 關閉控制台，保持背景服務\n請輸入數字：')).trim();
       try{
         if(action==='0')break;
         if(action==='1'||action==='2'){
           const status=await switchHost(p,action==='2',manage);show(status);
-          await openLocalChat(p,status);
+          await openLocalChat(p,status,{tailscaleOnline:isTailscaleOnline(p)});
         }
         else if(action==='3')show(await hostStatus(p,manage));
         else if(action==='4'){
@@ -177,7 +204,7 @@ async function main(){
           child.on('error',()=>console.error('無法開啟記事本；請手動開啟：'+p.accessFile));child.unref();
           console.log('只複製 code 的值到 Mira 配對欄位，請勿修改檔案或分享配對碼。');
         }else if(action==='5')show(await stopHost(p,manage));
-        else if(action==='6')await openLocalChat(p,await manage('status',hostArgs(p)));
+        else if(action==='6')await openLocalChat(p,await manage('status',hostArgs(p)),{tailscaleOnline:isTailscaleOnline(p)});
         else if(action==='7'){
           const rows=await mainRouteStatus(p,{modelService});showMainRoutes(rows);
           const id=(await rl.question('輸入要切換的路線（local／openai／claude／agy），直接按 Enter 取消：')).trim();

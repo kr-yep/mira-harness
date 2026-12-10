@@ -40,6 +40,18 @@ test('private preflight requires matching online device, private HTTPS proxy and
   assert.throws(()=>verifyPrivateServe(p,status,{...serve,AllowFunnel:{'host.example.ts.net:443':true}}));
   assert.throws(()=>verifyPrivateServe(p,status,{...serve,Foreground:{session:{Services:{other:{AllowFunnel:{'host.example.ts.net:443':true}}}}}}));
 });
+test('offline private preflight still checks the device name, HTTPS proxy and Funnel',()=>{
+  const status={BackendState:'Stopped',Self:{Online:false,DNSName:'host.example.ts.net.'}};
+  const serve={TCP:{443:{HTTPS:true}},Web:{'host.example.ts.net:443':{Handlers:{'/':{Proxy:local.origin}}}}};
+  const options={requireOnline:false};
+  const expected={privateServeConfigured:true,origin:p.externalOrigin,tailscaleOnline:false};
+  for(const state of [status,{...status,BackendState:'Running'},{BackendState:'Stopped'}])
+    assert.deepEqual(verifyPrivateServe(p,state,serve,options),expected);
+  assert.throws(()=>verifyPrivateServe(p,{...status,Self:{Online:false,DNSName:'other.example.ts.net.'}},serve,options),/主機名稱/);
+  assert.throws(()=>verifyPrivateServe(p,status,{...serve,TCP:{443:{HTTPS:false}}},options),/HTTPS/);
+  assert.throws(()=>verifyPrivateServe(p,status,{...serve,Web:{}},options),/代理設定不符/);
+  assert.throws(()=>verifyPrivateServe(p,status,{...serve,AllowFunnel:{'host.example.ts.net:443':true}},options),/公開 Funnel/);
+});
 test('same-origin power mismatch leaves live work and GPU services untouched',async()=>{
  const m=manager([{...remote,power:{mode:'service',state:'unavailable'}}]);
  await assert.rejects(switchHost({...p,qwenService:{}},true,m.run,()=>{},()=>{throw Error('must not change GPU');}),/沒有停止現有工作/);
@@ -60,7 +72,7 @@ test('switch waits for confirmed stop and verifies actual origin and power after
   assert.deepEqual(await switchHost(p,true,m.run,()=>{}),remote);
   assert.deepEqual(m.calls.map(c=>c.command),['status','stop','start','status']);
   assert.deepEqual(m.calls[2].args,['--config','host.json','--access-file','access.json','--port','8787',
-    '--keep-awake','service','--external-origin',p.externalOrigin]);
+    '--keep-awake','service','--external-origin',p.externalOrigin,'--allow-local-origin']);
 });
 test('unknown stop or replacement never starts another host; unknown start never retries',async()=>{
   for(const stopped of [{state:'stop-unconfirmed'},{state:'stopping'},{state:'stopped',replacementRunning:true}]){
@@ -123,4 +135,41 @@ test('openLocalChat launches configured browser or explorer in foreground withou
     assert.match(logs[1],new RegExp(local.origin.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')));
     assert.equal(logs[1].includes('secret-ticket'),false);
   }finally{console.log=origLog;}
+});
+test('unified chat opens the local origin offline and returns to the private origin online',async()=>{
+  const paired={...remote,localOrigin:local.origin,accessMode:'paired'};
+  const privateNetwork={...paired,accessMode:'private-network'};
+  const offlineOptions={tailscaleOnline:false},onlineOptions={tailscaleOnline:true};
+  const noTicket=async()=>{throw Error('must not read a pairing code');};
+  const ticketUrl=local.origin+'/#launch=secret-ticket';
+  const getTicket=async(profile,status)=>{
+    assert.equal(profile,p);
+    assert.deepEqual(status,{...paired,origin:local.origin});
+    return ticketUrl;
+  };
+  assert.equal(await chatUrl(p,privateNetwork,noTicket,offlineOptions),local.origin);
+  assert.equal(await chatUrl(p,paired,getTicket,offlineOptions),ticketUrl);
+  assert.equal(await chatUrl(p,paired,noTicket,onlineOptions),p.externalOrigin);
+  assert.equal(await chatUrl(p,remote,noTicket,offlineOptions),p.externalOrigin);
+  assert.equal(await chatUrl(p,{...paired,localOrigin:'http://evil.invalid'},noTicket,offlineOptions),p.externalOrigin);
+
+  const launched=[],logs=[],origLog=console.log;
+  const launch=async url=>launched.push(url);
+  console.log=(...args)=>logs.push(args.join(' '));
+  try{
+    await openLocalChat(p,privateNetwork,{launch,local:noTicket,...offlineOptions});
+    await openLocalChat(p,paired,{launch,local:getTicket,...offlineOptions});
+    await openLocalChat(p,paired,{launch,local:noTicket,...onlineOptions});
+  }finally{console.log=origLog;}
+  assert.deepEqual(launched,[local.origin,ticketUrl,p.externalOrigin]);
+  for(const log of logs){
+    assert.ok(log.includes(local.origin));
+    assert.ok(log.includes(p.externalOrigin));
+    assert.doesNotMatch(log,/#launch=|secret-ticket/);
+  }
+  for(const log of logs.slice(0,2)){
+    assert.match(log,/目前離線/);
+    assert.match(log,/重新連線後.*自動恢復連線.*不需重開 Mira/);
+  }
+  assert.match(logs[2],/已開啟私人網址/);
 });

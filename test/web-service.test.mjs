@@ -12,7 +12,7 @@ import {serveMainWeb,validateExternalOrigin} from '../src/runtime/host/web-servi
 import {ContextMemory} from '../src/runtime/context/context-memory.ts';
 import {ProviderUsageMonitor} from '../src/runtime/usage/provider-usage-monitor.ts';
 import {digest} from '../src/runtime/main/main-journal.ts';
-async function fixture(t,authorize=async()=>({apiKey:'test'}),memory=false,externalOrigin,accessMode){
+async function fixture(t,authorize=async()=>({apiKey:'test'}),memory=false,externalOrigin,accessMode,allowLocalOrigin=false){
   const root=mkdtempSync(join(tmpdir(),'mira-web-')),accessCode=randomBytes(32).toString('base64url');
   const faux=fauxProvider({api:'web-test',tokensPerSecond:0});
   faux.setResponses(['delivered','follow-up'].map(message=>fauxAssistantMessage(message)));
@@ -21,11 +21,13 @@ async function fixture(t,authorize=async()=>({apiKey:'test'}),memory=false,exter
     grant:{id:'main',provider:'faux',model:'faux-1',expiresAt:Date.now()+60000,maxCalls:10}};
   if(memory)config.memory={file:join(root,'memory.sqlite'),scopes:['user:owner'],dataClasses:['private'],...(memory==='personal'?{personal:true}:{})};
   const options={inboxFile:join(root,'service.sqlite'),openWork:()=>openMain(config)};
-  const service=new MainService(options);let web=await serveMainWeb({service,workId:'work',conversationId:'chat',accessCode,port:0,externalOrigin,accessMode});
+  const service=new MainService(options);
+  const webOptions={service,workId:'work',conversationId:'chat',accessCode,port:0,externalOrigin,accessMode,allowLocalOrigin};
+  let web=await serveMainWeb(webOptions);
   const cleanup=[];
   t.after(async()=>{await web.close();await service.close();for(const close of cleanup)close();rmSync(root,{recursive:true,force:true});});
   const f={service,faux,accessCode,config,cleanup,get web(){return web;},
-    async restartWeb(){await web.close();web=await serveMainWeb({service,workId:'work',conversationId:'chat',accessCode,port:0,externalOrigin,accessMode});},
+    async restartWeb(){await web.close();web=await serveMainWeb(webOptions);},
     request(path,{auth,data,headers={},signal,method}={}){return fetch(web.localOrigin+path,{signal,method:method??(data===undefined?'GET':'POST'),
       headers:{...(auth?{Cookie:auth.cookie,'X-Mira-CSRF':auth.csrf}:{}),...(data!==undefined?{Origin:web.origin,'Content-Type':'application/json'}:{}),...headers},
       body:data===undefined?undefined:JSON.stringify(data)});},
@@ -255,6 +257,83 @@ test('HTTPS proxy mode pins the origin and secure cookie; forwarded identity nev
   const fresh=await f.login();assert.equal((await (await f.request('/api/state',{auth:fresh})).json()).inputs[0].outcome.message,'delivered');
   assert.equal(f.faux.state.callCount,1);
 });
+
+for(const accessMode of ['paired','private-network']){
+  test(`unified ${accessMode} mode shares the inbox and isolates origin sessions`,async t=>{
+    const externalOrigin='https://mira.example.ts.net',f=await fixture(t,undefined,false,externalOrigin,accessMode,true);
+    const local={Origin:f.web.localOrigin},external={Host:new URL(externalOrigin).host,Origin:externalOrigin};
+    const rewritten={Origin:externalOrigin};
+    const send=(path,headers,{auth,data}={})=>new Promise((resolve,reject)=>{
+      const req=request(f.web.localOrigin+path,{method:data===undefined?'GET':'POST',headers:{
+        ...(auth?{Cookie:auth.cookie,'X-Mira-CSRF':auth.csrf}:{}),...(data===undefined?{}:{'Content-Type':'application/json'}),...headers,
+      }},res=>{
+        const chunks=[];res.on('data',chunk=>chunks.push(chunk));res.on('error',reject);
+        res.on('end',()=>{
+          try{resolve({status:res.statusCode,cookie:res.headers['set-cookie']?.[0],body:JSON.parse(Buffer.concat(chunks).toString())});}
+          catch(error){reject(error);}
+        });
+      });
+      req.on('error',reject);req.end(data===undefined?undefined:JSON.stringify(data));
+    });
+    const credentials={data:{code:f.accessCode}};
+    const ticket=await send('/api/local-launch',local,credentials);assert.equal(ticket.status,200);
+    const exchange={data:{ticket:ticket.body.ticket}};
+    assert.equal((await send('/api/local-launch',external,credentials)).status,404);
+    assert.equal((await send('/api/local-login',rewritten,exchange)).status,404);
+    const sessionFrom=(res,secure)=>{
+      assert.equal(res.status,200);
+      assert.match(res.cookie,secure ? /^__Host-mira_session=/ : /^mira_session=/);
+      assert.match(res.cookie,/; HttpOnly; SameSite=Strict; Path=\//);
+      assert.equal(res.cookie.endsWith('; Secure'),secure);
+      assert.ok(res.body.csrf);
+      return {cookie:res.cookie.split(';')[0],csrf:res.body.csrf};
+    };
+    const ticketAuth=sessionFrom(await send('/api/local-login',local,exchange),false);
+    const paired=accessMode==='paired';
+    const localAuth=paired?ticketAuth:sessionFrom(await send('/api/session',local),false);
+    const externalAuth=sessionFrom(paired?await send('/api/login',external,credentials)
+      :await send('/api/session',{Host:external.Host}),true);
+    const rewrittenSession=await send('/api/session',rewritten,{auth:externalAuth});
+    assert.equal(rewrittenSession.status,200);
+    assert.equal(rewrittenSession.cookie,undefined);
+    assert.equal(rewrittenSession.body.csrf,externalAuth.csrf);
+
+    // Renaming a cookie also fails, proving the session itself is bound to its origin.
+    for(const [headers,auth,renamed] of [
+      [external,localAuth,'__Host-'+localAuth.cookie],
+      [local,externalAuth,externalAuth.cookie.replace(/^__Host-/,'')],
+    ]){
+      assert.equal((await send('/api/state',headers,{auth})).status,401);
+      assert.equal((await send('/api/state',headers,{auth:{...auth,cookie:renamed}})).status,401);
+    }
+    const forwarded={'X-Forwarded-Host':external.Host,'X-Forwarded-Proto':'https','Tailscale-User-Login':'owner@example.invalid'};
+    assert.equal((await send('/api/state',forwarded,{auth:externalAuth})).status,401);
+    assert.equal((await send('/api/state',forwarded,{auth:localAuth})).status,200);
+    assert.equal((await send('/api/state',{...forwarded,Host:'evil.invalid'},{auth:externalAuth})).status,403);
+    for(const headers of [
+      {...external,Origin:f.web.localOrigin},{...external,Origin:'https://evil.invalid'},{...external,'Sec-Fetch-Site':'cross-site'},
+    ])assert.equal((await send('/api/state',headers,{auth:externalAuth})).status,403);
+
+    for(const [from,auth,other,otherAuth,clientRequestId,answer] of [
+      [local,localAuth,external,externalAuth,'from-local','delivered'],
+      [rewritten,externalAuth,local,localAuth,'from-external','follow-up'],
+    ]){
+      const data={clientRequestId,message:clientRequestId,revision:1};
+      assert.equal((await send('/api/messages',from,{auth:{...auth,csrf:otherAuth.csrf},data})).status,403);
+      const sent=await send('/api/messages',from,{auth,data});assert.equal(sent.status,202);
+      await f.service.waitForIdle();
+      const state=await send('/api/state',other,{auth:otherAuth});assert.equal(state.status,200);
+      assert.equal(state.body.inputs.find(item=>item.id===sent.body.id)?.outcome.message,answer);
+    }
+    assert.equal(f.faux.state.callCount,2);
+    const signedOut=await send('/api/logout',external,{auth:externalAuth,data:{}});
+    assert.equal(signedOut.status,200);assert.match(signedOut.cookie,/^__Host-mira_session=; .*Max-Age=0; Secure$/);
+    assert.equal((await send('/api/state',external,{auth:externalAuth})).status,401);
+    assert.equal((await send('/api/state',local,{auth:localAuth})).status,200);
+    const localSignedOut=await send('/api/logout',local,{auth:localAuth,data:{}});
+    assert.equal(localSignedOut.status,200);assert.match(localSignedOut.cookie,/^mira_session=; .*Max-Age=0$/);
+  });
+}
 
 test('external origin must be one canonical HTTPS origin without path, credentials or discovery from headers',()=>{
   for(const value of ['http://mira.example.ts.net','https://user:pass@mira.example.ts.net','https://mira.example.ts.net/',
