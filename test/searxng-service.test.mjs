@@ -43,8 +43,8 @@ test('spawns one hidden WSL child and kills it only once', t => {
   const { child, spawnFn, keepAlive } = startWithFakeChild(t);
   assert.equal(spawnFn.mock.callCount(), 1);
   assert.deepEqual(spawnFn.mock.calls[0].arguments, [
-    'wsl.exe', ['-d', 'Ubuntu-24.04', '-u', 'root', '--', 'sh', '-c',
-      'docker start "$1" >/dev/null 2>&1 && exec docker wait "$1"', '_', 'mira-searxng'],
+    'wsl.exe', ['-d', 'Ubuntu-24.04', '-u', 'root', '--exec', 'sh', '-c',
+      'i=0; while ! docker info >/dev/null 2>&1; do i=$((i+1)); [ "$i" -ge 30 ] && break; sleep 1; done; docker start "$1" >/dev/null && exec docker wait "$1"', '_', 'mira-searxng'],
     { windowsHide: true, stdio: ['ignore', 'ignore', 'pipe'] },
   ]);
   keepAlive.close();

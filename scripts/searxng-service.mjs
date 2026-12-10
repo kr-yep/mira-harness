@@ -15,8 +15,8 @@ export function startSearxngKeepAlive(webTools, {
 
   let child;
   try {
-    child = spawnFn('wsl.exe', ['-d', distribution, '-u', 'root', '--', 'sh', '-c',
-      'docker start "$1" >/dev/null 2>&1 && exec docker wait "$1"', '_', container],
+    child = spawnFn('wsl.exe', ['-d', distribution, '-u', 'root', '--exec', 'sh', '-c',
+      'i=0; while ! docker info >/dev/null 2>&1; do i=$((i+1)); [ "$i" -ge 30 ] && break; sleep 1; done; docker start "$1" >/dev/null && exec docker wait "$1"', '_', container],
       { windowsHide: true, stdio: ['ignore', 'ignore', 'pipe'] });
   } catch (error) {
     log(`無法啟動 SearXNG 的 WSL 程序（${error.message}）`);
