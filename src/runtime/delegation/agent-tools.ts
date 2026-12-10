@@ -66,7 +66,9 @@ function candidatePaths(root:string,limit=50){
 
 export function agentTools(options: { runtimeId: string; authority: WorkAuthority; routes: readonly AgentToolRoute[]; subPolicy?: string;
   guardResult?:(id:string)=>void;guardParent?:(id:string)=>void;
-  /** Writes a completed agent's changed files into the workspace through the host write pipeline. */
+  resolveTargetDir?:(requestId:string,targetDir:string)=>string;
+  inheritTargetDir?:(requestId:string,previousRequestId:string)=>void;
+  /** Publishes a completed agent's changed files through the host write pipeline. */
   apply?:(route:AgentToolRoute,requestId:string,binding:Parameters<AgyWorker['ticket']>[1],paths:string[]|undefined,signal?:AbortSignal)=>Promise<unknown> }) {
   if (!/^[a-zA-Z0-9_-]{1,80}$/.test(options.runtimeId)) throw new Error('invalid-runtime-id');
   const routes=options.routes;
@@ -121,22 +123,30 @@ export function agentTools(options: { runtimeId: string; authority: WorkAuthorit
   const forwarders=routes.filter(r=>r.forward).map(r=>r.agent).join('/');
   return defineExtension({ name: 'mira-agents', tools: [defineTool({
     name:'start_agent',
-    description:'Start a child agent on a candidate copy of the workspace; returns its requestId at once. agent: '+who+'; model from read_resources. files: paths the child reads itself.'
-      +(forwarding?' '+forwarders+' get the owner\'s current turn verbatim as the task (brief = notes only); turns adds earlier owner turns the current one depends on; part/withhold take read_owner_request segment ids, withhold lists segments with credentials or unneeded personal details (or []), and leaving text out needs the task constraints as exact {segment,quote}.':'')
-      +(pagesAvailable?' documentPages: original PDF pages, only when the Markdown misses a visual detail.':''),
+    description:'Start a child agent on a candidate copy and return its requestId. '+who+'. Pick a model from read_resources.'
+      +(options.resolveTargetDir?' Optional targetDir selects a readable project folder. files are paths relative to targetDir or the workspace.':' files are workspace paths.')
+      +(forwarding?' '+forwarders+' get the owner\'s current turn (brief is notes). Use turns for earlier turns, part/withhold with read_owner_request segment ids. Always pass withhold (or []) to keep back credentials and unneeded personal details. Quote omitted task constraints as {segment,quote}.':'')
+      +(pagesAvailable?' Use documentPages only for visual details missing from Markdown.':''),
     replay:'safe',executionMode:'sequential',
     parameters:Type.Object({agent:enumOf(agents),model:Type.String({minLength:1,maxLength:101}),
       brief:forwarding?Type.Optional(Type.String({minLength:1,maxLength:256*1024})):Type.String({minLength:1,maxLength:256*1024}),
       files:Type.Optional(Type.Array(Type.String({minLength:1,maxLength:1000}),{maxItems:100})),
       role:Type.Optional(Type.String({pattern:'^[a-z0-9-]{1,60}$'})),...timeoutFields,
+      ...(options.resolveTargetDir?{targetDir:Type.Optional(Type.String({minLength:1,maxLength:1000}))}:{}),
       ...(forwarding?forwardFields:{}),...(pagesAvailable?pageFields:{})},{additionalProperties:false}),
     async execute(args,api){const route=byAgent(args.agent),a=args as Args&typeof args;admit(route,a);
       const binding=bindingFor(api.conversationId),id=newId(route,api.taskId);
+      let targetDir:string|undefined;
+      if(args.targetDir!==undefined){
+        if(typeof args.targetDir!=='string'||!options.resolveTargetDir)throw Error('invalid-agent-target');
+        targetDir=options.resolveTargetDir(id,args.targetDir);
+      }
+      if(targetDir!==undefined&&!route.worker.isolatedCandidate)throw Error('agent-target-requires-candidate-copy');
       let prompt=task(route,a,id);
       if(!route.worker.attempts().some(x=>x.id===id))await route.beforeSend?.(args.model,id);
       if(route.preparePages)prompt+=route.preparePages(id,args.model,a.documentPages??[]);
       return ticket(route,route.worker.launch({id,binding,model:args.model,prompt,role:args.role,files:args.files,
-        timeoutMs:args.timeoutMs,timeoutReason:args.timeoutReason}));}
+        timeoutMs:args.timeoutMs,timeoutReason:args.timeoutReason,...(targetDir!==undefined?{targetDir}:{})}));}
   }),defineTool({
     name:'collect_agent',description:'Wait for a started agent and return its state, reply and progress; waitMs defaults to 180000 (up to 300000). A still-running agent keeps running. files lists its candidate copy; read one with read_agent_file.',
     replay:'safe',executionMode:'sequential',parameters:Type.Object({requestId:Type.String(),waitMs:Type.Optional(Type.Integer({minimum:0,maximum:300000}))},{additionalProperties:false}),
@@ -152,6 +162,7 @@ export function agentTools(options: { runtimeId: string; authority: WorkAuthorit
     async execute(args,api){const route=byRequest(args.requestId),a=args as Args&typeof args;admit(route,a);
       const binding=bindingFor(api.conversationId),id=newId(route,api.taskId);
       options.guardParent?.(args.requestId);
+      options.inheritTargetDir?.(id,args.requestId);
       // A continuation must use the parent's model (the worker refuses any other).
       const model=route.worker.describe(args.requestId).model;
       let prompt=route.forward?task(route,a):args.brief;
@@ -171,7 +182,9 @@ export function agentTools(options: { runtimeId: string; authority: WorkAuthorit
       }
       const file=route.worker.candidateFile(args.requestId,binding,args.path);return reply({path:file.path,content:file.content,created:file.beforeHash===null});}
   }),...(options.apply?[defineTool({
-    name:'apply_agent_files',description:'Write a completed agent\'s new and changed files into the workspace (all of them, or the listed paths). The host checks each file is writable and unchanged in the workspace since the agent started, runs the workspace checks, has it reviewed when the policy asks (a result its reviewer already approved is not reviewed again), keeps the previous versions and only then writes. Files the agent removed are never deleted.',
+    name:'apply_agent_files',description:'Write a completed agent\'s new and changed files (all or selected paths). The host verifies the original files are unchanged, applies review policy, and keeps backups.'
+      +(options.resolveTargetDir?' For a targetDir task, the host applies machine permissions and writes to that folder.':'')
+      +' Workspace tasks run workspace checks. This tool never deletes files.',
     replay:'unsafe',executionMode:'sequential',parameters:Type.Object({requestId:Type.String(),paths:Type.Optional(Type.Array(Type.String({minLength:1,maxLength:240}),{minItems:1,maxItems:64,uniqueItems:true}))},{additionalProperties:false}),
     async execute(args,api,context){const route=byRequest(args.requestId);options.guardResult?.(args.requestId);
       return reply(await options.apply!(route,args.requestId,bindingFor(api.conversationId),args.paths,context.abortSignal));}

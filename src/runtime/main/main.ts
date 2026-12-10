@@ -1,11 +1,11 @@
-import { mkdirSync, readFileSync, realpathSync, lstatSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { mkdirSync, readFileSync, realpathSync, lstatSync, statSync, writeFileSync } from 'node:fs';
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import {createHash} from 'node:crypto';
 import {type Models,type ModelThinkingLevel,type Context,type SimpleStreamOptions} from '@earendil-works/pi-ai';
 import {Type} from 'typebox';
 import { BACKGROUND_CONTEXT as ctx } from '@earendil-works/chord/context';
 import {ADVISOR_ORDER,askAdvisor,advisorSeats,MAX_ADVISOR_QUESTION_CHARS,type AdviceRecord} from './ask-advisor.ts';
-import type {CloudJudgeFn} from '../host/command-judge.ts';
+import {describeWriteApproval,type CloudJudgeFn} from '../host/command-judge.ts';
 import {startDiscussion,critiqueDiscussion,finishDiscussion,anonymousView,MAX_QUESTION_CHARS,type Discussant,type DiscussionPin,type DiscussionRecord,type DiscussionReply} from './discussion.ts';
 import {randomBytes} from 'node:crypto';
 import {PrivacyVault,findPrivate,type PrivacyRules,type VaultEntry} from '../privacy/privacy-filter.ts';
@@ -20,8 +20,8 @@ import { agentTools,type AgentName,type AgentToolRoute } from '../delegation/age
 import {validateWebToolsConfig,type ValidatedWebToolsConfig} from '../web/web-tools.ts';
 import {fetchImageToWorkspace,type ValidatedImageFetchConfig} from '../web/image-fetch.ts';
 import type {ApprovalGate} from '../host/approval-gate.ts';
-import {isPermissionMode,type PermissionMode,type PermissionPolicy} from '../host/permission-policy.ts';
-import {machineToolsExtension,readPermissionAudit} from './machine-tools.ts';
+import {classifyRead,classifyWrite,effectiveDecision,isPermissionMode,resolvePermissionPath,type PermissionMode,type PermissionPolicy,type WriteOp} from '../host/permission-policy.ts';
+import {appendPermissionAudit,backupLocation,machineToolsExtension,readPermissionAudit,replaceFile,type PermissionAuditEntry} from './machine-tools.ts';
 import {systemToolsExtension} from './system-tools.ts';
 import {workspaceCommandExtension} from './workspace-command.ts';
 import {composeOwnerForward,looksLikeCredential,ownerSegments,type OwnerTurn} from '../delegation/owner-forward.ts';
@@ -202,6 +202,28 @@ const compactIndex=(o:Record<string,unknown>,zeros=false):Record<string,unknown>
 };
 const firstSentence=(text:string)=>text.split(/(?<=[.!?。])\s/)[0];
 type Strength='standard'|'top';
+const targetFileLimit=1024*1024;
+const targetTextDecoder=new TextDecoder('utf-8',{fatal:true,ignoreBOM:true});
+const targetPathParts=(path:string)=>path.split(/[\\/]/);
+const blockedTargetPart=(part:string)=>{
+  const lower=part.toLowerCase();
+  return ['.agents','.git','.gemini','.claude','.pi','.npmrc'].includes(lower)||lower.startsWith('.env');
+};
+const insideTarget=(rel:string)=>!!rel&&rel!=='.'&&rel!=='..'&&!rel.startsWith('..'+sep)&&!isAbsolute(rel);
+function resolveTargetDirFile(targetDir:string,rawPath:string,policy:PermissionPolicy){
+  const parts=targetPathParts(rawPath);
+  if(!rawPath||rawPath.includes('\0')||isAbsolute(rawPath)||/^[a-z]:/i.test(rawPath)||
+    parts.some(part=>part==='..'||blockedTargetPart(part)||(process.platform==='win32'&&/[:]|[. ]$/.test(part))))
+    throw Error('agent-file-outside-target: '+rawPath);
+  const full=resolve(targetDir,...parts),rel=relative(targetDir,full);
+  const resolved=resolvePermissionPath(full,policy);
+  if(!insideTarget(rel)||!resolved)throw Error('agent-file-outside-target: '+rawPath);
+  const actual=relative(targetDir,resolved.destination);
+  if(!insideTarget(actual)||targetPathParts(actual).some(blockedTargetPart)||
+    lstatSync(resolved.requested,{throwIfNoEntry:false})?.isSymbolicLink())throw Error('agent-file-outside-target: '+rawPath);
+  return {...resolved,posixRel:rel.split(sep).join('/')};
+}
+
 export async function openMain(options: MainOptions) {
   const webTools=validateWebToolsConfig(options.webTools);
   if(options.connectionProfile!==undefined&&!/^[a-f0-9]{64}$/.test(options.connectionProfile))throw Error('invalid-main-connection-profile');
@@ -1029,7 +1051,7 @@ export async function openMain(options: MainOptions) {
     /** kind "snapshot": a child's candidate tree (only the files it was given or wrote); kind "write": the files of one
      * workspace write; kind "manifest": rows stored before 2026-11-30 by the retired review_changes tool. */
     type Receipt={binding?:{workId?:string;revision?:number};requestId:string;state:string;route:string;model:string;kind?:'snapshot'|'manifest'|'write';
-      taskHash?:string;files:Record<string,string|null>;feedback?:string|null;reviewerFamily?:Family|null;sameFamily?:boolean|null;unseen?:string[]};
+      taskHash?:string;files:Record<string,string|null>;feedback?:string|null;reviewerFamily?:Family|null;sameFamily?:boolean|null;unseen?:string[];targetDir?:string};
     const workReceipts=():Receipt[]=>journal.entries<Receipt>(workReviewPrefix).filter(r=>!!r&&typeof r==='object'&&!Array.isArray(r)&&
       r.binding?.workId===binding.workId&&typeof r.requestId==='string'&&!!r.files&&typeof r.files==='object'&&
       (r.state==='approved'||r.state==='changes-requested'));
@@ -1059,7 +1081,7 @@ export async function openMain(options: MainOptions) {
       if(attemptId===undefined||journal.get<{attemptId?:string}>(reviewKey+':latest')?.attemptId===attemptId)
         journal.put(reviewKey+':latest',{state,id,attemptId:attemptId??id});
     };
-    const settleReview=(reviewKey:string,chain:ChainVerdict,meta:{taskHash:string;kind:'snapshot'|'write';files:Record<string,string|null>;drafter:string;attemptId?:string;unseen?:string[];content?:string})=>{
+    const settleReview=(reviewKey:string,chain:ChainVerdict,meta:{taskHash:string;kind:'snapshot'|'write';files:Record<string,string|null>;drafter:string;attemptId?:string;unseen?:string[];content?:string;targetDir?:string})=>{
       if(chain.state==='unavailable'||!chain.requestId){
         // Every all-unavailable outcome is kept for the owner's status view, not only the last one.
         journal.put(reviewKey+':unavailable:'+Date.now()+'-'+(++unavailableSeq),{binding:{...binding},at:Date.now(),drafter:meta.drafter,reason:chain.reason,
@@ -1069,6 +1091,7 @@ export async function openMain(options: MainOptions) {
       const receiptKey=reviewKey+':receipt:'+chain.requestId;
       if(!journal.get(receiptKey))journal.fixed(receiptKey,{binding:{...binding},requestId:chain.requestId,route:chain.route,model:chain.model,state:chain.state,
         taskHash:meta.taskHash,kind:meta.kind,files:meta.files,feedback:chain.feedback??null,...(meta.unseen?.length?{unseen:meta.unseen}:{}),
+        ...(meta.targetDir!==undefined?{targetDir:meta.targetDir}:{}),
         drafter:meta.drafter,drafterFamilies:chain.drafterFamilies,reviewerFamily:chain.reviewerFamily??null,
         sameFamily:chain.sameFamily??null,skipped:chain.skipped,at:Date.now()});
       pointLatest(reviewKey,chain.state,chain.requestId,meta.attemptId);
@@ -1193,7 +1216,7 @@ export async function openMain(options: MainOptions) {
     });
     /** The review step of every workspace write (write_files, edit_files, apply_agent_files, document images), run after
      * the checks passed on a temporary copy and before anything is written. */
-    const reviewWrite=async(input:WriteReviewInput):Promise<WriteReviewOutcome>=>{
+    const reviewWrite=async(input:WriteReviewInput,targetDir?:string,agentRequestId?:string):Promise<WriteReviewOutcome>=>{
       const key=reviewGateKey();
       const after=Object.fromEntries(input.changes.map(c=>[c.path,c.afterHash]));
       const binary=new Set(input.changes.filter(c=>c.omitted==='binary').map(c=>c.path));
@@ -1201,17 +1224,21 @@ export async function openMain(options: MainOptions) {
       // document image in this write; any other unseen change is unreviewed.
       const seenEnough=(r:Receipt)=>(r.unseen??[]).every(path=>binary.has(path)||!Object.hasOwn(after,path));
       const verdictView=(r:Receipt)=>({route:r.route,model:r.model,vendor:r.reviewerFamily??null,...(r.sameFamily?{label:'同家審查'}:{})});
-      const required=!!reviewPolicy?.allPublications||!!journal.get(key+':required');
+      const draftKey=agentRequestId?journal.get<string>('agent-review-owner:'+agentRequestId):undefined;
+      const draft=draftKey?journal.get<{attemptId?:string;id?:string;state:string}>(draftKey+':latest'):undefined;
+      const reviewedDraft=draft?.attemptId===agentRequestId&&draft?.state==='approved'?draft.id:undefined;
+      const required=!!reviewPolicy?.allPublications||!!draftKey||!!journal.get(key+':required');
       if(!reviewPolicy){
         if(!required)return {ok:true};
         // Owner-pinned child reviewer (no review policy): the result must be the one that reviewer approved.
         const latest=journal.get<{state:string;id?:string}>(key+':latest');
-        const receipt=latest?.state==='approved'&&latest.id?journal.get<Receipt>(key+':receipt:'+latest.id):undefined;
-        if(receipt&&coversWrite(receipt,after,input.currentHash)&&seenEnough(receipt))return {ok:true,review:{state:'approved',alreadyReviewed:receipt.requestId}};
+        const receipt=draftKey?(reviewedDraft?journal.get<Receipt>(draftKey+':receipt:'+reviewedDraft):undefined):
+          latest?.state==='approved'&&latest.id?journal.get<Receipt>(key+':receipt:'+latest.id):undefined;
+        if(receipt&&receipt.targetDir===targetDir&&coversWrite(receipt,after,input.currentHash)&&seenEnough(receipt))return {ok:true,review:{state:'approved',alreadyReviewed:receipt.requestId}};
         return {ok:false,review:{state:'not-reviewed',reason:'This request used a child agent with a reviewer, so only the files that reviewer approved can be written. Use apply_agent_files for that result, or send the combined task to the child again.'}};
       }
       // One counted verdict per result: an earlier verdict on the same result is returned, never re-asked of the next reviewer.
-      const same=workReceipts().filter(r=>coversWrite(r,after,input.currentHash));
+      const same=workReceipts().filter(r=>r.targetDir===targetDir&&coversWrite(r,after,input.currentHash));
       // A source withdrawal can keep the root request while rotating the binding. Keep its old feedback out of new review packets.
       const priorRejections=journal.entries<Receipt>(key+':receipt:').filter(r=>r.state==='changes-requested'&&r.binding?.revision===binding.revision);
       const priorRejects=priorRejections.length;
@@ -1228,8 +1255,11 @@ export async function openMain(options: MainOptions) {
       const rawTask=ownerReviewTask(recent,message=>message);
       const task=ownerReviewTask(recent,scrubCredentials);
       const taskHash=digest(task);
-      const approved=same.find(r=>r.state==='approved'&&r.taskHash===taskHash&&seenEnough(r));
-      if(approved){pointLatest(key,'approved',approved.requestId);return {ok:true,review:{state:'approved',alreadyReviewed:approved.requestId,reviewer:verdictView(approved)}};}
+      const approved=same.find(r=>r.state==='approved'&&(r.taskHash===taskHash||r.requestId===reviewedDraft)&&seenEnough(r));
+      if(approved){
+        if(approved.requestId!==reviewedDraft)pointLatest(key,'approved',approved.requestId);
+        return {ok:true,review:{state:'approved',alreadyReviewed:approved.requestId,reviewer:verdictView(approved)}};
+      }
       const unseen=[...binary];
       // Source files are read by the host now (never taken from Main's text), so a reviewer can check a derived document
       // against its inputs; a missing or non-UTF-8 source fails the call before any reviewer runs.
@@ -1241,7 +1271,7 @@ export async function openMain(options: MainOptions) {
           reviewFocus:'Check only whether the previous 【阻断】 items were fixed and whether the changes introduced a new ship-blocking bug. Do not expand scope.'}:{}),
         ...(sourceFiles.length?{sourceFiles}:{}),
         ...(unseen.length?{unseenByReviewer:{paths:unseen,note:'Binary content is not shown. Judge only what you can see and name these files as unreviewed in your feedback.'}}:{})};
-      const content=digest({after,task,note:input.note??'',sources:sourceFiles.map(s=>[s.path,digest(s.content)])});
+      const content=digest({after,task,note:input.note??'',sources:sourceFiles.map(s=>[s.path,digest(s.content)]),...(targetDir!==undefined?{targetDir}:{})});
       // A new attempt for the same content only after every earlier one ended with no reviewer available; a reviewer whose
       // earlier attempt for it may still be running or has an unknown outcome is not asked again.
       const retry=journal.entries<{content?:string}>(key+':unavailable:').filter(r=>r.content===content).length;
@@ -1249,7 +1279,7 @@ export async function openMain(options: MainOptions) {
       const history=Array.from({length:retry},(_,n)=>seed(n));
       const chain=await reviewPacket(body,seed(retry),reviewerPool(),
         {drafters:drafterFamilies(),order:reviewPolicy.order,signal:input.signal},history);
-      settleReview(key,chain,{taskHash,kind:'write',files:after,drafter:input.drafter,unseen,content});
+      settleReview(key,chain,{taskHash,kind:'write',files:after,drafter:input.drafter,unseen,content,targetDir});
       authority.assertCurrent(binding);
       const reviewer=chain.route?{route:chain.route,model:chain.model,vendor:chain.reviewerFamily??null,...(chain.sameFamily?{label:'同家審查'}:{})}:null;
       if(chain.state==='approved')return {ok:true,review:{state:'approved',reviewer,...(unseen.length?{unseen}:{})}};
@@ -1285,10 +1315,49 @@ export async function openMain(options: MainOptions) {
         throw Error('paid-fallback-refused: a subscription route reached its reserve in this request, so a paid OpenRouter model is not used in its place; tell the owner and let them choose');};
     /** Drafting child-agent routes behind the shared start_agent/collect_agent tools. */
     const agentToolRoutes:AgentToolRoute[]=[];
-    const candidateSources=workspace?(attempt:AgyAttempt)=>(attempt.files??[]).map(path=>{
-      const document=documents?.workerSource(path,attempt.id);if(document)return document;
-      const source=workspace!.workerSource(path);return {path:source.path,content:source.content,beforeHash:source.hash};
-    }):undefined;
+    const machinePolicy:PermissionPolicy|undefined=options.permissions?{
+      ...options.permissions,protectedPaths:[...(options.permissions.protectedPaths??[]),resolve(directory)],
+    }:undefined;
+    const machineReadPolicy:PermissionPolicy|undefined=machinePolicy?{
+      ...machinePolicy,extraDeniedPaths:[...(machinePolicy.extraDeniedPaths??[]),...machinePolicy.protectedPaths!],
+    }:undefined;
+    const targetDirFor=(requestId:string)=>journal.get<string>('agent-target-dir:'+requestId);
+    const resolveTargetDir=(requestId:string,rawDir:string)=>{
+      const decision=classifyRead(rawDir,machineReadPolicy!);
+      if(decision.tier!=='L0')throw Error('permission-denied: '+decision.reason);
+      const target=resolvePermissionPath(rawDir,machineReadPolicy!);
+      if(!target||!statSync(target.destination,{throwIfNoEntry:false})?.isDirectory())throw Error('agent-target-not-directory');
+      if([target.requested,target.destination].some(path=>targetPathParts(path).some(blockedTargetPart)))
+        throw Error('permission-denied: 這是子代理禁止存取的目錄。');
+      journal.fixed('agent-target-dir:'+requestId,target.destination);
+      return target.destination;
+    };
+    const inheritTargetDir=(requestId:string,previousRequestId:string)=>{
+      const targetDir=targetDirFor(previousRequestId);
+      if(targetDir===undefined)return;
+      if(!machinePolicy)throw Error('agent-target-permissions-unavailable');
+      journal.fixed('agent-target-dir:'+requestId,targetDir);
+    };
+    const candidateSources=workspace||machinePolicy?(attempt:AgyAttempt):AgySource[]=>{
+      const targetDir=machineReadPolicy?(attempt.targetDir??targetDirFor(attempt.id)):undefined;
+      if(targetDir!==undefined)return (attempt.files??[]).map(path=>{
+        const {requested,destination,posixRel}=resolveTargetDirFile(targetDir,path,machineReadPolicy!);
+        const decision=classifyRead(requested,machineReadPolicy!);
+        if(decision.tier!=='L0')throw Error('permission-denied: '+decision.reason);
+        const stat=lstatSync(destination,{throwIfNoEntry:false});
+        if(!stat?.isFile())throw Error('agent-source-not-regular-file: '+posixRel);
+        if(stat.size>targetFileLimit)throw Error('agent-source-too-large: '+posixRel);
+        const bytes=readFileSync(destination);
+        if(bytes.length>targetFileLimit)throw Error('agent-source-too-large: '+posixRel);
+        if(bytes.includes(0))throw Error('agent-source-not-text: '+posixRel);
+        return {path:posixRel,content:targetTextDecoder.decode(bytes),beforeHash:createHash('sha256').update(bytes).digest('hex')};
+      });
+      if(!workspace&&(attempt.files?.length??0)>0)throw Error('agent-workspace-unavailable');
+      return (attempt.files??[]).map(path=>{
+        const document=documents?.workerSource(path,attempt.id);if(document)return document;
+        const source=workspace!.workerSource(path);return {path:source.path,content:source.content,beforeHash:source.hash};
+      });
+    }:undefined;
     if (options.workerGrant) {
       if(reviewPolicy)for(const model of Object.keys(options.workerGrant.models))
         if(!modelFamily('agy',model))throw Error('review-drafter-family-unknown:agy/'+model);
@@ -1365,7 +1434,8 @@ export async function openMain(options: MainOptions) {
           let files;
           try{files=candidateSnapshot(ctx.cwd);}catch(error){return {state:'unavailable',reason:String((error as Error)?.message??error).slice(0,300)};}
           // The candidate holds only the files the child was given or wrote; a path the child never had stays unknown.
-          const base=workspace!.currentSourceHashes(),fileMap:Record<string,string>=Object.fromEntries(files.map(f=>[f.path,f.sha256]));
+          const targetDir=ctx.requestId?targetDirFor(ctx.requestId):undefined;
+          const base=targetDir===undefined?workspace!.currentSourceHashes():{},fileMap:Record<string,string>=Object.fromEntries(files.map(f=>[f.path,f.sha256]));
           const onDisk=(path:string)=>base[path]??null;
           const unseen=files.filter(f=>f.omitted==='binary'&&base[f.path]!==f.sha256).map(f=>f.path);
           const taskHash=journal.get<string>('agent-review-task:'+ctx.requestId)??digest(ctx.task);
@@ -1373,7 +1443,7 @@ export async function openMain(options: MainOptions) {
             // One counted verdict per result: the same output (a re-dispatch, an unchanged repair, or a result Main already
             // wrote through review) gets the earlier verdict back. An approval is reused only for the same task.
             const changed=Object.fromEntries(Object.entries(fileMap).filter(([p,h])=>onDisk(p)!==h));
-            const sameOutput=(r:Receipt)=>(r.state==='changes-requested'||r.taskHash===taskHash)&&(
+            const sameOutput=(r:Receipt)=>r.targetDir===targetDir&&(r.state==='changes-requested'||r.taskHash===taskHash)&&(
               (r.kind==='snapshot'&&Object.keys(r.files).length===Object.keys(fileMap).length&&Object.entries(fileMap).every(([p,h])=>Object.hasOwn(r.files,p)&&r.files[p]===h))
               ||(Object.keys(changed).length>0&&coversWrite(r,changed,onDisk)));
             const prior=priorVerdict(sameOutput);
@@ -1383,7 +1453,8 @@ export async function openMain(options: MainOptions) {
                 ...(prior.feedback?{feedback:prior.feedback}:{}),reason:'already-reviewed'};
             }
           }
-          const seed={drafter:config.route,cwd:ctx.cwd,task:digest(ctx.task),checks:digest(ctx.checks),response:digest(ctx.response),files:digest(files)};
+          const seed={drafter:config.route,cwd:ctx.cwd,task:digest(ctx.task),checks:digest(ctx.checks),response:digest(ctx.response),files:digest(files),
+            ...(targetDir!==undefined?{targetDir}:{})};
           // draftedBy is the host's record (the child's reported model was checked against it), so a reviewer need not ask
           // the drafter to prove which model or route it ran on.
           const body={task:ctx.task,draftedBy:{route:config.route,model:drafterModel??null},drafterReport:ctx.response,hostChecks:ctx.checks,candidateFiles:files};
@@ -1392,7 +1463,7 @@ export async function openMain(options: MainOptions) {
             {drafters:new Set([family??pinned!.family]),order:pinned?FAMILIES:reviewPolicy!.order,signal:ctx.signal});
           // A legacy pinned reviewer runs whatever the families; record only what is actually known.
           if(pinned)chain={...chain,reviewerFamily:pinnedFamily,sameFamily:family&&pinnedFamily?family===pinnedFamily:undefined,drafterFamilies:family?[family]:[]};
-          settleReview(reviewKey,chain,{taskHash,kind:'snapshot',files:fileMap,drafter:config.route,attemptId:ctx.requestId,unseen});
+          settleReview(reviewKey,chain,{taskHash,kind:'snapshot',files:fileMap,drafter:config.route,attemptId:ctx.requestId,unseen,targetDir});
           return chain;
         }:undefined;
         const pageModel=(id:string)=>{
@@ -1404,6 +1475,7 @@ export async function openMain(options: MainOptions) {
         const pageKey=(id:string)=>'native-document-pages:'+id;
         type PageManifest={retained:DocumentWorkerImage[];sendIds:string[]};
         const agentWorker=createAgentWorker({config,filename:join(directory,'agy.sqlite'),authority,approve,checks:options.workspace.checks,review,imageCapable:pageModel,
+          ...(machinePolicy?{skipChecks:(requestId?:string)=>!!requestId&&!!targetDirFor(requestId)}:{}),
           ...(webTools&&!isOneShotRoute(config.route)?{webTools}:{}),
           ...(options.executeAgy?{executeAgy:options.executeAgy}:{}),
           ...(openRouterAgents?{openRouter:openRouterAgents}:{}),
@@ -1461,33 +1533,145 @@ export async function openMain(options: MainOptions) {
         async execute(){authority.assertCurrent(binding);return {output:[{type:'text',text:JSON.stringify({turns:ownerSegments(ownerTurns())})}]};}
       })]}));
       if(agentToolRoutes.length)registry.install(defineExtension({name:'mira-agent-routes-text',sections:[section('agent_routes',()=>[
-        'Child agents: start_agent returns at once; collect_agent waits and shows progress; message_agent sends a follow-up to the same agent; read_agent_file reads a file it wrote; apply_agent_files writes its finished files into the workspace; cancel_agent stops it. Agents still running when you reply keep running; collect them in a later turn.',
+        'Child agents: start_agent returns at once; collect_agent waits and shows progress; message_agent sends a follow-up to the same agent; read_agent_file reads a file it wrote; apply_agent_files publishes its finished files; cancel_agent stops it. Agents still running when you reply keep running; collect them in a later turn.',
         (drafting.length?drafting.join(' and ')+' agents get the owner\'s current message verbatim as their task, so your brief is only notes; add earlier owner messages with turns when the current one depends on them. Before sending, withhold (read_owner_request segment ids) any credential or personal detail the task does not need; when you withhold, copy the task\'s constraints (deadlines, scope, prohibitions) as exact quotes into constraints.':'')
           +(agentToolRoutes.some(r=>!r.forward)?(drafting.length?' ':'')+'gemini agents get only your brief, so write the whole task there.':''),
         'Pass files by path in files instead of reading them to forward them; for a PDF, convert it first and pass its markdownPath.',
+        machinePolicy?'Use targetDir in start_agent for a readable project folder such as a paper or codebase. Pass files relative to that folder. apply_agent_files writes back there under host permissions.':'',
         advisorAvailable()?'For unsettled architecture, call ask_advisor (Claude leads) to settle the minimal interface and non-goals. If native Claude quota is exhausted, it can fall back to agy-claude-discuss when available.':'',
         agentToolRoutes.some(r=>workerRoute(r.worker)==='pi-agent')?'Send multi-file coding, bug fixes, and tests to pi-agent (GPT). When briefing pi-agent, give exact paths, required behavior, and non-goals; validate at real trust, persistence, or security boundaries and skip speculative fallbacks, shims, and wrappers.':'',
         agentWorkers.has('agy-review')?'agy-review (Gemini) leads cross-vendor review and removal of defensive bloat when eligible under the review policy. Act only on 【阻断】 items, for at most two rounds. Use standard review strength for routine work.':'',
-        (drafting.length?drafting.join(' and ')+' agents: the host runs the workspace checks on the agent\'s copy, sends failures back to it, then another vendor reviews the result before collect_agent returns it. ':'')
-          +(agentToolRoutes.some(r=>!r.forward)?'gemini agent results are checked and reviewed when you apply them. ':'')
+        (drafting.length?drafting.join(' and ')+' agents: for workspace tasks the host checks the copy and sends failures back. The configured reviewer reviews the result before collect_agent returns it. ':'')
+          +(agentToolRoutes.some(r=>!r.forward)?'For gemini the host applies review policy at publication and runs checks for workspace tasks. ':'')
           +'When the result looks right, read what you need to judge it and apply_agent_files; do not retype its files or redo its work. Send the specific failure or first 【阻断】 items back to the same agent; after two rejections, ask the owner for a one-line decision. Keep related edits in one agent: separately approved results cannot be merged without a new review.',
       ].filter(Boolean).join('\n'))]}));
     }
     if(worker?.nativeWebSearch)childWebSearchRoutes.push('gemini');
     if(agentWorkers.has('pi-agent')&&webTools?.hostTools)childWebSearchRoutes.push('openai');
     if(agentWorkers.has('claude-agent')&&(webTools?.hostTools||webTools?.nativeSearch))childWebSearchRoutes.push('claude');
+    const publishTargetFiles=async(targetDir:string,requestId:string,drafter:AgentName,
+      planned:readonly {path:string;bytes:Buffer;baseHash:string|null;afterHash:string}[],signal?:AbortSignal)=>{
+      const modeFor=()=>modes().permissionMode??machinePolicy!.defaultMode??'default';
+      const checkCurrent=()=>{signal?.throwIfAborted();authority.assertCurrent(binding);assertPolicy();};
+      const audit=(item:{destination:string;classified:ReturnType<typeof classifyWrite>;decision:PermissionAuditEntry['decision']},
+        mode:PermissionMode,outcome:PermissionAuditEntry['outcome'],backupPath?:string)=>
+        appendPermissionAudit(directory,{at:new Date().toISOString(),workId:binding.workId,tool:'apply_agent_files',
+          tier:item.classified.tier,decision:item.decision,mode,target:item.destination,outcome,reason:item.classified.reason,
+          ...(backupPath?{backupPath}:{})});
+      const preflight=(mode:PermissionMode,previous?:readonly {destination:string}[])=>{
+        const destinations=new Set<string>();
+        const batch=planned.map((c,index)=>{
+          const path=resolveTargetDirFile(targetDir,c.path,machinePolicy!);
+          const key=process.platform==='win32'?path.destination.toLowerCase():path.destination;
+          if(destinations.has(key)||(previous&&path.destination!==previous[index]!.destination))throw Error('agent-file-conflict: '+c.path);
+          destinations.add(key);
+          const op:Exclude<WriteOp,'delete'>=c.baseHash===null?'create':'modify';
+          const classified=classifyWrite(path.requested,op,machinePolicy!);
+          const decision=effectiveDecision(classified.tier,classified.category==='security-core-write'&&mode==='full-auto'?'default':mode,
+            {mainIsLocal:isLocalMain,kind:'write'});
+          return {...c,...path,op,classified,decision};
+        });
+        const denied=batch.filter(item=>item.decision==='deny');
+        if(denied.length){
+          for(const item of denied)audit(item,mode,'denied');
+          throw Error('permission-denied: '+denied[0]!.classified.reason);
+        }
+        return batch.map(item=>{
+          const stat=lstatSync(item.destination,{throwIfNoEntry:false});
+          const conflict=()=>Error('agent-file-conflict: '+item.posixRel);
+          if(item.op==='create'){
+            if(stat)throw conflict();
+            return {...item,original:null};
+          }
+          if(!stat?.isFile()||stat.size>targetFileLimit)throw conflict();
+          const original=readFileSync(item.destination);
+          if(original.length>targetFileLimit||createHash('sha256').update(original).digest('hex')!==item.baseHash)throw conflict();
+          return {...item,original};
+        });
+      };
+      checkCurrent();
+      let mode=modeFor(),items=preflight(mode);
+      if(reviewPolicy||journal.get(reviewGateKey()+':required')||journal.get('agent-review-owner:'+requestId)){
+        const currentHash=(path:string)=>{
+          try{
+            const file=resolveTargetDirFile(targetDir,path,machineReadPolicy!);
+            if(classifyRead(file.requested,machineReadPolicy!).tier!=='L0')return null;
+            const stat=lstatSync(file.destination,{throwIfNoEntry:false});
+            if(!stat?.isFile()||stat.size>targetFileLimit)return null;
+            const bytes=readFileSync(file.destination);
+            return bytes.length<=targetFileLimit?createHash('sha256').update(bytes).digest('hex'):null;
+          }catch{return null;}
+        };
+        const result=await reviewWrite({checks:[],drafter,signal,currentHash,changes:items.map(item=>({
+          path:item.posixRel,beforeHash:item.baseHash,afterHash:item.afterHash,after:item.bytes.toString('utf8'),
+          ...(item.bytes.length+(item.original?.length??0)>96*1024?{omitted:'before-too-large' as const}
+            :{before:item.original?.toString('utf8')??null}),
+        }))},targetDir,requestId);
+        if(!result.ok)return {written:[],...result};
+        checkCurrent();mode=modeFor();items=preflight(mode,items);
+      }
+      const asking=items.filter(item=>item.decision==='ask');
+      if(asking.length){
+        const refuse=(outcome:'denied'|'timeout'|'aborted'|'approval-unavailable')=>{
+          for(const item of asking)audit(item,mode,outcome);
+          throw Error(outcome);
+        };
+        if(!options.approvalGate)return refuse('approval-unavailable');
+        const summaries=asking.map(item=>describeWriteApproval({targetPath:item.destination,category:item.classified.category,op:item.op}));
+        const risk=summaries.some(s=>s.risk==='high')?'high':summaries.some(s=>s.risk==='medium')?'medium':'low';
+        const recommendation=summaries.some(s=>s.recommendation==='deny')?'deny':'allow';
+        const scopeKey=asking.some(item=>item.classified.category==='security-core-write')?undefined:
+          'machine-write:'+asking.map(item=>item.destination).sort().join('\n');
+        const outcome=await options.approvalGate.request({workId:binding.workId,kind:'machine-write',title:'允許寫入子代理的檔案變更？',
+          risk,recommendation,explanation:summaries.map(s=>s.explanation).join('\n'),judgeSource:'規則說明',
+          detail:asking.map(item=>item.destination+'\n'+item.classified.reason).join('\n'),...(scopeKey?{scopeKey}:{}),signal});
+        if(outcome!=='approved')return refuse(outcome);
+        if(signal?.aborted)return refuse('aborted');
+        checkCurrent();mode=modeFor();items=preflight(mode,items);
+        const unapproved=items.filter(item=>item.decision==='ask'&&!asking.some(old=>
+          old.destination===item.destination&&old.classified.category===item.classified.category));
+        if(unapproved.length){
+          for(const item of unapproved)audit(item,mode,'denied');
+          throw Error('permission-denied: write permissions changed during approval');
+        }
+      }
+      const backups:[string,string][]=[];
+      for(const item of items){
+        let backupPath:string|undefined;
+        try{
+          if(item.original!==null){
+            const backup=backupLocation(directory,item.destination);
+            writeFileSync(backup,item.original,{mode:0o600,flag:'wx',flush:true});
+            backupPath=backup;
+            replaceFile(item.destination,item.bytes);
+            backups.push([item.posixRel,backupPath]);
+          }else{
+            mkdirSync(dirname(item.destination),{recursive:true});
+            writeFileSync(item.destination,item.bytes,{flag:'wx',flush:true});
+          }
+        }catch(error){audit(item,mode,'error',backupPath);throw error;}
+        audit(item,mode,'success',backupPath);
+      }
+      return {written:items.map(item=>item.posixRel),targetDir,backups:Object.fromEntries(backups)};
+    };
     if(agentToolRoutes.length)registry.install(agentTools({runtimeId,authority,routes:agentToolRoutes,subPolicy:policy.sub,
       guardResult:guardWorkerResult,guardParent:guardWorkerParent,
-      ...(workspace?{apply:async(route,requestId,callBinding,paths,signal)=>{
+      inheritTargetDir,...(machinePolicy?{resolveTargetDir}:{}),
+      ...(workspace||machinePolicy?{apply:async(route,requestId,callBinding,paths,signal)=>{
         authority.assertCurrent(binding);assertPolicy();
+        const targetDir=targetDirFor(requestId);
+        if(targetDir!==undefined&&!machinePolicy)throw Error('agent-target-permissions-unavailable');
         const changed=route.worker.changedFiles(requestId,callBinding);
         const chosen=paths?paths.map(path=>{const c=changed.find(x=>x.path===path);
           if(!c)throw Error(`not-changed-by-agent: ${path} is not a file this agent created or changed`);return c;}):changed;
         if(!chosen.length)return {written:[],note:'The agent did not create or change any file.'};
         const planned=chosen.map(c=>{const file=route.worker.candidateFile(requestId,callBinding,c.path),bytes=Buffer.from(file.content,'utf8');
           if(createHash('sha256').update(bytes).digest('hex')!==file.candidateHash)throw Error(`agent-file-not-text: ${c.path} is not UTF-8 text and cannot be applied`);
-          return {path:c.path,bytes};});
-        return workspace!.write(planned,Object.fromEntries(chosen.map(c=>[c.path,c.baseHash])),{drafter:route.agent,...(signal?{signal}:{})});
+          if(targetDir!==undefined&&bytes.includes(0))throw Error('agent-file-not-text: '+c.path);
+          return {...c,bytes,afterHash:file.candidateHash};});
+        if(targetDir!==undefined)return publishTargetFiles(targetDir,requestId,route.agent,planned,signal);
+        if(!workspace)throw Error('agent-workspace-unavailable');
+        return workspace.write(planned,Object.fromEntries(chosen.map(c=>[c.path,c.baseHash])),{drafter:route.agent,...(signal?{signal}:{})});
       }}:{})}));
     if(reviewPolicy&&workspace){
       if(!reviewerPool().length)throw Error('review-policy-requires-review-routes');

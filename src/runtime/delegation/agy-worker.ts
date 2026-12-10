@@ -16,7 +16,7 @@ export type AgyGrant = WorkerGrant & {
   persistent?:boolean; agent?:string; mode?:'plan'|'accept-edits';
   candidateWorkspace?:{root:string;sources?:string[]};
 };
-export type AgyAttempt = WorkerAttempt & {files?:string[]};
+export type AgyAttempt = WorkerAttempt & {files?:string[];targetDir?:string};
 export type AgySource = {path:string;content:string;beforeHash:string};
 export type AgySettings = WorkerSettings & {candidateSources?:(attempt:AgyAttempt)=>AgySource[];
   webTools?:ValidatedWebToolsConfig;
@@ -67,6 +67,7 @@ export class AgyWorker extends SubscriptionWorker {
   private readonly ownerWorkId:string|undefined;
   private shutdownPromise:Promise<void>|undefined;
   readonly nativeWebSearch:boolean;
+  readonly isolatedCandidate:boolean;
   constructor(filename:string, authority:WorkAuthority, grant:AgyGrant,
     approve:(attempt:AgyAttempt)=>boolean, run:(input:AgyInput)=>Promise<AgyResult>=runAgyTurn,
     now:()=>number=Date.now, settings:AgySettings={}) {
@@ -95,13 +96,16 @@ export class AgyWorker extends SubscriptionWorker {
       CREATE TABLE IF NOT EXISTS candidate_policy(root TEXT PRIMARY KEY,hash TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS stopped_sessions(conversationId TEXT PRIMARY KEY);
       CREATE TABLE IF NOT EXISTS candidate_turns(id TEXT PRIMARY KEY,root TEXT NOT NULL,state TEXT NOT NULL,hashes TEXT);`);
-    const preparations=new Map<string,{sources:AgySource[]}>();
+    const isolatedCandidate=!!policy.persistent&&!!policy.candidateWorkspace&&(run===runAgyTurn||!!settings.createSession);
+    const preparations=new Map<string,{sources:AgySource[];dynamic:boolean}>();
     const prepare=(attempt:WorkerAttempt)=>{
       if(settings.ownerWorkId!==undefined&&attempt.binding.workId!==settings.ownerWorkId)throw Error('worker-outside-owned-work');
       authority.assertCurrent(attempt.binding);
       ownedWorks.add(attempt.binding.workId);
       const result=settings.prepare?.(attempt)??{prompt:attempt.prompt,applied:[]};
-      const files=JSON.stringify((attempt as AgyAttempt).files??[]);
+      const {targetDir,files:paths=[]}=attempt as AgyAttempt;
+      const dynamic=targetDir!==undefined;
+      const files=JSON.stringify(dynamic?{targetDir,files:paths}:paths);
       const stored=sessionDb.prepare('SELECT files,sources FROM source_packets WHERE id=?').get(attempt.id);
       if(stored&&stored.files!==files)throw Error('agy-source-packet-conflict');
       const sources:AgySource[]=stored?JSON.parse(String(stored.sources)):settings.candidateSources?.(attempt as AgyAttempt)??[];
@@ -109,7 +113,7 @@ export class AgyWorker extends SubscriptionWorker {
       settings.sourceGate?.(attempt as AgyAttempt,sources,{confined:!!policy.persistent&&!!policy.candidateWorkspace});
       if(!stored)sessionDb.prepare('INSERT INTO source_packets VALUES (?,?,?)').run(attempt.id,files,JSON.stringify(sources));
       const manifest=sources.map(({path,content,beforeHash})=>({path,beforeHash,hash:createHash('sha256').update(content).digest('hex')}));
-      preparations.set(attempt.id,{sources});
+      preparations.set(attempt.id,{sources,dynamic});
       return {...result,prompt:result.prompt+(manifest.length?'\n\nCandidate source manifest:\n'+JSON.stringify(manifest):'')};
     };
     const record=(requestId:string,event:Record<string,unknown>)=>sessionDb.prepare('INSERT INTO events(requestId,event) VALUES (?,?)').run(requestId,JSON.stringify({...event,observedAt:now()}));
@@ -133,8 +137,9 @@ export class AgyWorker extends SubscriptionWorker {
           if(stored)cwd=String(stored.root);
           else{
             cwd=resolve(root,createHash('sha256').update(taskId).digest('hex'));
-            mkdirSync(cwd,{recursive:true});const bases:Record<string,string>={};
-            for(const path of policy.candidateWorkspace.sources??[]){
+            mkdirSync(cwd,{recursive:true});const bases:Record<string,string>=Object.create(null);
+            const defaultSources=prepared.dynamic?[]:policy.candidateWorkspace.sources??[];
+            for(const path of defaultSources){
               const source=resolve(policy.cwd,path);const rel=relative(policy.cwd,source);
               if(!rel||rel==='..'||rel.startsWith('..'+sep)||isAbsolute(rel)||rel.split(/[\\/]/).some(p=>['.agents','.git','.gemini','.env'].includes(p)))throw Error('candidate-source-outside-scope');
               const actual=realpathSync(source),sourceRoot=realpathSync(policy.cwd);
@@ -195,7 +200,7 @@ export class AgyWorker extends SubscriptionWorker {
         let hashes:Record<string,string>|undefined;
         if(result.state==='completed'){
           try{
-            hashes={};let bytes=0,count=0,directories=0;const root=String(candidate.root);
+            hashes=Object.create(null);let bytes=0,count=0,directories=0;const root=String(candidate.root);
             const visit=(directory:string)=>{if(++directories>200)throw Error('candidate-output-limit');for(const item of readdirSync(directory,{withFileTypes:true})){
               if(['.agents','.git','.gemini','.env'].includes(item.name)||item.isSymbolicLink())continue;
               const path=resolve(directory,item.name);
@@ -224,6 +229,7 @@ export class AgyWorker extends SubscriptionWorker {
       {...settings,prepare});}
     catch(error){sessionDb.close();throw error;}
     this.nativeWebSearch=agyWebSearch;
+    this.isolatedCandidate=isolatedCandidate;
     this.toolTimeoutMaximum=policy.deadlineProfile?policy.timeoutMs:180000;
     this.sessions=sessions;this.sessionDb=sessionDb;this.preparations=preparations;this.ownedWorks=ownedWorks;this.ownerWorkId=settings.ownerWorkId;
   }
@@ -285,7 +291,8 @@ export class AgyWorker extends SubscriptionWorker {
     const candidateHash=createHash('sha256').update(bytes).digest('hex');
     const captured=JSON.parse(String(latest.hashes)) as Record<string,string>;
     if(captured[rel.split(sep).join('/')]!==candidateHash)throw Error('agy-candidate-changed-after-result');
-    return {path,content:bytes.toString('utf8'),beforeHash:candidate.baseHashes[rel.split(sep).join('/')]??null,
+    const posixRel=rel.split(sep).join('/');
+    return {path,content:bytes.toString('utf8'),beforeHash:Object.hasOwn(candidate.baseHashes,posixRel)?candidate.baseHashes[posixRel]!:null,
       candidateHash};
   }
   /** Files a completed run created or changed in its copy, with the workspace content it started from (null: new).
@@ -296,8 +303,11 @@ export class AgyWorker extends SubscriptionWorker {
     const candidate=this.candidate(id,binding);if(!candidate)throw Error('missing-agy-candidate');
     const latest=this.sessionDb.prepare('SELECT id,state,hashes FROM candidate_turns WHERE root=? ORDER BY rowid DESC LIMIT 1').get(candidate.root);
     if(!latest||latest.id!==id||latest.state!=='completed'||!latest.hashes)throw Error('agy-candidate-superseded-or-unconfirmed');
-    const captured=JSON.parse(String(latest.hashes)) as Record<string,string>,bases=candidate.baseHashes as Record<string,string|null>;
-    return Object.entries(captured).filter(([path,hash])=>(bases[path]??null)!==hash).map(([path])=>({path,baseHash:bases[path]??null})).sort((a,b)=>a.path<b.path?-1:1);
+    const captured=JSON.parse(String(latest.hashes)) as Record<string,string>,bases=candidate.baseHashes;
+    return Object.entries(captured).flatMap(([path,hash])=>{
+      const baseHash=Object.hasOwn(bases,path)?bases[path]!:null;
+      return baseHash===hash?[]:[{path,baseHash}];
+    }).sort((a,b)=>a.path<b.path?-1:1);
   }
   partialCandidateFile(id:string,binding:WorkerAttempt['binding'],path:string){
     const ticket=this.ticket(id,binding),candidate=this.candidate(id,binding);

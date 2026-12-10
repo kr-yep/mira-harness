@@ -74,6 +74,22 @@ test('the reviewer runs only after checks pass; a review-driven repair is re-che
   await s2.turn({prompt:'t',timeoutMs:60000});assert.equal(reviewed,false,'no review of a failing candidate');
 });
 
+test('a dynamic request skips configured checks but still masks and reviews its repair turns',async()=>{
+  const child=inner(['draft','fixed']),events=[];
+  const session=new Tracked(child,{cwd:'C:/candidate',checks,maxRepairs:1,
+    skipChecks:id=>id==='project',runCheck:()=>assert.fail('workspace check ran'),
+    afterChild:id=>events.push(['after',id]),beforeChild:id=>events.push(['before',id]),
+    followUp:(id,prompt)=>{assert.equal(id,'project');return prompt.replace('private detail','[masked]');},
+    review:async ctx=>{
+      assert.deepEqual(ctx.checks,[]);
+      return ctx.response==='draft'?{state:'changes-requested',feedback:'remove private detail'}:{state:'approved'};
+    }});
+  const result=await session.turn({requestId:'project',prompt:'task',timeoutMs:60000});
+  assert.match(result.response,/Checks: none configured\. Review: approved/);
+  assert.match(child.prompts[1],/\[masked\]/);
+  assert.deepEqual(events,[['after','project'],['before','project'],['after','project']]);
+});
+
 test('reviews stop at the repair cap and never report a stale verdict for an unreviewed change',async()=>{
   let n=0;const s=new Tracked(inner(['draft','r1','r2']),{cwd:'C:/c',checks,maxRepairs:2,
     runCheck:scripted([{state:'passed'},{state:'passed'},{state:'passed'}]).run,

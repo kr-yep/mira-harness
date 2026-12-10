@@ -16,6 +16,7 @@ export type LoopReceipt={rounds:number;repairs:number;stoppedBy:'passed'|'no-pro
   /** Time ran out while waiting to review work that had passed its checks: the reviewer, not the worker, was slow. */
   deadlineInReview?:boolean};
 export type CheckedSessionOptions={cwd:string;checks:CheckProfile[];
+  skipChecks?:(requestId?:string)=>boolean;
   /** Hard cap on repair turns. The loop also stops early when a repair leaves the failure unchanged. */
   maxRepairs:number;
   /** Separately admitted reviewer attempt (own grant, pool and quota gate); never spawned by the child. */
@@ -84,10 +85,10 @@ export class CheckedSession implements SessionLike {
   }
   /** The loop of the latest turn, for tests and diagnostics; Main sees only the plain line below. */
   lastLoop?:LoopReceipt;
-  private attach(result:AgyResult,loop:LoopReceipt):AgyResult{
+  private attach(result:AgyResult,loop:LoopReceipt,checksConfigured=this.o.checks.length):AgyResult{
     this.lastLoop=loop;
     // Stored with the attempt so Main can learn which effort is enough (owner 2026-12-07: 「自己學會決定推理強度」).
-    return {...result,loop:{repairs:loop.repairs,stoppedBy:loop.deadlineInReview?'review-deadline':loop.stoppedBy,...(loop.review?{review:loop.review.state}:{})},response:(result.response??'')+'\n\n'+loopLine(loop,!!this.o.review,this.o.checks.length)};
+    return {...result,loop:{repairs:loop.repairs,stoppedBy:loop.deadlineInReview?'review-deadline':loop.stoppedBy,...(loop.review?{review:loop.review.state}:{})},response:(result.response??'')+'\n\n'+loopLine(loop,!!this.o.review,checksConfigured)};
   }
   /** Every task this child conversation was given, so a follow-up is reviewed against the original task too. */
   private tasks:string[]=[];
@@ -98,6 +99,8 @@ export class CheckedSession implements SessionLike {
     return Buffer.byteLength(all)<=256*1024?all:'--- original task ---\n'+this.tasks[0]!.slice(0,64*1024)+'\n\n--- latest follow-up ---\n'+prompt;
   }
   async turn(input:Pick<AgyInput,'prompt'|'timeoutMs'|'signal'>&{requestId?:string}):Promise<AgyResult>{
+    const skipChecks=!!this.o.skipChecks?.(input.requestId);
+    const checksConfigured=skipChecks?0:this.o.checks.length;
     const now=this.o.now??Date.now,deadline=now()+input.timeoutMs;
     const reviewTask=this.reviewTask(input.prompt);
     const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),input.timeoutMs);
@@ -128,7 +131,7 @@ export class CheckedSession implements SessionLike {
       return result.state==='completed';
     };
     const checkLoop=async():Promise<boolean>=>{
-      if(!this.o.checks.length){loop.stoppedBy='no-checks';return true;}
+      if(!checksConfigured){loop.stoppedBy='no-checks';return true;}
       let previous:string|undefined;
       for(;;){
         this.phase('checking',{round:loop.rounds});
@@ -147,7 +150,7 @@ export class CheckedSession implements SessionLike {
       }
     };
     const passed=await checkLoop();
-    if(result.state!=='completed')return this.attach(result,loop);
+    if(result.state!=='completed')return this.attach(result,loop,checksConfigured);
     // Review the candidate that is returned: after a review-driven repair passes checks, review again. Each
     // changes-requested verdict spends one repair, so reviews are bounded by maxRepairs+1.
     let current=passed;
@@ -162,11 +165,11 @@ export class CheckedSession implements SessionLike {
       const feedback=loop.review.feedback;
       const ok=await repair('An independent reviewer requested changes. Address each point that is correct for the task; '
         +'say which points you rejected and why.\n'+feedback);
-      if(result.state!=='completed')return this.attach(result,loop);
+      if(result.state!=='completed')return this.attach(result,loop,checksConfigured);
       current=ok&&await checkLoop();
     }
     this.phase('returning',{stoppedBy:loop.stoppedBy});
-    return this.attach(result,loop);
+    return this.attach(result,loop,checksConfigured);
     }finally{clearTimeout(timer);}
   }
 }

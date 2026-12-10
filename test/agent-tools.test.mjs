@@ -47,7 +47,7 @@ for(const approved of [true,false])test('Durable main starts and collects a host
 const authority={current:()=>({workId:'w',revision:1})};
 const api={conversationId:'c',taskId:'t'};
 const stub=(maximum)=>({toolTimeoutMaximum:maximum,attempts:()=>[]});
-const tools=routes=>Object.fromEntries(agentTools({runtimeId:'fixture',authority,routes}).tools.map(t=>[t.name,t]));
+const tools=(routes,options={})=>Object.fromEntries(agentTools({runtimeId:'fixture',authority,routes,...options}).tools.map(t=>[t.name,t]));
 
 test('one agent tool set replaces the per-vendor tools; only configured agents are offered',()=>{
  const gemini=tools([{agent:'gemini',worker:stub(180000),idPrefix:'agy-'}]);
@@ -55,13 +55,17 @@ test('one agent tool set replaces the per-vendor tools; only configured agents a
  const start=gemini.start_agent.parameters;
  assert.deepEqual(start.properties.agent.anyOf.map(x=>x.const),['gemini']);
  assert.ok(start.required.includes('brief'));assert.ok(!('withhold' in start.properties));assert.ok(!('documentPages' in start.properties));
+ assert.ok(!('targetDir' in start.properties));
  assert.ok(!('model' in gemini.message_agent.parameters.properties));
  const all=tools([{agent:'gemini',worker:stub(180000),idPrefix:'agy-'},{agent:'claude',worker:stub(1800000),idPrefix:'claudeagent-',forward:()=>'owner words'},
-  {agent:'openai',worker:stub(1800000),idPrefix:'piagent-',forward:()=>'owner words',preparePages:()=>''}]);
+  {agent:'openai',worker:stub(1800000),idPrefix:'piagent-',forward:()=>'owner words',preparePages:()=>''}],{resolveTargetDir:(_id,dir)=>dir});
  const both=all.start_agent.parameters;
  assert.deepEqual(both.properties.agent.anyOf.map(x=>x.const),['gemini','claude','openai']);
  assert.ok(!both.required.includes('brief'));assert.ok(both.required.includes('withhold'));assert.ok('documentPages' in both.properties);
  assert.equal(both.properties.timeoutMs.maximum,1800000);
+ assert.equal(both.properties.targetDir.maxLength,1000);
+ assert.ok(!both.required.includes('targetDir')&&!('targetDir' in all.message_agent.parameters.properties));
+ assert.ok(all.start_agent.description.length<650);
  assert.ok(all.message_agent.parameters.required.includes('withhold'));
  for(const tool of Object.values(all)){
   assert.ok(tool.description.length<700,tool.name+' '+tool.description.length);

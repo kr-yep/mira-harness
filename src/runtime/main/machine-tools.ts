@@ -11,7 +11,7 @@ import {classifyRead,classifyWrite,classifyCommand,effectiveDecision,resolvePerm
   type EffectiveDecision,type PermissionDecision,type PermissionMode,type PermissionPolicy,type Tier,type WriteOp} from '../host/permission-policy.ts';
 import {executeWorkspaceCommand} from './workspace-command.ts';
 
-const tools=['read_path','list_path','search_paths','write_path','edit_path','delete_path','run_command','diagnose_system','run_system_repair'] as const;
+const tools=['read_path','list_path','search_paths','write_path','edit_path','delete_path','run_command','diagnose_system','run_system_repair','apply_agent_files'] as const;
 type ToolName=typeof tools[number];
 type ToolKind='read'|'write'|'command';
 type AuditOutcome='success'|'denied'|'timeout'|'aborted'|'approval-unavailable'|'error';
@@ -162,7 +162,7 @@ function search(path:string,stat:Stats,args:{query:string;regex?:boolean;caseSen
   return {ok:true,path,matches:matches.slice(0,limit),truncated};
 }
 
-function backupLocation(stateDirectory:string,path:string) {
+export function backupLocation(stateDirectory:string,path:string) {
   const date=join(stateDirectory,'machine-backups',new Date().toISOString().slice(0,10));
   mkdirSync(date,{recursive:true});
   const slot=mkdtempSync(join(date,Date.now()+'-'));
@@ -172,7 +172,7 @@ function backupLocation(stateDirectory:string,path:string) {
   return backup;
 }
 
-function replaceFile(path:string,content:Buffer) {
+export function replaceFile(path:string,content:Buffer) {
   const temp=join(dirname(path),'.mira-write-'+randomUUID()+'.tmp');
   let written=false;
   try{

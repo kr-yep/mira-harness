@@ -168,7 +168,7 @@ export function resolveChildTierHelpers(kind:ChildKind,activeModel:string,grante
 }
 
 export function createAgentWorker(o:{config:AgentRouteConfig;filename:string;authority:WorkAuthority;
-  approve:(attempt:AgyAttempt)=>boolean;checks:CheckProfile[];settings:AgySettings;
+  approve:(attempt:AgyAttempt)=>boolean;checks:CheckProfile[];settings:AgySettings;skipChecks?:(requestId?:string)=>boolean;
   webTools?:import('../web/web-tools.ts').ValidatedWebToolsConfig;
   imageCapable?:(model:string)=>boolean;
   review?:CheckedSessionOptions['review'];spawnChild?:SpawnAgy;childLocal?:LocalProcessOptions;runCheck?:CheckedSessionOptions['runCheck'];
@@ -285,7 +285,7 @@ export function createAgentWorker(o:{config:AgentRouteConfig;filename:string;aut
     // Review routes get no loop: they cannot run checks, repair or call another reviewer (depth 1).
     if(reviewOnly)return observed as unknown as AgySession;
     const candidateRoot=resolve(s.cwd),privacy=o.privacy;
-    const checked=new CheckedSession(observed,{cwd:resolve(s.cwd),checks,maxRepairs,review:o.review,runCheck:o.runCheck,
+    const checked=new CheckedSession(observed,{cwd:resolve(s.cwd),checks,maxRepairs,review:o.review,runCheck:o.runCheck,skipChecks:o.skipChecks,
       ...(privacy?{followUp:privacy.followUp,
         afterChild:(id:string|undefined)=>{if(privacy.active(id))rewriteCandidate(candidateRoot,privacy.restore);},
         beforeChild:(id:string|undefined)=>{if(privacy.active(id))rewriteCandidate(candidateRoot,privacy.mask);}}:{})});
