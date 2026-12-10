@@ -6,7 +6,7 @@ import {execFileSync} from 'node:child_process';
 import {tmpdir} from 'node:os';
 import {basename,join,parse,relative,sep} from 'node:path';
 import {randomBytes} from 'node:crypto';
-import {createModels,fauxProvider,fauxAssistantMessage,fauxToolCall} from '@earendil-works/pi-ai';
+import {createModels,fauxProvider,fauxAssistantMessage,fauxToolCall,getCurrentSystemPrompt} from '@earendil-works/pi-ai';
 import {getCurrentTools} from '@earendil-works/pi-ai/utils/transcript';
 import {validateToolArguments} from '@earendil-works/pi-ai/utils/validation';
 import {ApprovalGate} from '../src/runtime/host/approval-gate.ts';
@@ -510,6 +510,7 @@ test('openMain offers machine and existing workspace tools, executes git-tracked
   const tracked=join(repo,'tracked.txt'),external=join(outside,'external.txt');
   const call=(name,args)=>fauxAssistantMessage(fauxToolCall(name,args),{stopReason:'toolUse'});
   const finish=message=>fauxAssistantMessage(message);
+  const contextIndex=prompt=>JSON.parse(prompt.match(/<context_index>\s*([\s\S]*?)\s*<\/context_index>/)[1]);
   const lastResult=c=>JSON.parse(c.messages.findLast(m=>m.role==='toolResult').content.find(b=>b.type==='text').text);
   const git=(...args)=>execFileSync('git',['-C',repo,...args],{stdio:'ignore'});
   git('init','-q');writeFileSync(tracked,'tracked original');git('add','--','tracked.txt');
@@ -519,7 +520,7 @@ test('openMain offers machine and existing workspace tools, executes git-tracked
     const card=cards[0];approvals.push(card);
     approving.resolve(workId,card.id,approvals.length===1?'allow-once':'deny');
   }});
-  let permissionMode='default',privacy=true;
+  let permissionMode,privacy=true;
   const models=createModels(),faux=fauxProvider({api:'machine-test',tokensPerSecond:0});models.setProvider(faux.provider);
   const workspace={root:repo,files:['tracked.txt'],writablePaths:['tracked.txt'],execution:'trusted-local',
     checks:[{id:'node-version',description:'Node version',executable:process.execPath,args:['--version'],timeoutMs:1000}]};
@@ -527,11 +528,15 @@ test('openMain offers machine and existing workspace tools, executes git-tracked
     grant:{id:'main',provider:'faux',model:'faux-1',expiresAt:Date.now()+60000,maxCalls:12}};
   faux.setResponses([
     c=>{
-      const names=getCurrentTools(c.messages).map(tool=>tool.name),prompt=JSON.stringify(c);
+      const names=getCurrentTools(c.messages).map(tool=>tool.name),prompt=getCurrentSystemPrompt(c.messages);
       for(const name of ['read_files','write_files','read_path','list_path','search_paths','write_path','edit_path','delete_path','run_command'])
         assert.ok(names.includes(name),name);
       assert.ok(!names.includes('run_workspace_command'));
       assert.doesNotMatch(prompt,/There is no shell/);
+      assert.match(prompt,/Machine access:/);
+      const {mode,readRoots}=contextIndex(prompt).machineAccess;
+      assert.equal(mode,'default');
+      assert.deepEqual(readRoots,[dir]);
       return call('edit_path',{path:tracked,edits:[{find:'original',replace:'updated'}]});
     },
     c=>{
@@ -544,7 +549,10 @@ test('openMain offers machine and existing workspace tools, executes git-tracked
     c=>{const r=lastResult(c);assert.equal(r.ok,true,JSON.stringify(r));assert.match(r.stdout.trim(),/^v\d+\.\d+\.\d+/);
       return call('read_path',{path:external});},
     c=>{assert.match(lastResult(c).text,/^\[PRIVATE_\d+\] \[PRIVATE_\d+\]$/);return finish('finished');},
-    call('write_path',{path:join(outside,'plan.txt'),content:'blocked'}),
+    c=>{
+      assert.equal(contextIndex(getCurrentSystemPrompt(c.messages)).machineAccess.mode,'plan');
+      return call('write_path',{path:join(outside,'plan.txt'),content:'blocked'});
+    },
     c=>{assert.equal(lastResult(c).error,'permission-denied');return finish('plan enforced');},
   ]);
   main=await openMain({...options,permissions:{readRoots:[dir]},
@@ -566,7 +574,9 @@ test('openMain offers machine and existing workspace tools, executes git-tracked
   faux.setResponses([c=>{
     const names=getCurrentTools(c.messages).map(tool=>tool.name);
     assert.ok(names.includes('run_workspace_command'));assert.ok(!names.includes('run_command'));
-    assert.match(JSON.stringify(c),/There is no shell or web search/);
+    const prompt=getCurrentSystemPrompt(c.messages);
+    assert.match(prompt,/There is no shell or web search/);
+    assert.equal(Object.hasOwn(contextIndex(prompt),'machineAccess'),false);
     return finish('legacy');
   }]);
   legacy=await openMain({...options,directory:join(dir,'legacy'),approvalGate:new ApprovalGate()});

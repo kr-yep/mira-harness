@@ -832,7 +832,12 @@ export async function openMain(options: MainOptions) {
           local:options.localWorker?{maxConcurrent:1,maximumTimeoutMs:options.localWorker.grant.timeoutMs}:undefined},
         workspace:workspace?{...(workspace.scope.filePolicy?{readableFolders:workspace.scope.filePolicy.readableRoots,writableFolders:workspace.scope.filePolicy.writableRoots,
             extensions:workspace.scope.filePolicy.allowedExtensions}:{}),files:workspace.scope.files.slice(0,40),writableFiles:workspace.scope.writablePaths.slice(0,40),
-          checks:workspace.scope.checks.map(({id,description})=>({id,description:firstSentence(description)}))}:undefined })))),
+          checks:workspace.scope.checks.map(({id,description})=>({id,description:firstSentence(description)}))}:undefined,
+        ...(options.permissions?{machineAccess:{
+          mode:modes().permissionMode??options.permissions.defaultMode??'default',
+          readRoots:options.permissions.readRoots,
+          note:'Machine tools (read_path, list_path, search_paths, write_path, edit_path, delete_path, run_command, diagnose_system, run_system_repair) operate across readRoots under host L0-L3 permissions; workspace.readableFolders only scopes workspace tools.'
+        }}:{}) })))),
       section('conversation_modes',()=>modeInstructions()),
       ...(capacitySnapshot?[section('capacity_recovery',()=>JSON.stringify(capacityHandoffView(capacitySnapshot)))]:[]),
       section('context_handoff',()=>JSON.stringify({
