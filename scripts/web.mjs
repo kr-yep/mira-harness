@@ -8,6 +8,7 @@ import {openServiceHost} from './service.mjs';
 import {manageKeepAwake,validateKeepAwake} from '../src/runtime/host/keep-awake.mjs';
 import {acquireHostControl,hostControlToken} from '../src/runtime/host/host-control.mjs';
 import {openModelIdle} from './model-idle-host.mjs';
+import {startSearxngKeepAlive} from './searxng-service.mjs';
 import {webMainRoutes} from './web-main-routes.mjs';
 import {localConversationNamer} from '../src/runtime/main/conversation-namer.ts';
 
@@ -74,7 +75,7 @@ export async function runWebCli(args=process.argv.slice(2)){
   const access=await readHostJson(path,host.workspaceRoots);
   const accessMode=access.mode??'paired';
   if(!['paired','private-network'].includes(accessMode))throw Error('invalid-web-access-mode');
-  let session,web,power,control,model;
+  let session,web,power,control,model,searxng;
   let stop,stopping=false;const stopped=new Promise(resolve=>stop=()=>{stopping=true;resolve();});
   process.once('SIGINT',stop);process.once('SIGTERM',stop);
   try{
@@ -83,6 +84,7 @@ export async function runWebCli(args=process.argv.slice(2)){
         ...(allowLocalOrigin&&web?.localOrigin?{localOrigin:web.localOrigin}:{})})});
     session=await openServiceHost(values.get('--config'),control);
     power=await manageKeepAwake(keepAwake,session.service);
+    searxng=startSearxngKeepAlive(host.options.webTools);
     if(values.has('--model-profile'))model=openModelIdle(values.get('--model-profile'),values.get('--config'),session.service);
     if(stopping)return;
     const recovery=await session.service.recover();
@@ -101,7 +103,7 @@ export async function runWebCli(args=process.argv.slice(2)){
     if(recovery.needsInspection.length)console.log(`${recovery.needsInspection.length} 筆中斷輸入待主機核對，沒有重送。`);
     if(!stopping)session.service.wake();await stopped;
   }finally{process.removeListener('SIGINT',stop);process.removeListener('SIGTERM',stop);
-    try{await web?.close();}finally{model?.close();try{await session?.service.close();}finally{try{await power?.close();}finally{await control?.close();}}}}
+    try{await web?.close();}finally{searxng?.close();model?.close();try{await session?.service.close();}finally{try{await power?.close();}finally{await control?.close();}}}}
 }
 if(process.argv[1]&&resolve(process.argv[1])===fileURLToPath(import.meta.url))runWebCli().catch(error=>{
   console.error(error.message);process.exitCode=1;
