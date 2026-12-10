@@ -98,6 +98,26 @@ function stoppedView(value:unknown,held:boolean){
   return {reason,nextAction:!held&&reason!=='unknown'&&reason!=='reconciliation-required'&&receipt.safeToContinue===true?'follow-up':'host-review'};
 }
 
+function contextStatusView(projection:unknown){
+  const record=(value:unknown)=>value!==null&&typeof value==='object'?value as Record<string,unknown>:undefined;
+  const positive=(value:unknown)=>typeof value==='number'&&Number.isFinite(value)&&value>0?value:undefined;
+  const count=(value:unknown)=>typeof value==='number'&&Number.isSafeInteger(value)&&value>=0?value:0;
+  const stats=record(record(projection)?.stats);
+  const capacity=record(stats?.capacity),pressure=record(stats?.pressure);
+  const inputTokens=positive(pressure?.selectedInputTokens??capacity?.inputTokens);
+  const hardInputCap=positive(capacity?.hardInputCap),contextWindow=positive(capacity?.contextWindow);
+  const archivedOutputs=count(stats?.archivedOutputs),omittedTurns=count(pressure?.omittedTurns);
+  if(!capacity&&archivedOutputs===0)return undefined;
+  const percent=inputTokens!==undefined&&hardInputCap!==undefined
+    ?Math.max(0,Math.round((inputTokens/hardInputCap)*100)):undefined;
+  const compact=archivedOutputs>0||((inputTokens!==undefined||hardInputCap!==undefined)&&
+    (pressure?.selectedProjection==='recent3'||pressure?.selectedProjection==='recent1'||capacity?.state==='above-target'));
+  const level=capacity?.state==='blocked'||(percent!==undefined&&percent>=95)?'full'
+    :omittedTurns>0||(percent!==undefined&&percent>=75)?'high'
+    :compact?'compact':percent!==undefined?'ok':undefined;
+  if(level)return {level,inputTokens,hardInputCap,contextWindow,percent,archivedOutputs,omittedTurns};
+}
+
 export function validateExternalOrigin(value:string):string{
   try{const url=new URL(value);
     if(url.protocol!=='https:'||url.username||url.password||url.origin!==value)throw Error();
@@ -203,6 +223,7 @@ export async function serveMainWeb(options:Options){
   const approvalGate=options.approvalGate??hostApprovalGate;
   async function state(workId:string,conversationId:string){
     const status=await service.status(workId);
+    const contextStatus=contextStatusView(status.main.contextProjection);
     const {agents,...directWorkers}=status.main.resources.workers;
     const workerRoutes=[...Object.values(directWorkers),...Object.values(agents??{})];
     const held=status.main.calls.some(call=>['pending','unconfirmed'].includes(call.state))||
@@ -210,6 +231,7 @@ export async function serveMainWeb(options:Options){
       status.main.workers.some(worker=>['running','pending','unconfirmed','quota-exhausted','rate-limited'].includes(worker.state));
     return {workId,conversationId,...(options.conversations?{title:service.inbox.conversation(conversationId).title,sourceCursor:service.inbox.sourceCursor(),
       project:service.projectForWork(workId),projectsEnabled:service.projects().items.length>0}:{}),revision:status.main.binding.revision,paused:status.paused,
+      ...(contextStatus?{contextStatus}:{}),
       inputs:await service.inputs(workId,100),routes:await service.routesView(workId),inputFiles:service.files(conversationId),running:status.running.length,liveSteps:liveStreamHub.stepsFor(workId),liveDispatches:liveStreamHub.dispatchesFor(workId),pendingApprovals:approvalGate.pendingFor(workId),power:options.powerStatus?.(),...(currentReserve!==undefined?{reservePercent:currentReserve}:{}),...(options.setReservePercent?{reserveEditable:true}:{}),...(options.mainRoutes?{mainRoutesEnabled:true}:{}),localModel:service.localModelState,reminders:await service.memoryReminders(workId),diary:await service.latestDiary(workId),
       ...(status.main.routedContext?{routedContext:{...status.main.routedContext,
         turns:status.main.routedContext.turns.map(turn=>({...turn,sourceConversationId:service.inbox.conversationForWork(turn.sourceWorkId??status.main.routedContext!.source.workId).id})),

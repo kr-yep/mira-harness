@@ -175,6 +175,11 @@ summary::after{content:"";width:6px;height:6px;border-right:1.5px solid currentC
 #main-effort-select{max-width:110px}#main-apply{min-height:40px;padding:0 12px}
 .conversation-topic{display:inline-block;margin-top:3px;font-size:11px;color:var(--accent);background:var(--accent-soft);border-radius:6px;padding:1px 6px}
 .topic-group{margin:14px 0}.topic-group h3{font-size:13px;margin:0 0 6px;color:var(--accent)}
+.context-status{margin:0 0 6px;padding:4px 8px;border:1px solid var(--line);border-left:3px solid currentColor;border-radius:6px;background:var(--sunken);font-size:12px;line-height:1.55;overflow-wrap:anywhere}
+.context-status-ok{color:var(--accent)}
+.context-status-compact{color:var(--muted)}
+.context-status-high{color:var(--warn)}
+.context-status-full{color:var(--danger)}
 .live-approvals{display:grid;gap:8px;margin:0 0 8px}
 .live-approvals[hidden]{display:none}
 .approval-card{padding:10px 12px;border:1.5px solid var(--warn);border-radius:10px;background:var(--surface);display:grid;gap:8px}

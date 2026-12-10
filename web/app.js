@@ -347,6 +347,37 @@ function render(){
   renderLiveDelta();
   restoreFocus(list,focus,$('message'));
 }
+function contextTokens(n){
+  if(n>=10000)return `${Math.round(n/1000)}K`;
+  if(n>=1000)return `${(n/1000).toFixed(1).replace(/\.0$/,'')}K`;
+  return String(Math.round(n));
+}
+function renderContextStatus(info){
+  const el=$('context-status');
+  if(!info){el.hidden=true;el.textContent='';return;}
+  const {level,percent,inputTokens,hardInputCap,archivedOutputs,omittedTurns}=info;
+  const usage=percent===undefined?'':`${contextTokens(inputTokens)} / ${contextTokens(hardInputCap)}`;
+  const details=usage?`${percent}%，${usage}`:'';
+  const capacity=details?`（${details}）`:'';
+  let message;
+  if(level==='full'){
+    message=`對話容量已滿${capacity}— 請精簡訊息、另開新對話，或調高本機上限／切換雲端模型`;
+  }else if(level==='high'){
+    const omitted=omittedTurns>0?`已暫時移出最早 ${omittedTurns} 輪進歷史索引`:'';
+    const highDetails=[details,omitted].filter(Boolean).join('，');
+    const advice=omitted?'建議另開新對話，或調高本機上限':'接近上限，建議準備另開新對話或調高本機上限';
+    message=`對話容量偏高${highDetails?`（${highDetails}）`:''}— ${advice}`;
+  }else if(level==='compact'){
+    const summary=archivedOutputs>0?`已自動收合 ${archivedOutputs} 筆舊工具輸出，需要時會自動查回`:'已自動精簡較舊的工具輸出，對話仍連貫';
+    message=usage?`對話容量 ${percent}%（${usage}）· ${summary}`
+      :archivedOutputs>0?`已自動收合 ${archivedOutputs} 筆舊工具輸出以節省容量`:summary;
+  }else{
+    message=`對話容量寬裕${capacity}`;
+  }
+  el.hidden=false;
+  el.className='context-status context-status-'+level;
+  if(el.textContent!==message)el.textContent=message;
+}
 // Resources are observations from the existing authenticated state response, not admission guarantees.
 function renderExecutionStatus(resources,active,paused=false,running=0){
   const main=resources?.main,reasons=[];
@@ -999,6 +1030,7 @@ function refresh(){if(!csrf||!current)return Promise.resolve();return readState(
 async function refreshOnce(owns){
   const issued=modesEpoch;
   const state=await api('state',undefined,false,owns);if(!owns())return;current=state;inputFiles.update(state.inputFiles);renderResources(state.resources,state);renderApprovals(state.pendingApprovals);renderLiveDispatch(state.liveDispatches,state.workers);renderLiveSteps(state.liveSteps);renderModes(state,issued);
+  renderContextStatus(state.contextStatus);
   observeSearchSource(state.sourceCursor);
   const settled=state.inputs.filter(item=>!['queued','running'].includes(item.state)).length;
   if(memoryOpen&&lastSettled!==undefined&&settled!==lastSettled&&$('memory-detail').hidden)void browseMemory();
@@ -1034,6 +1066,7 @@ async function connected(){
   try{state=await api('state');}catch(e){if(e.code!=='conversation-not-found'||!selectedConversation)throw e;
     selectedConversation='';localStorage.removeItem('mira-conversation');state=await api('state');}
   if(epoch!==sessionEpoch)return;current=state;renderResources(state.resources,state);renderApprovals(state.pendingApprovals);renderLiveDispatch(state.liveDispatches,state.workers);renderLiveSteps(state.liveSteps);renderModes(state,issued);renderRoutedContext(state.routedContext);storageKey='mira-pending:'+state.workId;
+  renderContextStatus(state.contextStatus);
   selectedConversation=state.conversationId??'';inputFiles.bind(state);
   try{pending=JSON.parse(localStorage.getItem(storageKey)??'null')??undefined;}catch{pending=undefined;}
   rerunOf=pending?.rerunOf??localStorage.getItem('mira-rerun:'+state.workId)??undefined;

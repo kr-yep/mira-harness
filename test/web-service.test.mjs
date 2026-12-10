@@ -42,6 +42,40 @@ test('authenticated state exposes local resources without inference or unconfigu
  assert.equal(state.resources.openRouter.spentUsd,null);assert.equal(f.faux.state.callCount,0);
 });
 
+test('authenticated state summarizes context capacity and compaction without inference',async t=>{
+ const f=await fixture(t),auth=await f.login(),original=f.service.status.bind(f.service);
+ let contextProjection;
+ f.service.status=async workId=>{const status=await original(workId);
+  return {...status,main:{...status.main,contextProjection}};};
+ const read=async()=>{const response=await f.request('/api/state',{auth});assert.equal(response.status,200);return response.json();};
+ for(const blank of [undefined,'invalid',{}, {stats:false},{stats:{}},{stats:{capacity:{state:'above-target'}}}]){
+  contextProjection=blank;
+  assert.equal(Object.hasOwn(await read(),'contextStatus'),false);
+ }
+ const capacity={inputTokens:50000,hardInputCap:100000,contextWindow:196608,state:'within-target'};
+ const base={inputTokens:50000,hardInputCap:100000,contextWindow:196608,percent:50,archivedOutputs:0,omittedTurns:0};
+ const cases=[
+  ['pressure count wins',{capacity,pressure:{selectedInputTokens:12345}},{...base,level:'ok',inputTokens:12345,percent:12}],
+  ['null pressure count falls back',{capacity,pressure:{selectedInputTokens:null}},{...base,level:'ok'}],
+  ['local archives',{capacity,archivedOutputs:3},{...base,level:'compact',archivedOutputs:3}],
+  ['cloud archives',{archivedOutputs:4},{level:'compact',archivedOutputs:4,omittedTurns:0}],
+  ...['recent3','recent1'].map(selectedProjection=>[selectedProjection,{capacity,pressure:{selectedProjection}},{...base,level:'compact'}]),
+  ['above target',{capacity:{...capacity,state:'above-target'}},{...base,level:'compact'}],
+  ['old turns omitted',{capacity,archivedOutputs:1,pressure:{omittedTurns:2}},{...base,level:'high',archivedOutputs:1,omittedTurns:2}],
+  ['75% after rounding',{capacity:{...capacity,inputTokens:74999}},{...base,level:'high',inputTokens:74999,percent:75}],
+  ['just below 95%',{capacity:{...capacity,inputTokens:94000}},{...base,level:'high',inputTokens:94000,percent:94}],
+  ['95% with omitted turns',{capacity:{...capacity,inputTokens:95000},pressure:{omittedTurns:1}},
+   {...base,level:'full',inputTokens:95000,percent:95,omittedTurns:1}],
+  ['blocked with invalid numbers',{capacity:{state:'blocked',inputTokens:Infinity,hardInputCap:'100000',contextWindow:0},
+   archivedOutputs:Number.MAX_SAFE_INTEGER+1,pressure:{omittedTurns:-1}},{level:'full',archivedOutputs:0,omittedTurns:0}],
+ ];
+ for(const [name,stats,expected] of cases){
+  contextProjection={stats};
+  assert.deepEqual((await read()).contextStatus,expected,name);
+ }
+ assert.equal(f.faux.state.callCount,0);
+});
+
 test('agent route resources render and their unresolved pools block follow-up',async t=>{
  const f=await fixture(t),auth=await f.login(),original=f.service.status.bind(f.service);
  let held=false;

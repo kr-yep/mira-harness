@@ -59,6 +59,38 @@ async function client(route,stateOverride,initialSession=new Map(),boot={}){
 }
 const find=(element,text)=>{if(element.textContent===text&&element.onclick)return element;for(const child of element.children){const found=find(child,text);if(found)return found;}};
 
+test('the composer shows and clears the context capacity banner on connect and refresh',async()=>{
+ const counts={inputTokens:1200,hardInputCap:100000,percent:1,archivedOutputs:0,omittedTurns:0};
+ const state={workId:'test',revision:1,inputs:[],calls:[],workers:[],paused:false,running:0,contextStatus:{...counts,level:'ok'}};
+ let reads=0,initialBanner;
+ const c=await client(()=>[],()=>state,new Map(),{onFetch({path,elements}){
+  if(path==='/api/state'&&++reads===2)initialBanner=elements.get('context-status').textContent;
+ }});
+ const banner=c.$('context-status');
+ assert.equal(initialBanner,'對話容量寬裕（1%，1.2K / 100K）');
+ assert.equal(banner.hidden,false);
+ assert.equal(banner.className,'context-status context-status-ok');
+ const cases=[
+  [{...counts,level:'compact',inputTokens:2000,percent:2,archivedOutputs:2},'對話容量 2%（2K / 100K）· 已自動收合 2 筆舊工具輸出，需要時會自動查回'],
+  [{...counts,level:'compact',inputTokens:900,percent:1},'對話容量 1%（900 / 100K）· 已自動精簡較舊的工具輸出，對話仍連貫'],
+  [{level:'compact',archivedOutputs:3},'已自動收合 3 筆舊工具輸出以節省容量'],
+  [{...counts,level:'high',inputTokens:75000,percent:75},'對話容量偏高（75%，75K / 100K）— 接近上限，建議準備另開新對話或調高本機上限'],
+  [{...counts,level:'high',omittedTurns:2},'對話容量偏高（1%，1.2K / 100K，已暫時移出最早 2 輪進歷史索引）— 建議另開新對話，或調高本機上限'],
+  [{level:'high',omittedTurns:2},'對話容量偏高（已暫時移出最早 2 輪進歷史索引）— 建議另開新對話，或調高本機上限'],
+  [{...counts,level:'full',inputTokens:97200,percent:97},'對話容量已滿（97%，97K / 100K）— 請精簡訊息、另開新對話，或調高本機上限／切換雲端模型'],
+  [{level:'full'},'對話容量已滿— 請精簡訊息、另開新對話，或調高本機上限／切換雲端模型'],
+ ];
+ for(const [info,message] of cases){
+  state.contextStatus=info;c.ticks[0]();await settle();
+  assert.equal(banner.hidden,false);
+  assert.equal(banner.className,'context-status context-status-'+info.level);
+  assert.equal(banner.textContent,message);
+ }
+ delete state.contextStatus;c.ticks[0]();await settle();
+ assert.equal(banner.hidden,true);
+ assert.equal(banner.textContent,'');
+});
+
 test('approval cards explain risk and recommendation in plain text and keep the owner in control',async()=>{
  const state={workId:'test',revision:1,inputs:[],calls:[],workers:[],paused:false,running:0,pendingApprovals:[
   {id:'command',title:'允許執行指令？',risk:'high',recommendation:'deny',explanation:'會移除 <example>。\n請先確認。',judgeSource:'雲端判斷官（openai / gpt-test）',detail:'rm <example>'},
