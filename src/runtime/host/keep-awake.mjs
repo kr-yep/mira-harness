@@ -1,7 +1,8 @@
 import {spawn} from 'node:child_process';
-import {readFileSync} from 'node:fs';
+import {existsSync,readFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {createInterface} from 'node:readline';
+import {fileURLToPath} from 'node:url';
 
 export function validateKeepAwake(mode){
   if(!['system','working','service'].includes(mode))throw Error('invalid-keep-awake-mode');return mode;
@@ -10,9 +11,16 @@ export function validateKeepAwake(mode){
 /** One host-owned helper; stdin EOF scopes the kernel request to its parent lifetime. No permanent power settings. */
 export async function openPowerHelper(){
   if(process.platform!=='win32')throw Error('keep-awake-requires-windows');
-  const executable=join(process.env.SystemRoot??'C:/Windows','System32','WindowsPowerShell','v1.0','powershell.exe');
-  const source=readFileSync(new URL('../../../scripts/keep-awake.ps1',import.meta.url),'utf8');
-  const child=spawn(executable,['-NoLogo','-NoProfile','-NonInteractive','-Command',source],{windowsHide:true,stdio:['pipe','pipe','pipe']});
+  const exe=fileURLToPath(new URL('../../../target/release/Mira.exe',import.meta.url));
+  const options={windowsHide:true,stdio:['pipe','pipe','pipe']};
+  let child;
+  if(existsSync(exe)){
+    child=spawn(exe,['--keep-awake'],options);
+  }else{
+    const executable=join(process.env.SystemRoot??'C:/Windows','System32','WindowsPowerShell','v1.0','powershell.exe');
+    const source=readFileSync(new URL('../../../scripts/keep-awake.ps1',import.meta.url),'utf8');
+    child=spawn(executable,['-NoLogo','-NoProfile','-NonInteractive','-Command',source],options);
+  }
   let waiter,failure,closed=false,closing=false,tail='';
   const fail=error=>{failure??=error;if(waiter){const pending=waiter;waiter=undefined;clearTimeout(pending.timer);pending.reject(failure);}};
   // Bound retained diagnostics; never copy raw helper output into the browser.

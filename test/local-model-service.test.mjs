@@ -215,3 +215,16 @@ test('windows-llama validates prewarmFiles and prewarms only on cold start befor
   await manageLocalModelService('start',profile,deps);
   assert.deepEqual(order,[{phase:'prewarm',files:[pleFile]},{phase:'launch'}]);
 });
+
+test('windows-llama prewarms a real PLE file before launch',async t=>{
+  const f=windowsFixture(t);
+  const pleFile=join(f.dir,'PLE shard.gguf');
+  const contents='engram-shard-bytes';
+  writeFileSync(pleFile,contents);
+  f.p.localModelService.prewarmFiles=[pleFile];
+
+  const result=await manageLocalModelService('start',f.p,f.deps);
+  assert.equal(result.state,'ready');
+  assert.equal(readFileSync(pleFile,'utf8'),contents);
+  rmSync(pleFile);
+});

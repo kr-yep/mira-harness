@@ -102,8 +102,19 @@ function validateWindowsLlamaProfile(s){
   validateWindowsLlamaArgs(s.args);
 }
 
+function miraLauncherExe(){
+  if(process.platform!=='win32')return null;
+  const exe=fileURLToPath(new URL('../target/release/Mira.exe',import.meta.url));
+  return existsSync(exe)?exe:null;
+}
+
 /** Sequentially read targeted files into the OS page cache without retaining extra heap memory. */
 async function defaultPrewarmFiles(files){
+  const exe=miraLauncherExe();
+  if(exe&&files.length){
+    await run(exe,['--prewarm',...files],{windowsHide:true,timeout:120000,maxBuffer:65536});
+    return;
+  }
   const buf=Buffer.allocUnsafe(8*1024*1024);
   for(const file of files){
     const fh=await open(file,'r');
@@ -134,9 +145,16 @@ async function runPowerShell(script,{execute=run}={}){
   return execute('powershell.exe',['-NoProfile','-NonInteractive','-Command',script],{windowsHide:true,timeout:15000,maxBuffer:1024*1024});
 }
 
+async function nativeProcessStartTime(exe,pid){
+  const {stdout}=await run(exe,['--proc-start-time',String(pid)],{windowsHide:true,timeout:5000,maxBuffer:4096});
+  return String(stdout).trim();
+}
+
 async function defaultInspectProcess(pid,startedAt,deps={}){
   if(!Number.isSafeInteger(pid)||pid<=0||typeof startedAt!=='string')return false;
   try{
+    const exe=!deps.execute&&miraLauncherExe();
+    if(exe)return await nativeProcessStartTime(exe,pid)===startedAt;
     const out=await runPowerShell(`$p=Get-Process -Id ${pid} -ErrorAction Stop; $p.StartTime.ToUniversalTime().ToString('o')`,deps);
     return String(out.stdout).trim()===startedAt;
   }catch{return false;}
@@ -144,6 +162,11 @@ async function defaultInspectProcess(pid,startedAt,deps={}){
 
 async function defaultStopProcess(pid,startedAt,deps={}){
   if(!Number.isSafeInteger(pid)||pid<=0||typeof startedAt!=='string')return;
+  const exe=!deps.execute&&miraLauncherExe();
+  if(exe){
+    await run(exe,['--proc-stop',String(pid),startedAt],{windowsHide:true,timeout:10000,maxBuffer:4096});
+    return;
+  }
   await runPowerShell(`$p=Get-Process -Id ${pid} -ErrorAction Stop; if($p.StartTime.ToUniversalTime().ToString('o') -eq ${psQuote(startedAt)}){ Stop-Process -Id ${pid} -Force -ErrorAction Stop }`,deps);
 }
 
@@ -173,6 +196,8 @@ async function defaultLaunchProcess({executable,args,env,apiKeyFile,logBase}){
     const receipt=JSON.parse(String(brokerOut.stdout));
     if(!Number.isSafeInteger(receipt?.pid)||receipt.pid<=0||receipt.independent!==true)
       throw Error('windows-llama-launch-unconfirmed');
+    const exe=miraLauncherExe();
+    if(exe)return {pid:receipt.pid,startedAt:await nativeProcessStartTime(exe,receipt.pid)};
     const out=await runPowerShell(`$p=Get-Process -Id ${receipt.pid} -ErrorAction Stop; @{pid=$p.Id;startedAt=$p.StartTime.ToUniversalTime().ToString('o')} | ConvertTo-Json -Compress`);
     const value=JSON.parse(String(out.stdout));
     if(!Number.isSafeInteger(value.pid)||value.pid<=0||typeof value.startedAt!=='string')
