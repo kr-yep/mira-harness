@@ -1,5 +1,6 @@
 import { mkdirSync, readFileSync, realpathSync, lstatSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import {createHash} from 'node:crypto';
 import {type Models,type ModelThinkingLevel,type Context,type SimpleStreamOptions} from '@earendil-works/pi-ai';
 import {Type} from 'typebox';
@@ -223,6 +224,8 @@ function resolveTargetDirFile(targetDir:string,rawPath:string,policy:PermissionP
     lstatSync(resolved.requested,{throwIfNoEntry:false})?.isSymbolicLink())throw Error('agent-file-outside-target: '+rawPath);
   return {...resolved,posixRel:rel.split(sep).join('/')};
 }
+
+const MIRA_SOURCE_ROOT = resolve(fileURLToPath(new URL('../../..', import.meta.url)));
 
 export async function openMain(options: MainOptions) {
   const webTools=validateWebToolsConfig(options.webTools);
@@ -820,6 +823,16 @@ export async function openMain(options: MainOptions) {
         journal.get('memory-write:'+conversationKey+':'+request))throw Error('project-route-after-effects');
     };
     let instructions='';
+    const miraSourceReadable = options.permissions
+      ? classifyRead(MIRA_SOURCE_ROOT, {
+          ...options.permissions,
+          extraDeniedPaths: [
+            ...(options.permissions.extraDeniedPaths ?? []),
+            ...(options.permissions.protectedPaths ?? []),
+            resolve(directory),
+          ],
+        }).tier === 'L0'
+      : false;
     // Static / conversation-frozen prefix first for maximum KV & cloud prompt-cache hit rate;
     // per-turn dynamic sections follow at the tail.
     const extension = defineExtension({ name: 'mira-main', sections: [
@@ -863,7 +876,9 @@ export async function openMain(options: MainOptions) {
         ...(options.permissions?{machineAccess:{
           mode:modes().permissionMode??options.permissions.defaultMode??'default',
           readRoots:options.permissions.readRoots,
+          ...(miraSourceReadable?{miraSourceRoot:MIRA_SOURCE_ROOT}:{}),
           note:'Machine tools (read_path, list_path, search_paths, write_path, edit_path, delete_path, run_command, diagnose_system, run_system_repair) operate across readRoots under host L0-L3 permissions; workspace.readableFolders only scopes workspace tools.'
+            +(miraSourceReadable?' Your own Git-tracked Mira source code lives at miraSourceRoot (src/, web/, scripts/, test/) and is L1-editable; only runtime host config/state files (such as daily-host.local.json and daily-state/) and credentials are L3-locked.':'')
         }}:{}) })))),
       section('conversation_modes',()=>modeInstructions()),
       ...(capacitySnapshot?[section('capacity_recovery',()=>JSON.stringify(capacityHandoffView(capacitySnapshot)))]:[]),
@@ -1542,7 +1557,7 @@ export async function openMain(options: MainOptions) {
         (drafting.length?drafting.join(' and ')+' agents get the owner\'s current message verbatim as their task, so your brief is only notes; add earlier owner messages with turns when the current one depends on them. Before sending, withhold (read_owner_request segment ids) any credential or personal detail the task does not need; when you withhold, copy the task\'s constraints (deadlines, scope, prohibitions) as exact quotes into constraints.':'')
           +(agentToolRoutes.some(r=>!r.forward)?(drafting.length?' ':'')+'gemini agents get only your brief, so write the whole task there.':''),
         'Pass files by path in files instead of reading them to forward them; for a PDF, convert it first and pass its markdownPath.',
-        machinePolicy?'Use targetDir in start_agent for a readable project folder such as a paper or codebase. Pass files relative to that folder. apply_agent_files writes back there under host permissions.':'',
+        machinePolicy?'Use targetDir in start_agent for a readable project folder such as a paper, codebase, or machineAccess.miraSourceRoot (for multi-file Mira self-fixes). Pass files relative to that folder. apply_agent_files writes back there under host permissions.':'',
         advisorAvailable()?'For unsettled architecture, call ask_advisor (Claude leads) to settle the minimal interface and non-goals. If native Claude quota is exhausted, it can fall back to agy-claude-discuss when available.':'',
         agentToolRoutes.some(r=>workerRoute(r.worker)==='pi-agent')?'Send multi-file coding, bug fixes, and tests to pi-agent (GPT). When briefing pi-agent, give exact paths, required behavior, and non-goals; validate at real trust, persistence, or security boundaries and skip speculative fallbacks, shims, and wrappers.':'',
         agentWorkers.has('agy-review')?'agy-review (Gemini) leads cross-vendor review and removal of defensive bloat when eligible under the review policy. Act only on 【阻断】 items, for at most two rounds. Use standard review strength for routine work.':'',

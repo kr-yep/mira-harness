@@ -12,6 +12,7 @@ test('the fixed core is short and carries the reply, honesty and data rules',()=
   assert.ok(text.includes('There is no shell or web search.'));
   assert.ok(text.includes('Do not ask the user to handle internal IDs.'));
   assert.ok(!text.includes('start_'),'no paragraph for an unregistered tool');
+  assert.ok(!text.includes('Self-maintenance:'),'no self-maintenance paragraph without machine tools');
 });
 test('a paragraph appears only when its tool is registered',()=>{
   const some=mainInstructions(['read_context','read_resources','checkpoint_work','start_agent','collect_agent']);
@@ -28,10 +29,14 @@ test('a paragraph appears only when its tool is registered',()=>{
   for(const text of ['Workspace: read_files, list_files','mira_memory reads the original','find_conversation_history and read the turn',
     'Label substantive work with a short topic','start_local sends a bounded coding question',
     'list_worker_results and read_worker_result recover','route_project moves it there'])assert.ok(all.includes(text),text);
+  const selfFix=mainInstructions(['read_path','search_paths','edit_path','run_command']);
+  assert.ok(selfFix.includes('Self-maintenance:'));
+  assert.ok(selfFix.includes('machineAccess.miraSourceRoot'));
+  assert.ok(selfFix.includes('search_paths/read_path'));
 });
 test('Main instructions name none of the removed tools or ceremony words',()=>{
   const all=mainInstructions(['read_files','mira_memory','find_work_history','find_conversation_history','set_conversation_topics','read_context',
-    'read_resources','start_local','list_worker_results','route_project']);
+    'read_resources','start_local','list_worker_results','route_project','read_path','search_paths','edit_path','run_command']);
   for(const name of ['finish_turn','prepare_next_phase','record_routing_decision','learn_from_worker','list_capabilities','read_capability',
     'receipt','provenance','admitted','grant','fingerprint','hash'])assert.ok(!all.toLowerCase().includes(name),name);
 });

@@ -4,7 +4,8 @@ import fs,{appendFileSync,existsSync,linkSync,mkdirSync,mkdtempSync,readFileSync
 import {syncBuiltinESMExports} from 'node:module';
 import {execFileSync} from 'node:child_process';
 import {tmpdir} from 'node:os';
-import {basename,join,parse,relative,sep} from 'node:path';
+import {basename,join,parse,relative,resolve,sep} from 'node:path';
+import {fileURLToPath} from 'node:url';
 import {randomBytes} from 'node:crypto';
 import {createModels,fauxProvider,fauxAssistantMessage,fauxToolCall,getCurrentSystemPrompt} from '@earendil-works/pi-ai';
 import {getCurrentTools} from '@earendil-works/pi-ai/utils/transcript';
@@ -534,9 +535,10 @@ test('openMain offers machine and existing workspace tools, executes git-tracked
       assert.ok(!names.includes('run_workspace_command'));
       assert.doesNotMatch(prompt,/There is no shell/);
       assert.match(prompt,/Machine access:/);
-      const {mode,readRoots}=contextIndex(prompt).machineAccess;
+      const {mode,readRoots,miraSourceRoot}=contextIndex(prompt).machineAccess;
       assert.equal(mode,'default');
       assert.deepEqual(readRoots,[dir]);
+      assert.equal(miraSourceRoot,undefined);
       return call('edit_path',{path:tracked,edits:[{find:'original',replace:'updated'}]});
     },
     c=>{
@@ -584,6 +586,28 @@ test('openMain offers machine and existing workspace tools, executes git-tracked
   assert.deepEqual(legacy.status().permissionAudit,[]);
   assert.match(mainInstructions(['run_command'],{childWebSearch:true}),/Main has no direct web search/);
   assert.doesNotMatch(mainInstructions(['run_command']),/receipt|provenance|admitted|grant|fingerprint|hash|There is no shell/i);
+});
+
+test('openMain exposes miraSourceRoot when permissions.readRoots covers the Mira repo',async t=>{
+  let main;
+  t.after(async()=>{await main?.close();});
+  const {state}=temp(t);
+  const expectedRoot=resolve(fileURLToPath(new URL('..',import.meta.url)));
+  const models=createModels(),faux=fauxProvider({api:'machine-source-root',tokensPerSecond:0});models.setProvider(faux.provider);
+  faux.setResponses([c=>{
+    const prompt=getCurrentSystemPrompt(c.messages);
+    const contextIndex=JSON.parse(prompt.match(/<context_index>\s*([\s\S]*?)\s*<\/context_index>/)[1]);
+    assert.equal(contextIndex.machineAccess.miraSourceRoot,expectedRoot);
+    assert.match(contextIndex.machineAccess.note,/miraSourceRoot/);
+    assert.match(prompt,/Self-maintenance:/);
+    return fauxAssistantMessage('ok');
+  }]);
+  main=await openMain({
+    directory:state,workId:'work-source-root',sources:[],models,authorize:async()=>({apiKey:'offline'}),
+    grant:{id:'main',provider:'faux',model:'faux-1',expiresAt:Date.now()+60000,maxCalls:4},
+    permissions:{readRoots:[expectedRoot]},
+  });
+  assert.equal((await main.run('one','Check source root')).message,'ok');
 });
 
 test('openMain command judge orders cloud vendors, stops on an unknown outcome, and masks local Main prompts',async t=>{
