@@ -49,6 +49,8 @@ export function verifyPrivateServe(p,status,serve,{requireOnline=true}={}){
   if(requireOnline&&(!online||selfDns!==dns))
     throw Error('Tailscale 尚未連線，或主機名稱與設定不符。');
   if(!requireOnline&&selfDns&&selfDns!==dns)throw Error('Tailscale 主機名稱與設定不符。');
+  if(!requireOnline&&status.BackendState!=='Running'&&(!serve||!Object.keys(serve).length))
+    return {privateServeConfigured:false,origin:p.externalOrigin,tailscaleOnline:false};
   const port=url.port||'443';
   const proxy=serve.Web?.[`${dns}:${port}`]?.Handlers?.['/']?.Proxy;
   if(serve.TCP?.[port]?.HTTPS!==true||proxy!==`http://127.0.0.1:${p.port}`)

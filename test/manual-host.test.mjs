@@ -52,6 +52,15 @@ test('offline private preflight still checks the device name, HTTPS proxy and Fu
   assert.throws(()=>verifyPrivateServe(p,status,{...serve,Web:{}},options),/代理設定不符/);
   assert.throws(()=>verifyPrivateServe(p,status,{...serve,AllowFunnel:{'host.example.ts.net:443':true}},options),/公開 Funnel/);
 });
+test('offline private preflight allows empty serve while Tailscale is in NoState after boot',()=>{
+  const noState={BackendState:'NoState',Self:{Online:false,DNSName:''}};
+  assert.deepEqual(
+    verifyPrivateServe(p,noState,{},{requireOnline:false}),
+    {privateServeConfigured:false,origin:p.externalOrigin,tailscaleOnline:false},
+  );
+  assert.throws(()=>verifyPrivateServe(p,noState,{},{requireOnline:true}),/Tailscale 尚未連線/);
+  assert.throws(()=>verifyPrivateServe(p,noState,{TCP:{443:{HTTPS:false}}},{requireOnline:false}),/HTTPS/);
+});
 test('same-origin power mismatch leaves live work and GPU services untouched',async()=>{
  const m=manager([{...remote,power:{mode:'service',state:'unavailable'}}]);
  await assert.rejects(switchHost({...p,qwenService:{}},true,m.run,()=>{},()=>{throw Error('must not change GPU');}),/沒有停止現有工作/);
