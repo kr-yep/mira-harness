@@ -40,8 +40,10 @@ export function namerEndpoint(configPath,profilePath){
   const read=path=>{try{return JSON.parse(readFileSync(path,'utf8'));}catch{return undefined;}};
   const candidates=[read(configPath)];
   if(profilePath){const local=read(profilePath)?.mainRoutes?.local?.config;if(local)candidates.push(read(local));}
-  const local=candidates.map(config=>config?.localMain).find(main=>main?.server?.apiKeyFile&&main.baseUrl);
-  return local?{baseUrl:local.baseUrl,model:local.server.servedModel??local.model,apiKeyFile:local.server.apiKeyFile}:undefined;
+  const local=candidates.map(config=>config?.localMain).find(main=>main?.baseUrl&&(main?.server?.apiKeyFile||main?.server?.kind==='openai-compatible'));
+  return local?{baseUrl:local.baseUrl,model:local.server?.servedModel??local.model,
+    ...(local.server?.apiKeyFile?{apiKeyFile:local.server.apiKeyFile}:{}),
+    ...(local.server?.kind==='openai-compatible'?{openaiCompatible:true}:{})}:undefined;
 }
 
 export function createWebAccess(path,workspaceRoot){

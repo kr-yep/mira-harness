@@ -10,7 +10,7 @@
 
 | | |
 |---|---|
-| **本機優先** | 主模型跑在你自己的電腦上，放在零外聯的 Docker loopback 代理後面（實測在 RTX 3090 上以 `llama.cpp` CUDA + DFlash2 跑 **Cyber-Frost-35B / Qwen4-35B-A3B** 達 130–162 tok/s，另亦支援 vLLM 跑 **Qwen3.8-27B**）。一般聊天與本機做得來的任務，資料不會離開電腦。 |
+| **本機優先** | 主模型跑在你自己的電腦上（RTX 3090 實測 Windows 原生 `llama.cpp b13171` + `ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF` `IQ3_S` 全上 40/40 層 GPU + `ngram-Q8_0` 放系統 RAM + `draft-mtp` 與 192K `q8_0` KV：64K 生成達 **172.5 tok/s**、19K 找針 **173.1 tok/s**、TS 生成 **98.8 tok/s**、兩輪工具總延遲 **1.46s**，最低剩餘顯存 `4,645 MiB`、實戰 5/5 全過；亦支援 vLLM、零外聯 Docker loopback 代理，以及 **Strata**、**LM Studio**、**Ollama** 等免金鑰 `openai-compatible` 本機回環端點）。一般聊天與本機做得來的任務，資料不會離開電腦。 |
 | **跨廠商把關** | 模型要寫入的檔案，先交給**另一家**的模型審查。討論模式讓多家的最強模型各自獨立回答，主模型看的是匿名答案，誰都帶不了風向。 |
 | **護欄** | 每個訂閱額度視窗都保留一部分給你（預設 20%，可調）。隱私模式在送出前把名字、信箱、電話、金鑰換成代號，回來後在本機還原。只寫工作區、不刪你的檔案、帳密不出門。 |
 | **可恢復** | 每次模型呼叫都寫入 SQLite 日誌。停下來的回合會從停下的地方接著做；結果不明的請求不會盲目重送，不會重複付費。 |
@@ -60,15 +60,39 @@ npm test
 在原始碼資料夾**外面**建立設定，指定主模型可以呼叫幾次、授權什麼時候到期：
 
 ```powershell
-# 本機模型，接 OpenAI 相容的本機端點（強烈建議模型容器不連外網）
-# 支援 Cyber-Frost-35B / Qwen4-35B-A3B（llama.cpp CUDA + DFlash2，reasoning: low|high|xhigh|none）
+# 本機模型，接本機回環端點（強烈建議模型行程或容器不連外網）
+# 支援 Qwen4-35B-A3B（local-main，例如 ISTA-DASLab IQ3_S + ngram-Q8_0 + draft-mtp，reasoning: low|high|xhigh|none）
 # 與 Qwen3.8-27B（vLLM / llama.cpp，reasoning: medium|xhigh|none）
-node --experimental-strip-types scripts/init-host.mjs --directory C:\mira-profile --provider local-openai --model Cyber-Frost-35B --thinking high `
-  --base-url http://127.0.0.1:18020/v1 --context-window 98304 --max-tokens 32768 --max-calls 500 --expires-at 2027-01-01T00:00:00Z
+node --experimental-strip-types scripts/init-host.mjs --directory C:\mira-profile --provider local-openai --model local-main --thinking high `
+  --base-url http://127.0.0.1:18020/v1 --context-window 196608 --max-tokens 32768 --max-calls 500 --expires-at 2027-01-01T00:00:00Z
 
 # 或透過已安裝並登入的 Pi CLI 用雲端主模型
 node --experimental-strip-types scripts/init-host.mjs --directory C:\mira-profile --provider openai-codex --model gpt-6.1-sol --thinking medium `
   --pi-cli <Pi 的 cli.js 路徑> --max-calls 200 --expires-at 2027-01-01T00:00:00Z
+```
+
+若使用 **Strata**（`Niko1221/Strata`）、**LM Studio** 或 **Ollama**（例如在 RTX 3070 等 8–16 GB 顯卡跑 Strata 專家包，或在 24 GB 卡跑 100B+ 超大模型），可改用外部 `openai-compatible` 回環端點——免 API 金鑰檔，也不依賴 `llama.cpp` 專屬的 `/apply-template` 與 `/tokenize`：
+
+```json
+// 主機設定中的 localMain 區段
+"localMain": {
+  "baseUrl": "http://127.0.0.1:8080/v1",
+  "model": "local-main",
+  "contextWindow": 131072,
+  "maxTokens": 32768,
+  "reasoning": "high",
+  "sampling": "qwen4-official-v1",
+  "streaming": true,
+  "server": {
+    "kind": "openai-compatible",
+    "servedModel": "qwen4-35b-a3b:balanced"
+  }
+}
+
+// 服務設定中的 localModelService 區段
+"localModelService": {
+  "backend": "external"
+}
 ```
 
 然後用 `npm run host -- start --config C:\mira-profile\host.json --access-file C:\mira-profile\access.json` 開啟網頁。

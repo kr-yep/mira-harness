@@ -539,3 +539,46 @@ test('Cyber-Frost-35B streaming mode parses SSE deltas, emits live events, and r
   assert.ok(seen.some(e=>e.kind==='delta'&&e.workId==='stream-work'&&e.channel==='text'&&e.text==='你好'));
   assert.ok(seen.some(e=>e.kind==='delta-done'&&e.workId==='stream-work'));
 });
+
+test('openai-compatible server (Strata / LM Studio / Ollama) works keyless on loopback, estimates tokens locally, and streams cleanly',async t=>{
+  let templateHits=0,tokenizeHits=0;
+  const f=await fixture(t,(req,res)=>{
+    if(req.url==='/apply-template'){templateHits++;res.writeHead(404).end();return;}
+    if(req.url==='/tokenize'){tokenizeHits++;res.writeHead(404).end();return;}
+    if(req.url==='/v1/chat/completions'||req.url==='/chat/completions'){
+      res.writeHead(200,{'content-type':'text/event-stream'});
+      res.write('data: '+JSON.stringify({id:'s2',model:'strata-canonical-pack-id',choices:[{index:0,delta:{role:'assistant',reasoning_content:'思考中 '},finish_reason:null}]})+'\n\n');
+      res.write('data: '+JSON.stringify({id:'s2',model:'strata-canonical-pack-id',choices:[{index:0,delta:{content:'Strata 接通'},finish_reason:'stop'}],usage:{prompt_tokens:22,completion_tokens:4,total_tokens:26}})+'\n\n');
+      res.end('data: [DONE]\n\n');
+      return;
+    }
+    res.writeHead(404).end();
+  },'high',{
+    model:'local-main',contextWindow:131072,maxTokens:32768,sampling:'qwen4-official-v1',streaming:true,
+    generation:{mode:'adaptive',minOutputTokens:16384},
+    server:{kind:'openai-compatible',servedModel:'qwen4-35b-a3b:balanced'}
+  });
+  const count=await f.connection.localContextCounter.count(context);
+  assert.ok(Number.isSafeInteger(count)&&count>0);
+  assert.equal(templateHits,0);
+  assert.equal(tokenizeHits,0);
+
+  const packet=localMainPacket({...f.connection.config},normalizeContext(context),{reasoning:'high'});
+  assert.equal(packet.model,'qwen4-35b-a3b:balanced');
+  assert.equal('chat_template_kwargs' in packet,false);
+  assert.equal('repeat_penalty' in packet,false);
+  assert.equal('repetition_penalty' in packet,false);
+  assert.equal('top_k' in packet,false);
+  assert.equal('min_p' in packet,false);
+
+  const message=await infer({...f,model:f.connection.models.getModel(LOCAL_MAIN_PROVIDER,'local-main')},context,{reasoning:'high'});
+  assert.equal(message.stopReason,'stop');
+  assert.deepEqual(message.content,[{type:'thinking',thinking:'思考中 '},{type:'text',text:'Strata 接通'}]);
+  assert.equal(f.packets.length,1);
+  assert.equal(f.packets[0].headers.authorization,undefined);
+
+  assert.throws(()=>localMainConnection({model:'local-main',contextWindow:131072,maxTokens:32768,reasoning:'high',sampling:'qwen4-official-v1',
+    baseUrl:'https://example.com/v1',server:{kind:'openai-compatible',servedModel:'qwen4-35b-a3b:balanced'}}),/local-main-literal-loopback-required/);
+  assert.throws(()=>localMainConnection({...base,baseUrl:'http://127.0.0.1:18020/v1',
+    server:{kind:'vllm',servedModel:'qwen3.8-27b'}}),/invalid-local-server/);
+});

@@ -43,12 +43,18 @@ export type LocalMainConfig = Readonly<{baseUrl:string;model:LocalMainModel;cont
   streaming?:boolean;
   /** Optional multimodal vision support (requires llama-server --mmproj). */
   vision?:boolean}>;
-type LocalServer=Readonly<{kind:'vllm'|'llama-cpp';servedModel:string;apiKeyFile:string}>;
+type LocalServer=Readonly<{kind:'vllm'|'llama-cpp'|'openai-compatible';servedModel:string;apiKeyFile?:string}>;
 const isVllm=(config:LocalMainConfig)=>config.server?.kind==='vllm';
+const isGenericOpenAI=(config:LocalMainConfig)=>config.server?.kind==='openai-compatible';
 function validLocalServer(server:unknown):server is LocalServer {
   if(!server||typeof server!=='object'||Array.isArray(server))return false;
-  const s=server as Record<string,unknown>;
-  return Object.keys(s).sort().join()==='apiKeyFile,kind,servedModel'&&(s.kind==='vllm'||s.kind==='llama-cpp')&&
+  const s=server as Record<string,unknown>,keys=Object.keys(s).sort().join();
+  if(s.kind==='openai-compatible'){
+    if(keys!=='kind,servedModel'&&keys!=='apiKeyFile,kind,servedModel')return false;
+    return typeof s.servedModel==='string'&&/^[A-Za-z0-9._:/-]{1,120}$/.test(s.servedModel)&&
+      (s.apiKeyFile===undefined||(typeof s.apiKeyFile==='string'&&/^(?:[A-Za-z]:[\\/]|\/)/.test(s.apiKeyFile)));
+  }
+  return keys==='apiKeyFile,kind,servedModel'&&(s.kind==='vllm'||s.kind==='llama-cpp')&&
     typeof s.servedModel==='string'&&/^[A-Za-z0-9._-]{1,100}$/.test(s.servedModel)&&
     typeof s.apiKeyFile==='string'&&/^(?:[A-Za-z]:[\\/]|\/)/.test(s.apiKeyFile);
 }
@@ -88,7 +94,7 @@ export function validateLocalMainConfig(config:LocalMainConfig):LocalMainConfig 
     ...(config.requestTimeoutMs!==undefined?{requestTimeoutMs:config.requestTimeoutMs}:{}),
     ...(config.generation?{generation:Object.freeze({mode:'adaptive' as const,minOutputTokens:config.generation.minOutputTokens})}:{}),
     ...(thinkingBudget?{thinkingBudget}:{}),...(config.thinkingHistory?{thinkingHistory:config.thinkingHistory}:{}),
-    ...(config.server?{server:Object.freeze({kind:config.server.kind,servedModel:config.server.servedModel,apiKeyFile:config.server.apiKeyFile})}:{}),
+    ...(config.server?{server:Object.freeze({kind:config.server.kind,servedModel:config.server.servedModel,...(config.server.apiKeyFile!==undefined?{apiKeyFile:config.server.apiKeyFile}:{})})}:{}),
     ...(config.streaming?{streaming:true}:{}),...(config.vision?{vision:true}:{})});
 }
 
@@ -105,8 +111,10 @@ export function localMainGenerationAllocation(input:LocalMainConfig,inputTokens:
 // repeat_penalty through its OAI endpoint (not repetition_penalty).
 // Opt in on a new connection profile; omission retains legacy request bytes.
 // vLLM names the same control repetition_penalty.
-const forServer=(config:LocalMainConfig,{repeat_penalty,...sampling}:typeof officialThinking|typeof officialInstruct|typeof qwen4Instruct)=>
-  ({...sampling,...(isVllm(config)?{repetition_penalty:repeat_penalty}:{repeat_penalty})});
+const forServer=(config:LocalMainConfig,{repeat_penalty,top_k,min_p,...sampling}:typeof officialThinking|typeof officialInstruct|typeof qwen4Instruct)=>
+  isGenericOpenAI(config)
+    ?{temperature:sampling.temperature,top_p:sampling.top_p,presence_penalty:sampling.presence_penalty}
+    :{...sampling,top_k,min_p,...(isVllm(config)?{repetition_penalty:repeat_penalty}:{repeat_penalty})};
 const officialThinking=Object.freeze({temperature:1,top_p:0.95,top_k:20,min_p:0,presence_penalty:0,repeat_penalty:1});
 const officialInstruct=Object.freeze({temperature:0.7,top_p:0.80,top_k:20,min_p:0,presence_penalty:1.5,repeat_penalty:1});
 const qwen4Instruct=Object.freeze({temperature:0.7,top_p:0.80,top_k:20,min_p:0,presence_penalty:0,repeat_penalty:1});
@@ -178,10 +186,10 @@ export function localMainPacket(config:LocalMainConfig, context:TranscriptContex
   const maxTokens=options.maxTokens??config.maxTokens;
   return {model:config.server?.servedModel??config.model,messages,max_tokens:maxTokens,stream:false,
     // llama.cpp server accepts reasoning_budget_tokens on the OAI route; vLLM accepts thinking_token_budget.
-    ...(config.thinkingBudget?{[isVllm(config)?'thinking_token_budget':'reasoning_budget_tokens']:localThinkingSelection(config.thinkingBudget,maxTokens).reasoningBudgetTokens}:{}),
+    ...(!isGenericOpenAI(config)&&config.thinkingBudget?{[isVllm(config)?'thinking_token_budget':'reasoning_budget_tokens']:localThinkingSelection(config.thinkingBudget,maxTokens).reasoningBudgetTokens}:{}),
     ...(config.sampling==='qwen3.8-official-v1'?forServer(config,config.reasoning!=='none'?officialThinking:officialInstruct):
       config.sampling==='qwen4-official-v1'?forServer(config,config.reasoning!=='none'?officialThinking:qwen4Instruct):{}),
-    chat_template_kwargs:{enable_thinking:config.reasoning!=='none',preserve_thinking:config.reasoning!=='none'},
+    ...(!isGenericOpenAI(config)?{chat_template_kwargs:{enable_thinking:config.reasoning!=='none',preserve_thinking:config.reasoning!=='none'}}:{}),
     ...(config.reasoning!=='none'?{reasoning_effort:config.reasoning}:{}),...(tools.length?{tools}:{}),
     ...(options.toolChoice?{tool_choice:options.toolChoice}:{})};
 }
@@ -204,7 +212,9 @@ function usageReceipt(value:unknown):Usage {
 }
 function completion(config:LocalMainConfig, value:unknown):AssistantMessage {
   const r=record(value);
-  if(r.model!==(config.server?.servedModel??config.model) || !Array.isArray(r.choices)||r.choices.length!==1)throw Error('local-main-response-model-or-choice-mismatch');
+  const expectedModel=config.server?.servedModel??config.model;
+  const modelOk=isGenericOpenAI(config)?typeof r.model==='string'&&r.model.trim().length>0:r.model===expectedModel;
+  if(!modelOk || !Array.isArray(r.choices)||r.choices.length!==1)throw Error('local-main-response-model-or-choice-mismatch');
   const choice=record(r.choices[0]);const reply=record(choice.message);
   const message=config.server?{...reply,reasoning_content:reply.reasoning??reply.reasoning_content}:reply;
   if(message.role!=='assistant'||!['stop','length','tool_calls'].includes(String(choice.finish_reason)) ||
@@ -260,7 +270,7 @@ function postRequestOnce(config:LocalMainConfig,body:unknown,options:SimpleStrea
   return new Promise((resolve,reject)=>{
     let connected=false;
     const encoded=JSON.stringify(body),url=new URL(config.baseUrl);url.pathname=path;
-    const authorization=config.server?{authorization:'Bearer '+readLocalApiKey(config.server.apiKeyFile)}:{};
+    const authorization=config.server?.apiKeyFile?{authorization:'Bearer '+readLocalApiKey(config.server.apiKeyFile)}:{};
     // Opt-in only: retain legacy idle deadlines/identity when absent. A trickling response
     // cannot reset this total elapsed bound; a caller may select a shorter bound.
     const timeoutMs=config.requestTimeoutMs===undefined?options.timeoutMs??(config.reasoning!=='none'?600000:120000):
@@ -378,10 +388,33 @@ const readStreamResponse:PostResponseHandler=(res,req,resolve,reject,failed)=>{
  * Reasoning profile/template controls are pinned; actual GGUF/server compatibility requires the host pilot.
  * Error events carry SDK's zero placeholder, explicitly unconfirmed, never a successful usage receipt.
  */
+function estimatePacketTokens(packet:ReturnType<typeof localMainPacket>):number {
+  let cjk=0,other=0,images=0;
+  const tally=(value:unknown)=>{
+    if(typeof value!=='string'||!value)return;
+    const wide=value.match(/[\u2E80-\u9FFF\uF900-\uFAFF\uFF00-\uFFEF]/g)?.length??0;
+    cjk+=wide;other+=value.length-wide;
+  };
+  for(const m of packet.messages as Array<Record<string,unknown>>){
+    if(typeof m.content==='string')tally(m.content);
+    else if(Array.isArray(m.content)){
+      for(const part of m.content as Array<Record<string,unknown>>){
+        if(part?.type==='image_url')images++;
+        else tally(part?.text);
+      }
+    }
+    if(typeof m.reasoning_content==='string')tally(m.reasoning_content);
+    if(typeof m.reasoning==='string')tally(m.reasoning);
+    if(m.tool_calls!==undefined)tally(JSON.stringify(m.tool_calls));
+  }
+  if(packet.tools)tally(JSON.stringify(packet.tools));
+  return Math.max(1,Math.ceil(16+packet.messages.length*8+cjk*1.5+other*0.32+images*512));
+}
 export function localMainConnection(input:LocalMainConfig) {
   const config=validateLocalMainConfig(input);
   const configIdentity=createHash('sha256').update(JSON.stringify(config)).digest('hex');
   const countPacket=async(packet:ReturnType<typeof localMainPacket>)=>{
+    if(isGenericOpenAI(config))return estimatePacketTokens(packet);
     if(isVllm(config)){
       // vLLM applies the chat template itself; the packet's own tools and kwargs are what it counts.
       const counted=record(await post(config,{model:packet.model,messages:packet.messages,...(packet.tools?{tools:packet.tools}:{}),
@@ -441,8 +474,8 @@ export function localMainConnection(input:LocalMainConfig) {
           throw Error('local-main-generation-selection-mismatch');
         if(packet.max_tokens!==selection.selectedOutputTokens){
           packet=localMainPacket(config,context,{...options,maxTokens:selection.selectedOutputTokens});
-          // llama.cpp renders the derived thinking budget into its template; the vLLM count body cannot change here.
-          if(!isVllm(config)&&await countPacket(packet)!==inputTokens)throw Error('local-main-template-count-mismatch');
+          // llama.cpp renders the derived thinking budget into its template; the vLLM/generic OpenAI count body cannot change here.
+          if(!isVllm(config)&&!isGenericOpenAI(config)&&await countPacket(packet)!==inputTokens)throw Error('local-main-template-count-mismatch');
         }
       }
       // The counted packet is final: a provider-request hook may observe it but never replace it.

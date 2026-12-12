@@ -79,7 +79,7 @@ test('over-cap fails before reservation and inference; unknown response remains 
  const blocked=await fixture(t,{tokens:80897});await blocked.open();assert.equal((await blocked.main.run('over','Complete evidence')).state,'blocked');
  assert.equal(blocked.main.status().calls.length,0);assert.equal(blocked.packets.filter(p=>p.url==='/v1/chat/completions').length,0);
  const unknown=await fixture(t,{handler:(_p,res)=>send(res,{model:profile.model,choices:[]})});await unknown.open();
- assert.equal((await unknown.main.run('unknown','Keep unknown')).state,'blocked');assert.equal(unknown.main.status().calls[0].state,'unconfirmed');
+ assert.equal((await unknown.main.run('unknown','Keep unknown')).state,'blocked');assert.equal(unknown.main.status().calls[0].state,'reconciled-sent-unknown');
  const before=unknown.packets.length;await unknown.close();await unknown.open();await unknown.main.run('unknown','Keep unknown');assert.equal(unknown.packets.length,before);
 });
 test('direct adapter chooses only available output; caller override and adaptive worker are rejected',async t=>{

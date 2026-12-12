@@ -31,7 +31,7 @@ export function localWorkerTransport(connection:LocalWorkerConnection){
         messageCount:packet.messages.length,roles:packet.messages.reduce<Record<string,number>>((roles,m)=>{
           roles[m.role]=(roles[m.role]??0)+1;return roles;},{}),historyMessageCount:input.previous?.history?.length??0,
         thinkingMessageCount:packet.messages.filter(m=>('reasoning_content' in m&&!!m.reasoning_content)||('reasoning' in m&&!!m.reasoning)).length,
-        preserveThinking:packet.chat_template_kwargs.preserve_thinking};
+        preserveThinking:packet.chat_template_kwargs?.preserve_thinking??(config.reasoning!=='none')};
       const capacity=await checkLocalContextCapacity(localContextCounter,context);requestContext.inputTokens=capacity.inputTokens!;
       const auth=await authorize(signal);signal.throwIfAborted();
       sent=true;

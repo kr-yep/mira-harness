@@ -29,16 +29,16 @@ export function parseLabel(text:string):ConversationLabel|null{
 
 const excerpt=(text:string,max:number)=>{const chars=[...text.trim()];return chars.length>max?chars.slice(0,max).join('')+'…':chars.join('');};
 
-export function localConversationNamer({baseUrl,model,apiKeyFile,timeoutMs=60_000,fetch=globalThis.fetch}:
-  {baseUrl:string;model:string;apiKeyFile:string;timeoutMs?:number;fetch?:typeof globalThis.fetch}):ConversationNamer{
+export function localConversationNamer({baseUrl,model,apiKeyFile,openaiCompatible=false,timeoutMs=60_000,fetch=globalThis.fetch}:
+  {baseUrl:string;model:string;apiKeyFile?:string;openaiCompatible?:boolean;timeoutMs?:number;fetch?:typeof globalThis.fetch}):ConversationNamer{
   if(!/^http:\/\/(?:127\.0\.0\.1|localhost|\[::1\]):\d+\/v1$/.test(baseUrl))throw Error('conversation-namer-must-be-local');
   return async ({first,reply})=>{
-    const key=readLocalApiKey(apiKeyFile);
-    if(!key)throw Error('conversation-namer-key-missing');
+    const key=apiKeyFile?readLocalApiKey(apiKeyFile):undefined;
+    if(apiKeyFile&&!key)throw Error('conversation-namer-key-missing');
     const response=await fetch(baseUrl+'/chat/completions',{method:'POST',signal:AbortSignal.timeout(timeoutMs),
-      headers:{'content-type':'application/json',authorization:'Bearer '+key},
+      headers:{'content-type':'application/json',...(key?{authorization:'Bearer '+key}:{})},
       body:JSON.stringify({model,max_tokens:200,temperature:0.3,stream:false,
-        chat_template_kwargs:{enable_thinking:false},
+        ...(openaiCompatible?{}:{chat_template_kwargs:{enable_thinking:false}}),
         messages:[{role:'system',content:PROMPT},
           {role:'user',content:'使用者第一句：\n'+excerpt(first,800)+'\n\nMira 的回覆開頭：\n'+excerpt(reply,600)}]})});
     if(!response.ok)throw Error('conversation-namer-unavailable:'+response.status);

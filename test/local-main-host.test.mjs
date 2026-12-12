@@ -45,7 +45,7 @@ test('local transport runs through durable Main admission, receipts and replay f
 test('missing local usage stays unknown and reopening cannot send the same input again',async t=>{
   const f=await setup(t,(_req,res)=>finish(res,null));
   assert.equal((await f.main.run('unknown','請回答')).state,'blocked');
-  assert.equal(f.main.status().calls[0].state,'unconfirmed');assert.equal(f.packets.length,1);
+  assert.equal(f.main.status().calls[0].state,'reconciled-sent-unknown');assert.equal(f.packets.length,1);
   await f.reopen();assert.equal((await f.main.run('unknown','請回答')).state,'blocked');assert.equal(f.packets.length,1);
 });
 test('in-flight local abort is preserved without retry after reopen',async t=>{
@@ -53,7 +53,7 @@ test('in-flight local abort is preserved without retry after reopen',async t=>{
   const f=await setup(t,()=>sent());const controller=new AbortController();
   const running=f.main.run('abort','請回答',controller.signal);
   await Promise.race([received,new Promise((_,reject)=>{const timer=setTimeout(()=>{controller.abort();reject(Error('local-packet-not-sent'));},3000);timer.unref();})]);controller.abort();
-  assert.equal((await running).state,'blocked');assert.equal(f.main.status().calls[0].state,'unconfirmed');
+  assert.equal((await running).state,'blocked');assert.equal(f.main.status().calls[0].state,'reconciled-sent-unknown');
   await f.reopen();assert.equal((await f.main.run('abort','請回答')).state,'blocked');assert.equal(f.packets.length,1);
 });
 

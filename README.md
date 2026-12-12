@@ -10,7 +10,7 @@
 
 | | |
 |---|---|
-| **Local first** | The main model runs on your machine behind a zero-egress Docker loopback proxy (tested with **Cyber-Frost-35B / Qwen4-35B-A3B** on `llama.cpp` CUDA + DFlash2 at 130–162 tok/s on an RTX 3090, and **Qwen3.8-27B** on vLLM). Ordinary chat and local-capable tasks never leave the computer. |
+| **Local first** | The main model runs on your machine (tested on an RTX 3090 with Windows-native `llama.cpp b13171` + `ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF` `IQ3_S` on 40/40 GPU + `ngram-Q8_0` in RAM + `draft-mtp` and 192K `q8_0` KV at **172.5 tok/s** 64K decode / **173.1 tok/s** 19K / **98.8 tok/s** TS / **1.46s** 2-turn tool latency, `4,645 MiB` min free VRAM, 5/5 quality; also supports vLLM, zero-egress Docker loopback proxies, and keyless `openai-compatible` loopback engines such as **Strata**, **LM Studio**, and **Ollama**). Ordinary chat and local-capable tasks never leave the computer. |
 | **Cross-vendor checks** | A file a model wants to write is reviewed by a model from *another* vendor first. Discussion mode lets top models from multiple vendors answer independently; the main model sees anonymous answers, so no seat can steer the others. |
 | **Guard rails** | A configurable share of every subscription quota window is kept for you (default 20%). Privacy mode masks names, emails, phone numbers and keys before anything leaves the machine and restores them locally. Writes stay inside the workspace, user files are never deleted, and credentials never leave the machine. |
 | **Recoverable** | Every model call is journalled in SQLite. A stopped turn resumes where it stopped; a request whose outcome is unknown is never resent blindly, so nothing is paid for twice. |
@@ -60,15 +60,39 @@ npm test
 Create a profile **outside** the checkout, choosing how many main-model calls it may make and when the grant expires:
 
 ```powershell
-# Local model behind an OpenAI-compatible loopback endpoint (no internet egress for the model container is recommended)
-# Supports Cyber-Frost-35B / Qwen4-35B-A3B (llama.cpp CUDA + DFlash2, reasoning: low|high|xhigh|none)
+# Local model behind a loopback endpoint (no internet egress for the model process/container is recommended)
+# Supports Qwen4-35B-A3B (local-main, e.g. ISTA-DASLab IQ3_S + ngram-Q8_0 + draft-mtp, reasoning: low|high|xhigh|none)
 # and Qwen3.8-27B (vLLM / llama.cpp, reasoning: medium|xhigh|none)
-node --experimental-strip-types scripts/init-host.mjs --directory C:\mira-profile --provider local-openai --model Cyber-Frost-35B --thinking high `
-  --base-url http://127.0.0.1:18020/v1 --context-window 98304 --max-tokens 32768 --max-calls 500 --expires-at 2027-01-01T00:00:00Z
+node --experimental-strip-types scripts/init-host.mjs --directory C:\mira-profile --provider local-openai --model local-main --thinking high `
+  --base-url http://127.0.0.1:18020/v1 --context-window 196608 --max-tokens 32768 --max-calls 500 --expires-at 2027-01-01T00:00:00Z
 
 # Or a cloud main model through an installed and signed-in Pi CLI
 node --experimental-strip-types scripts/init-host.mjs --directory C:\mira-profile --provider openai-codex --model gpt-6.1-sol --thinking medium `
   --pi-cli <path to Pi's cli.js> --max-calls 200 --expires-at 2027-01-01T00:00:00Z
+```
+
+To use **Strata** (`Niko1221/Strata`), **LM Studio**, or **Ollama** instead of managed `llama.cpp` (useful for 8–16 GB GPUs such as an RTX 3070 running Strata packs, or 100B+ models on 24 GB GPUs), configure an external `openai-compatible` loopback endpoint — it runs keyless on loopback without `llama.cpp`-only `/apply-template` or `/tokenize`:
+
+```json
+// localMain in host config
+"localMain": {
+  "baseUrl": "http://127.0.0.1:8080/v1",
+  "model": "local-main",
+  "contextWindow": 131072,
+  "maxTokens": 32768,
+  "reasoning": "high",
+  "sampling": "qwen4-official-v1",
+  "streaming": true,
+  "server": {
+    "kind": "openai-compatible",
+    "servedModel": "qwen4-35b-a3b:balanced"
+  }
+}
+
+// localModelService in service config
+"localModelService": {
+  "backend": "external"
+}
 ```
 
 Then start the web UI with `npm run host -- start --config C:\mira-profile\host.json --access-file C:\mira-profile\access.json`.

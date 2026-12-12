@@ -228,3 +228,26 @@ test('windows-llama prewarms a real PLE file before launch',async t=>{
   assert.equal(readFileSync(pleFile,'utf8'),contents);
   rmSync(pleFile);
 });
+
+test('external backend supports keyless openai-compatible server (Strata / Ollama / LM Studio)',async t=>{
+  const f=windowsFixture(t);
+  const server=createServer((req,res)=>{
+    if(req.url==='/v1/models'){
+      res.writeHead(200,{'Content-Type':'application/json'});
+      res.end(JSON.stringify({data:[{id:'qwen4-35b-a3b:balanced'}]}));
+      return;
+    }
+    res.writeHead(404).end();
+  });
+  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+  t.after(()=>server.close());
+  const port=server.address().port;
+  writeFileSync(f.config,JSON.stringify({
+    grant:{provider:'local-openai',model:'local-main'},
+    localMain:{baseUrl:`http://127.0.0.1:${port}/v1`,server:{kind:'openai-compatible',servedModel:'qwen4-35b-a3b:balanced'}},
+  }));
+  const profile={config:f.config,localModelService:{backend:'external'}};
+  assert.equal(readLoopbackLocalModelConfig(profile,{requireApiKeyFile:false}).kind,'openai-compatible');
+  assert.deepEqual(await manageLocalModelService('status',profile),{state:'running',backend:'external'});
+  assert.deepEqual(await manageLocalModelService('start',profile),{state:'ready',reused:true,backend:'external'});
+});

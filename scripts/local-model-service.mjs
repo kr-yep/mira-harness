@@ -43,17 +43,18 @@ export function readLoopbackLocalModelConfig(p,{requireApiKeyFile=true}={}){
   const port=Number(url.port);
   if(url.protocol!=='http:'||url.hostname!=='127.0.0.1'||!Number.isInteger(port)||port<1||port>65535||path!=='/v1')
     throw Error('unexpected-local-model');
-  if(typeof c.server?.servedModel!=='string'||!/^[a-z0-9][a-z0-9._-]{0,100}$/i.test(c.server.servedModel))
+  if(typeof c.server?.servedModel!=='string'||!/^[a-z0-9][a-z0-9._:/-]{0,120}$/i.test(c.server.servedModel))
     throw Error('unexpected-local-model');
+  const kind=typeof c.server?.kind==='string'?c.server.kind:null;
   const keyFile=c.server?.apiKeyFile;
   if(keyFile===undefined){
     if(requireApiKeyFile)throw Error('unexpected-local-model');
-    return {baseUrl:`http://127.0.0.1:${port}/v1`,host:'127.0.0.1',port,servedModel:c.server.servedModel,apiKeyFile:null,apiKey:null};
+    return {baseUrl:`http://127.0.0.1:${port}/v1`,host:'127.0.0.1',port,servedModel:c.server.servedModel,kind,apiKeyFile:null,apiKey:null};
   }
   if(typeof keyFile!=='string'||!isAbsolute(keyFile))throw Error('unexpected-local-model');
   const apiKey=readFileSync(keyFile,'utf8').trim();
   if(!apiKey)throw Error('empty-local-model-key');
-  return {baseUrl:`http://127.0.0.1:${port}/v1`,host:'127.0.0.1',port,servedModel:c.server.servedModel,apiKeyFile:keyFile,apiKey};
+  return {baseUrl:`http://127.0.0.1:${port}/v1`,host:'127.0.0.1',port,servedModel:c.server.servedModel,kind,apiKeyFile:keyFile,apiKey};
 }
 
 export async function localModelReady(p,{requireApiKeyFile=false}={}){
@@ -63,7 +64,10 @@ export async function localModelReady(p,{requireApiKeyFile=false}={}){
   const headers=c.apiKey?{Authorization:'Bearer '+c.apiKey}:{};
   const r=await fetch(c.baseUrl+'/models',{headers,redirect:'error',signal:AbortSignal.timeout(5000)});
   if(r.status===401||r.status===403)throw Object.assign(Error('本機模型驗證失敗，請核對主機 API 金鑰檔。'),{permanent:true});
-  if(!r.ok||!(await r.json()).data?.some(m=>m.id===c.servedModel))throw Error('local-model-not-ready');
+  if(!r.ok)throw Error('local-model-not-ready');
+  const list=(await r.json()).data;
+  if(!Array.isArray(list)||(!list.some(m=>m.id===c.servedModel)&&!(c.kind==='openai-compatible'&&list.length>0)))
+    throw Error('local-model-not-ready');
 }
 
 export function validateWindowsLlamaArgs(args){
