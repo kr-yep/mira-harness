@@ -38,6 +38,18 @@ test('a paragraph appears only when its tool is registered',()=>{
   assert.match(selfFix,/Read the review before reporting completion/);
   assert.match(some,/targetDir with start_agent, always pass the relevant relative file paths in files/);
 });
+test('Git coding separates local implementation from planning, verification and acceptance',()=>{
+  const text=mainInstructions(['edit_path','run_command','read_resources','start_agent']);
+  assert.match(text,/Edit and test small 1–2 file changes locally/);
+  assert.match(text,/complex, 3\+ file or unsettled work, ask Claude via start_agent with targetDir and relevant files to write PLAN\.md/);
+  assert.match(text,/Gemini to critique the plan by path or brief summary\. Claude revises blockers until Gemini says PASS/);
+  assert.match(text,/Once the plan passes, send larger edits to an explicitly configured OpenRouter coding worker available in read_resources, otherwise edit locally/);
+  assert.match(text,/Escalate to subscription coding workers only if blocked or after two failed edits\/checks/);
+  assert.match(text,/Send the diff and test results via .* configured OpenAI\/GPT route .* verify correctness against PLAN\.md/);
+  assert.match(text,/After GPT passes, ask Gemini for final diff and anti-bloat acceptance on planned work, and on small edits when needed/);
+  assert.match(text,/For each Gemini stage, request 【阻斷】\/【建議】 and PASS\/REVISE, with unlimited items and at most two rounds/);
+  assert.match(text,/Fix code blockers and repeat checks and GPT verification before Gemini re-review\. Require PASS before reporting ready\. Take unresolved blockers after round two to the owner/);
+});
 test('Main instructions name none of the removed tools or ceremony words',()=>{
   const all=mainInstructions(['read_files','mira_memory','find_work_history','find_conversation_history','set_conversation_topics','read_context',
     'read_resources','start_local','list_worker_results','route_project','read_path','search_paths','edit_path','run_command']);

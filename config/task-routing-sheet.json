@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
-  "updatedAt": "2026-12-09",
-  "note": "Loose-leaf task routing sheet: swap models or route preferences here without editing workflow docs. Role split: ask_advisor (Claude-first) settles unsettled architecture/non-goals; pi-agent (GPT) executes multi-file/boundary-heavy implementation without speculative defensive bloat; Gemini (agy-review) leads cross-vendor review to catch defects and trim bloat. OpenRouter is used only when explicitly configured; never automatic paid fallback.",
+  "updatedAt": "2026-12-13",
+  "note": "Claude writes PLAN.md. Gemini critiques the plan and final diff, with unlimited items and at most two rounds per stage. Mira implements small edits locally. Use a configured OpenRouter worker for larger edits when available, otherwise use Mira locally. GPT verifies the diff and test results against the plan. OpenRouter requires explicit configuration and is never an automatic paid fallback.",
   "ecoPolicy": {
     "conserveBandPercent": 20,
     "rule": "When a subscription vendor enters 'conserve' (remaining within reserve+20%), prefer abundant routes or local/configured-eco routes for routine work and save the conserving vendor for high-stakes review or hard tasks."
@@ -25,7 +25,7 @@
     },
     {
       "id": "single-file-edit",
-      "label": "單檔小修與筆記更新",
+      "label": "小修（1–2 檔）",
       "primary": "local",
       "ecoFallback": "local",
       "escalation": "pi-agent",
@@ -49,10 +49,10 @@
     },
     {
       "id": "multi-file-code",
-      "label": "跨檔寫程式、除錯、跑測試（架構未定先 ask_advisor 拍板；派 pi-agent 須明列非目標且禁疊甲）",
-      "primary": "pi-agent",
-      "ecoFallback": "agy",
-      "escalation": "claude-agent",
+      "label": "Claude 規劃 ↔ Gemini 審計畫（最多 2 輪）→ Mira 本機或已設定的 OpenRouter 實作 → GPT 驗證 → Gemini 驗收（最多 2 輪）",
+      "primary": "local",
+      "ecoFallback": "openrouter",
+      "escalation": "pi-agent",
       "review": "cross-vendor-standard"
     },
     {

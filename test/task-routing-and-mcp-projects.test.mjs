@@ -10,7 +10,7 @@ import { MainJournal } from '../src/runtime/main/main-journal.ts';
 import { WorkspaceFiles } from '../src/runtime/artifacts/workspace-files.ts';
 import { LocalMcpClient } from '../src/runtime/mcp/mcp-client.ts';
 
-test('TaskPreferenceTracker promotes after 2 consecutive identical choices and resolves eco-tier shifts', () => {
+test('TaskPreferenceTracker promotes after 2 consecutive identical choices and keeps learned routes', () => {
   const sheet = loadTaskRoutingSheet();
   assert.ok(sheet.tasks.length >= 5);
 
@@ -41,21 +41,49 @@ test('TaskPreferenceTracker promotes after 2 consecutive identical choices and r
   assert.equal(quotaEcoTier(reserveDecision(mkSnap(65), 'openai', 80), 80), 'conserve');
   assert.equal(quotaEcoTier(reserveDecision(mkSnap(82), 'openai', 80), 80), 'reserved');
 
-  // When pi-agent is conserving and agy is abundant, multi-file-code shifts to ecoFallback (agy)
-  // while creative-writing keeps the owner's learned preference (openrouter)
   const view = resolveTaskRoutingView(sheet, tracker.snapshot(), {
-    local: 'abundant',
-    'pi-agent': 'conserve',
-    agy: 'abundant',
+    agy: 'conserve',
     openrouter: 'abundant',
   });
-  const codeTask = view.find(t => t.id === 'multi-file-code');
-  assert.equal(codeTask?.recommended, 'agy');
-  assert.equal(codeTask?.source, 'eco-conserve-shift');
-
   const writeTask = view.find(t => t.id === 'creative-writing');
   assert.equal(writeTask?.recommended, 'openrouter');
   assert.equal(writeTask?.source, 'learned-preference');
+});
+
+test('eco conserve shifts an unlearned subscription task to an abundant non-paid fallback', () => {
+  const sheet = loadTaskRoutingSheet();
+  // The shipped creative-writing fallback is paid. Exercise the shift with a subscription fallback.
+  const tasks = sheet.tasks.map(task => task.id === 'creative-writing' ? { ...task, ecoFallback: 'claude-agent' } : task);
+  const view = resolveTaskRoutingView({ ...sheet, tasks }, { learned: {}, lastManual: {} }, {
+    agy: 'conserve',
+    'claude-agent': 'abundant',
+  });
+  const writeTask = view.find(t => t.id === 'creative-writing');
+  assert.equal(writeTask?.recommended, 'claude-agent');
+  assert.equal(writeTask?.source, 'eco-conserve-shift');
+  assert.equal(writeTask?.defaultPrimary, 'agy');
+});
+
+test('multi-file code recommends local and never shifts automatically to paid OpenRouter', () => {
+  const sheet = loadTaskRoutingSheet();
+  assert.equal(sheet.updatedAt, '2026-12-13');
+  const task = sheet.tasks.find(t => t.id === 'multi-file-code');
+  assert.ok(task);
+  const { primary, ecoFallback, escalation, review } = task;
+  assert.deepEqual({ primary, ecoFallback, escalation, review }, {
+    primary: 'local',
+    ecoFallback: 'openrouter',
+    escalation: 'pi-agent',
+    review: 'cross-vendor-standard',
+  });
+
+  const view = resolveTaskRoutingView(sheet, { learned: {}, lastManual: {} }, {
+    local: 'conserve',
+    openrouter: 'abundant',
+  });
+  const codeTask = view.find(t => t.id === 'multi-file-code');
+  assert.equal(codeTask?.recommended, 'local');
+  assert.equal(codeTask?.source, 'sheet-default');
 });
 
 test('WorkspaceFiles emits Two-Strike escalationRecommended after 2 consecutive check failures and resets on success', async () => {
