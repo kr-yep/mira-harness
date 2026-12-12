@@ -211,7 +211,7 @@ test('each recovery inference receives current coverage, archived reads remain r
   // Optional relevant proposal retrieval remains available, but is not required for coverage.
   return call('read_work_turn',{source,kind:'assistant',length:4000});});
  step((c,p)=>{assert.equal(result(c).recovery.unreadSources,0);assert.equal(p.nextAction,'checkpoint_work');assert.equal(p.ready,false);
-  return call('read_work_turn',{source,offset:0,length:4000});});
+  return call('read_work_turn',{source,offset:0,length:2000});});
  step((c,p)=>{assert.equal(result(c).recovery.nextAction,'checkpoint_work');assert.equal(p.unreadSources,0);assert.equal(p.ready,false);
   return call('edit_files',{edits:[{path:'code.txt',find:'original',replace:'premature'}]});});
  step((c,p)=>{assert.match(JSON.stringify(c.messages.at(-1)),/history-recovery-required/);assert.equal(p.ready,false);

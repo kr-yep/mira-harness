@@ -1,6 +1,7 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { isAbsolute } from 'node:path';
-import { classifyAgyFailure, type AgyInput, type AgyResult, type SpawnAgy } from './agy-process.ts';
+import { agyDiagnosticFailure, classifyAgyFailure, isAgyModelSelectionFailure, isZeroTurnAgyFailure,
+  type AgyInput, type AgyResult, type SpawnAgy } from './agy-process.ts';
 import {OwnedAgyProcess,type LocalExecution,type LocalProcessOptions} from './agy-local-process.ts';
 import type {ImageContent} from '@earendil-works/pi-ai';
 
@@ -27,7 +28,7 @@ export class AgySession {
   private conversationId?:string;private turns=0;private usage?:Record<string,number>;
   private reportedModel?:string;private diagnostics='';
   private active?:{resolve:(r:AgyResult)=>void;started:number;stdout:string;stderr:string;
-    timer:ReturnType<typeof setTimeout>;signal?:AbortSignal;abort:()=>void;result?:AgyResult};
+    timer:ReturnType<typeof setTimeout>;signal?:AbortSignal;abort:()=>void;result?:AgyResult;sawWork?:boolean;zeroTurnError?:string};
   constructor(options:AgySessionOptions,spawnAgy:SpawnAgy=spawn,localOptions:LocalProcessOptions={}){
     this.localOptions=localOptions;
     this.options=options.deadlineProfile?{...options}:options;this.spawnAgy=spawnAgy;
@@ -74,13 +75,28 @@ export class AgySession {
     child.stderr.on('data',(chunk:string)=>{
       this.bytes+=Buffer.byteLength(chunk);this.diagnostics+=chunk;if(this.active)this.active.stderr+=chunk;
       if(this.bytes>2*1024*1024)this.fail('output-limit');
-      else if(/timeout|timed?\s*out|permission.*denied|auto-denied|hook.*fail|MODULE_NOT_FOUND/i.test(this.diagnostics))this.fail('cli-diagnostic-failure');
+      else if(agyDiagnosticFailure.test(this.diagnostics))this.fail('cli-diagnostic-failure');
       else {const reason=classifyAgyFailure(this.diagnostics);if(reason)this.fail(reason);}
     });
     child.stdin.on('error',()=>this.fail('stdin-failed'));
     child.once('error',()=>this.fail('process-error'));
-    child.once('close',code=>{if(this.child===child)this.child=undefined;if(this.active&&!this.failing)this.fail('process-closed');
-      else if(!this.closed&&code!==0)this.fail('process-exit-failure');});
+    child.once('close',code=>{
+      if(this.child===child)this.child=undefined;
+      const active=this.active;
+      if(active&&!this.failing){
+        if(active.zeroTurnError!==undefined){
+          const diagnostics=active.stderr+' '+active.zeroTurnError;
+          const failure=agyDiagnosticFailure.test(diagnostics)?'cli-diagnostic-failure':classifyAgyFailure(diagnostics);
+          if(!failure&&code!==null&&code!==0&&!active.sawWork&&!this.buffer.trim()&&isAgyModelSelectionFailure(diagnostics)){
+            this.poisoned=true;
+            this.finish({state:'not-started',reason:'invalid-model-selection',wallMs:Date.now()-active.started,
+              stdout:active.stdout,stderr:active.stderr,exitCode:code,localExecution:this.local?.status()});
+            return;
+          }
+          this.fail(failure??'incomplete-result');
+        }else this.fail('process-closed');
+      }else if(!this.closed&&code!==0)this.fail('process-exit-failure');
+    });
   }
   private event(event:Event){
     if(event.event==='init'){
@@ -90,11 +106,17 @@ export class AgySession {
       if(event.conversation_id!==undefined){if(typeof event.conversation_id!=='string'||!uuid.test(event.conversation_id))this.fail('conversation-mismatch');else this.conversationId=event.conversation_id;}
       return;
     }
-    if(event.event!=='result')return;
-    if(!this.active||this.active.result){this.fail('duplicate-result');return;}
+    if(event.event!=='result'){if(this.active)this.active.sawWork=true;return;}
+    if(!this.active||this.active.result||this.active.zeroTurnError!==undefined){this.fail('duplicate-result');return;}
     const r=event.result;
     if(!object(r)||r.status!=='SUCCESS'||typeof r.response!=='string'||!r.response.trim()){
-      this.fail(classifyAgyFailure(object(r)?String(r.error??''):'')??'incomplete-result');return;
+      const errorText=object(r)?`${r.status??''} ${r.error??''}`:'';
+      const failure=agyDiagnosticFailure.test(errorText)?'cli-diagnostic-failure':classifyAgyFailure(errorText);
+      // Wait for close so stderr and any contradictory envelopes can arrive before releasing the hold.
+      if(!failure&&!this.turns&&!this.active.sawWork&&object(r)&&isZeroTurnAgyFailure(r)){
+        this.active.zeroTurnError=errorText;return;
+      }
+      this.fail(failure??'incomplete-result');return;
     }
     if(typeof r.conversation_id!=='string'||!uuid.test(r.conversation_id)||
       (this.conversationId&&r.conversation_id!==this.conversationId)){this.fail('conversation-mismatch');return;}

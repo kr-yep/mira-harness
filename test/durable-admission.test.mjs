@@ -10,8 +10,9 @@ import { WorkAuthority } from '../src/runtime/main/work-authority.ts';
 import {createModels,fauxAssistantMessage,fauxToolCall} from '@earendil-works/pi-ai';
 import {Type} from 'typebox';
 import { defineExtension, defineTool, hook, GenerationTask, ToolTask } from '@earendil-works/pi-durable';
-import { openFixture, context } from './fixtures/durable-runtime.mjs';
+import { openFixture, context, guardProbe } from './fixtures/durable-runtime.mjs';
 import { admissionRegistry } from '../src/runtime/usage/durable-admission.ts';
+import { mainToolGuard } from '../src/runtime/main/main-tool-guard.ts';
 
 // Exercise the same RegistryReader boundary with a stable task/phase ID, including replay
 // after a synchronous failure that Durable would otherwise retain as a terminal outcome.
@@ -319,12 +320,25 @@ async function crashAt(t, dir, mode) {
       once(child, 'message', { signal: AbortSignal.timeout(15000) }).then(([message]) => message.label),
       ended.then(() => { throw new Error(`Crash fixture exited early: ${errors}`); }),
     ]);
-    assert.equal(reached, mode === 'cached' ? 'response-persisted' : 'transport-entered');
+    assert.equal(reached, {cached:'response-persisted',pending:'transport-entered','tool-guard':'guard-blocked'}[mode]);
   } finally {
     if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
     await ended;
   }
 }
+
+test('duplicate tool rejection is derived again after a crash before the error commit', {timeout:20000}, async t=>{
+  const dir=directory(t);
+  await crashAt(t,dir,'tool-guard');
+  const f=await openFixture(dir,{extensions:[guardProbe,mainToolGuard(false,async ctx=>(await f.root.context(ctx)).messages)]});
+  try{
+    f.harness.resume();await f.root.waitForIdle(context);
+    const {messages}=await f.root.context(context),results=messages.filter(m=>m.role==='toolResult');
+    assert.deepEqual(results.map(m=>[m.toolCallId,m.isError]),[['repeat-1',false],['repeat-2',false],['repeat-3',true]]);
+    assert.match(results[2].content[0].text,/loop-guard: repeated identical tool call/);
+    assert.equal(f.faux.state.callCount,1,'only the final answer is generated after restart');
+  }finally{await f.close();}
+});
 
 test('forced process termination preserves unknown hold and prevents resend on resume', { timeout: 20000 }, async t => {
   const dir = directory(t);

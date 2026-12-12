@@ -5,7 +5,8 @@ import {join,resolve,sep} from 'node:path';
 import {tmpdir} from 'node:os';
 import {DatabaseSync} from 'node:sqlite';
 import {createModels,fauxProvider,fauxAssistantMessage,fauxToolCall} from '@earendil-works/pi-ai';
-import {cacheStablePolicy,projectCacheStableContext,projectDurableContext,projectPressureContext,readDurableToolOutput,resolveContextProjectionPolicy} from '../src/runtime/context/context-projection.ts';
+import {createRegistry} from '@earendil-works/pi-durable';
+import {cacheStablePolicy,durableContextProjection,projectCacheStableContext,projectDurableContext,projectPressureContext,readDurableToolOutput,resolveContextProjectionPolicy} from '../src/runtime/context/context-projection.ts';
 import {localContextBudget} from '../src/runtime/providers/local-context-budget.ts';
 import {MainJournal} from '../src/runtime/main/main-journal.ts';
 import {openMain} from '../src/runtime/main/main.ts';
@@ -61,6 +62,52 @@ test('pressure projection retains full low-pressure bodies, then selects the lea
   else{const marker=JSON.parse(result.messages[1].content[0].text);assert.equal(marker.kind,'earlier-tool-output');
    assert.equal(readDurableToolOutput('pressure',messages,{ref:marker.ref,limit:8000}).text,messages[1].content[0].text);}
  }
+});
+test('blocked pressure compacts small active outputs and older thinking with exact mira_memory recall',async()=>{
+ const scope='conversation:pressure:1',system={role:'system',content:'Rules',timestamp:0};
+ const previous=[{role:'user',content:'Earlier turn',timestamp:1},fauxAssistantMessage('Earlier answer')];
+ previous[1].content.unshift({type:'thinking',thinking:'Earlier thinking'});
+ const owner={role:'user',content:'Inspect evidence',timestamp:3};
+ const thinking={type:'thinking',thinking:'private reasoning '.repeat(28)};
+ const small=Array.from({length:112},(_,i)=>round(`small-${i}`,'read_files',`body ${i}\r\n`+'甲'.repeat(263)));
+ for(const [i,[assistant]] of small.entries())assistant.content.unshift(thinking,{type:'text',text:`Finding ${i}`});
+ const large=['old-large','another-large','recent-large'].map(id=>round(id,'read_files','large '.repeat(750)));
+ const error=round('error','read_files','error '.repeat(135),{},{isError:true});
+ const rule=round('rule','read_files','rule '.repeat(170),{path:'docs/AGENTS.md'});
+ const receipt=round('receipt','read_document_page','receipt '.repeat(100),{},{details:{documentReceiptId:'receipt-1'}});
+ const short=round('short','read_files','甲'.repeat(85)); // 255 UTF-8 bytes
+ const latest=round('latest','read_files','latest '.repeat(115));
+ latest[0].content.unshift(thinking);
+ const answer=fauxAssistantMessage([thinking,{type:'text',text:'Latest assistant message'}]);
+ const messages=[system,...previous,owner,...large[0],...small.flat(),...large[1],...error,...rule,...receipt,...short,...large[2],...latest,answer];
+ const originals=structuredClone(messages),budget=localContextBudget(32768,4096,'a'.repeat(64));
+ const bytesAsTokens=c=>Math.ceil(Buffer.byteLength(JSON.stringify(c.messages))/3);
+ for(const turnBoundary of [false,true]){
+  const registry=createRegistry();
+  registry.install(durableContextProjection({binding:{workId:'pressure',revision:1},turnBoundary,guard(){},readMessages:async()=>messages}));
+  const {tool:memory}=registry.snapshot().tools().find(({tool})=>tool.name==='mira_memory');
+  const counts=[];
+  const selected=await projectPressureContext(scope,messages,{budget,count:async c=>{
+   const tokens=bytesAsTokens(c);counts.push(tokens);return tokens;
+  }},[],turnBoundary?{events:[],taskId:'pressure',accept:()=>assert.fail('no older turn needs a cut')}:undefined);
+  assert.equal(selected.stats.pressure.selectedProjection,'active-turn-compacted');
+  assert.deepEqual(counts.map(n=>n>budget.hardInputCap),[true,true,true,false]);
+  assert.equal(selected.stats.archivedOutputs,small.length+large.length);
+  for(const protectedMessage of [system,...previous,owner,error[1],rule[1],receipt[1],short[1],...latest,answer]){
+   assert.deepEqual(selected.messages[messages.indexOf(protectedMessage)],protectedMessage);
+  }
+  for(const [i,message] of messages.entries()){
+   if(i<=messages.indexOf(owner)||message.role!=='assistant'||message===latest[0]||message===answer)continue;
+   assert.deepEqual(selected.messages[i].content,message.content.filter(b=>b.type!=='thinking'));
+  }
+  for(const [,result] of [...small,...large]){
+   const marker=JSON.parse(selected.messages[messages.indexOf(result)].content[0].text);
+   assert.equal(marker.kind,'earlier-tool-output');
+   const recalled=await memory.execute({action:'read',ref:marker.ref});
+   assert.equal(JSON.parse(recalled.output[0].text).text,result.content[0].text);
+  }
+ }
+ assert.deepEqual(messages,originals);
 });
 test('pressure projection stops immediately on unknown counts and never clips over-limit protected evidence',async()=>{
  const budget=localContextBudget(32768,4096,'a'.repeat(64)),messages=['a','b','c','d'].flatMap(id=>round(id));

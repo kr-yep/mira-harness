@@ -112,7 +112,8 @@ function contextStatusView(projection:unknown){
   const percent=inputTokens!==undefined&&hardInputCap!==undefined
     ?Math.max(0,Math.round((inputTokens/hardInputCap)*100)):undefined;
   const compact=archivedOutputs>0||((inputTokens!==undefined||hardInputCap!==undefined)&&
-    (pressure?.selectedProjection==='recent3'||pressure?.selectedProjection==='recent1'||capacity?.state==='above-target'));
+    (pressure?.selectedProjection==='recent3'||pressure?.selectedProjection==='recent1'||
+      pressure?.selectedProjection==='active-turn-compacted'||capacity?.state==='above-target'));
   const level=capacity?.state==='blocked'||(percent!==undefined&&percent>=95)?'full'
     :omittedTurns>0||(percent!==undefined&&percent>=75)?'high'
     :compact?'compact':percent!==undefined?'ok':undefined;

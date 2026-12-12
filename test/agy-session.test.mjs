@@ -4,7 +4,7 @@ import {spawn} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 import {AgySession} from '../src/runtime/delegation/agy-session.ts';
 const fixture=fileURLToPath(new URL('./fixtures/agy-persistent-child.mjs',import.meta.url));
-function session(events=[]){let calls=0;const value=new AgySession({executable:process.execPath,cwd:process.cwd(),model:'gemini-3.8-flash-medium',onEvent:e=>events.push(e)},(file,args,options)=>{calls++;return spawn(file,[fixture,...args],options);});return {value,get calls(){return calls;}};}
+function session(events=[],fixtureArgs=[]){let calls=0;const value=new AgySession({executable:process.execPath,cwd:process.cwd(),model:'gemini-3.8-flash-medium',onEvent:e=>events.push(e)},(file,args,options)=>{calls++;return spawn(file,[fixture,...fixtureArgs,...args],options);});return {value,get calls(){return calls;}};}
 test('persistent NDJSON handles split events, tool progress and successive UTF8 prompts in one process',async()=>{
  const events=[],s=session(events);try{
   const a=await s.value.turn({prompt:'繁中一',timeoutMs:3000});assert.equal(a.state,'completed');assert.equal(a.localExecution.state,'running');
@@ -13,6 +13,21 @@ test('persistent NDJSON handles split events, tool progress and successive UTF8 
   const observations=events.filter(e=>e.event==='usage-observation');assert.equal(observations[0].deltaUsage,null);
   assert.equal(observations[1].deltaUsage.total_tokens,5);
  }finally{s.value.close();}
+});
+for(const mode of ['result','stderr','turns','tokens','activity','quota','resource-exhausted','timeout-status'])test('model rejection in a persistent session: '+mode,async()=>{
+ const s=session([],[`--reject-model=${mode}`]);try{
+  const r=await s.value.turn({prompt:'model selection',timeoutMs:3000});
+  if(mode==='result'||mode==='stderr'){
+   assert.equal(r.state,'not-started');assert.equal(r.reason,'invalid-model-selection');assert.equal(r.exitCode,1);
+   assert.equal(r.localExecution.state,'stopped');
+  }else{
+   assert.equal(r.state,'unconfirmed');
+   assert.equal(r.reason,({'quota':'quota-exhausted','timeout-status':'cli-diagnostic-failure'})[mode]??'incomplete-result');
+  }
+  assert.equal(s.value.available,false);
+  assert.equal((await s.value.turn({prompt:'no retry',timeoutMs:3000})).reason,'agy-session-unavailable');
+  assert.equal(s.calls,1);
+ }finally{await s.value.close();}
 });
 for(const prompt of ['duplicate','malformed'])test('poisoned '+prompt+' cannot send a successor',async()=>{
  const s=session();try{const a=await s.value.turn({prompt,timeoutMs:3000});assert.equal(a.state,'unconfirmed');

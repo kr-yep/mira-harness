@@ -11,7 +11,7 @@ export function loadModelSelectionGuide(url=new URL('../../../config/model-selec
   const data=JSON.parse(readFileSync(url,'utf8')) as Catalog;
   const cards=new Map(data.cards.map(card=>[card.provider+'/'+card.model,card]));
   const bases=data.cards.map(card=>card.basis),commonBasis=bases.sort((a,b)=>bases.filter(x=>x===b).length-bases.filter(x=>x===a).length)[0]??null;
-  return (workers:WorkerView,now=Date.now())=>{
+  return (workers:WorkerView,now=Date.now(),{slim=false}={})=>{
     const routes:Record<string,{model:string;provider:string}[]>={};
     const add=(route:string,id:string,provider:string)=>{
       let model=id.replace(/:(off|minimal|low|medium|high|xhigh|max)$/,'');
@@ -28,12 +28,14 @@ export function loadModelSelectionGuide(url=new URL('../../../config/model-selec
       for(const id of Object.keys(worker.models))add(route,id,route.startsWith('claude-')?'anthropic':'unknown');
     // Notes shared by every card are sent once (2026-11-20: 25 cards repeated them, ~6 KB of the harness output budget).
     return {observedAt:data.observedAt,reviewRequired:now>=Date.parse(data.reviewBefore),guidance:data.guidance,
-      cardNotes:{state:'advisory',basis:commonBasis,
+      cardNotes:slim?{state:'advisory'}:{state:'advisory',basis:commonBasis,
         localTaskQuality:'Use separately scoped routingEvidence/pastResults; vendor positioning and taskFit are not local acceptance.'},
       profiles:Object.fromEntries(Object.entries(routes).map(([route,models])=>[route,models.map(({provider,model})=>{
         const card=cards.get(provider+'/'+model);
         if(!card)return {model,provider,state:'unprofiled',positioning:null,
-          limitation:'No exact model card; do not borrow another version\'s capabilities. Use actual route capabilities and task evidence.'};
+          limitation:slim?'No exact model card. Use route capabilities and task evidence.':
+            'No exact model card; do not borrow another version\'s capabilities. Use actual route capabilities and task evidence.'};
+        if(slim)return {model,provider,state:'profiled',positioning:card.positioning,taskFit:card.taskFit,sources:card.sources};
         const {basis,...rest}=card;
         return basis===commonBasis?rest:{...rest,basis};
       })]))};

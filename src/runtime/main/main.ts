@@ -50,6 +50,7 @@ import type {DecodePolicy} from '../knowledge/input-file-format.ts';
 import { type runCheck } from '../artifacts/verification-process.ts';
 import { loadAgentPolicy } from './agent-policy.ts';
 import {loadModelSelectionGuide} from './model-selection.ts';
+import {mainToolGuard} from './main-tool-guard.ts';
 import { retireOldCandidates, type RecoveryDecision } from './main-recovery.ts';
 import {ContextMemory,assertMemoryLocation,memoryViewExtends,personalMemoryKey,type MemoryOptions,type MemoryView,type MemoryViewReceipt} from '../context/context-memory.ts';
 import {memoryTools,personalText} from '../context/memory-tools.ts';
@@ -646,6 +647,8 @@ export async function openMain(options: MainOptions) {
     topics?.inherit(continuity.turns.filter(turn=>turn.outcome).map(turn=>turn.revision));
     assertContinuity=()=>{if(!historyRecovery)continuity.assertFits();};
     const registry = createRegistry();
+    const readMessages=async (context:Parameters<Conversation['context']>[0])=>(await conversation.context(context)).messages;
+    registry.install(mainToolGuard(options.grant.provider==='local-openai',readMessages));
     // Native section deltas are append-only per input; legacy generations keep
     // their exact memoized ephemeral view and request hashes.
     const budgetPolicy=resolveBudgetPolicy({journal,conversationKey,newConversation:journal.get(conversationKey)===undefined,
@@ -724,7 +727,7 @@ export async function openMain(options: MainOptions) {
         capacityFailed:(error:LocalContextCapacityError,proof)=>{capacityChecked=false;selectedCapacity=undefined;capacityError=error;
           capacityStopProof=proof?{generationPrefix:runtimeId+':'+proof.taskId+':request:',viewHash:proof.viewHash,capacity:error.capacity}:undefined;
           rejectCapacity?.(error);}}:{}),
-      readMessages:async context=>(await conversation.context(context)).messages}));
+      readMessages}));
     const workUsage=()=>summarizeWorkUsage([...journal.usageRecords(work.id),
       ...workers().flatMap(w=>w.usageRecords(work.id,workerRoute(w)))]);
     const resultAdapter=(id:string)=>workers().find(w=>!isDiscussionWorker(w)&&w.attempts().some(a=>a.id===id&&a.workId===binding.workId));
@@ -764,7 +767,6 @@ export async function openMain(options: MainOptions) {
         Object.fromEntries(Object.entries(models).filter(([model])=>selectable(quotaFor(model))));
       const result={observedAt,
         ...(childWebSearchRoutes.length?{childWebSearch:{routes:childWebSearchRoutes}}:{}),
-        ...(selectionOnly?{modelSelection:'Models below the quota reserve, by vendor. providerUsage has the full quota windows and why a provider is blocked. pastResults:null means no earlier attempts.'}:{}),
         ...(options.disabledProviders?{disabledProviders:options.disabledProviders}:{}),
         ...(usageView?{providerUsage:usageView}:{}),
         main:{...journal.resources(observedAt),thinking:mainThinking,
@@ -786,9 +788,11 @@ export async function openMain(options: MainOptions) {
                 {ok:left===null||left>=openRouterAgents.allowanceMicros/1_000_000,reason:`paid per call: each child turn holds USD ${openRouterAgents.allowanceMicros/1_000_000} `+
                   `of the monthly OpenRouter cap and settles to the billed cost`+(left===null?'':`; USD ${Math.round(left*100)/100} left this month`)};
               return [m,{quotaRoute:paid?'openrouter-paid':quota??'none',reserve:selectionOnly?{ok:reserve.ok,...('reason' in reserve?{reason:reserve.reason}:{})}:reserve,
-                pastResults:selectionOnly&&outcomes.total===0?null:outcomes,...(durations?{pastDurations:{...durations,note:'completed attempts only; leave a margin above p95 when shortening timeoutMs'}}:{})}];})),
+                ...(!selectionOnly||outcomes.total>0?{pastResults:outcomes}:{}),
+                ...(durations?{pastDurations:selectionOnly?durations:{...durations,note:'completed attempts only; leave a margin above p95 when shortening timeoutMs'}}:{})}];})),
             capabilities:{fullLoop:true,loopChecks:a.config.loopChecks??[],maxRepairs:a.config.maxRepairs??3,reviewer:a.config.reviewer??null,
-              liveness:'inactivity window from observed event gaps; hard ceiling is the grant timeout',isolation:'trusted-local candidate copy, no shell'}}]))}:{}),
+              liveness:selectionOnly?'inactivity + grant timeout':'inactivity window from observed event gaps; hard ceiling is the grant timeout',
+              isolation:'trusted-local candidate copy, no shell'}}]))}:{}),
           ...(localWorker?{local:{...localWorker.resources(observedAt),model:localWorker.config.model,reasoning:localWorker.config.reasoning,
             connectionProfile:localWorker.configIdentity,capabilities:{candidateOnly:true,tools:false,followup:'completed-request'}}}:{})},
         tools:registry.snapshot().tools().map(({tool})=>tool.name).sort(),
@@ -821,7 +825,8 @@ export async function openMain(options: MainOptions) {
       if(agentWorkers.has('pi-agent'))ecoTiers['pi-agent']=isPaidOnlyRoute('pi-agent')?(orAbundant?'abundant':'reserved'):tierFor('openai');
       if(agentWorkers.has('claude-agent'))ecoTiers['claude-agent']=isPaidOnlyRoute('claude-agent')?(orAbundant?'abundant':'reserved'):tierFor('claude');
       if(routerWorker||options.grant.provider==='openrouter')ecoTiers.openrouter=orAbundant?'abundant':'reserved';
-      return {...result,ecoTiers,taskRouting:resolveTaskRoutingView(taskRoutingSheet,taskPrefs.snapshot(),ecoTiers,paidRoutes),modelGuidance:modelSelectionGuide(result.workers,observedAt)};
+      return {...result,ecoTiers,taskRouting:resolveTaskRoutingView(taskRoutingSheet,taskPrefs.snapshot(),ecoTiers,paidRoutes),
+        modelGuidance:modelSelectionGuide(result.workers,observedAt,{slim:selectionOnly})};
     };
     const assertProjectRouteSafe=(request:string)=>{
       if(inputFiles?.hasInput(continuations.input(request)?.rootRequestId??request))throw Error('input-file-project-route-unsupported');

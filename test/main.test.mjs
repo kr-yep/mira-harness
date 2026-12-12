@@ -1,5 +1,41 @@
 import {test,assert,mkdtempSync,writeFileSync,readFileSync,rmSync,join,resolve,sep,tmpdir,createModels,fauxProvider,fauxAssistantMessage,fauxToolCall,getCurrentTools,openMain,OpenRouterBudget,digest,artifactHash,call,finish,lastResult,setup} from './main.shared.mjs';
 
+test('Main blocks the third identical tool call in transcript order and resets at the next owner message',async t=>{
+ const read={id:'source',startLine:1,maxLines:1};
+ const repeated=fauxAssistantMessage([fauxToolCall('read_context',read),
+  fauxToolCall('read_context',{maxLines:1,id:'source',startLine:1}),fauxToolCall('read_context',read)],{stopReason:'toolUse'});
+ let results;
+ const f=await setup(t,[repeated,c=>{results=c.messages.filter(m=>m.role==='toolResult');return finish('stopped repeating');}]);
+ assert.equal((await f.main.run('one','Read the source')).message,'stopped repeating');
+ assert.deepEqual(results.map(m=>m.isError),[false,false,true]);
+ assert.match(results[2].content[0].text,/loop-guard: repeated identical tool call/);
+ assert.equal(f.main.journal.entries('evidence:').length,2);
+ await f.reopen();
+ f.faux.setResponses([call('read_context',read),c=>finish(lastResult(c).text)]);
+ assert.equal((await f.main.run('two','Read the source again')).message,'current requirement: red');
+});
+
+test('local Main executes 40 distinct tool calls in an owner turn and blocks further tools',async t=>{
+ const faux=fauxProvider({provider:'local-openai',api:'local-tool-guard-test',tokensPerSecond:0});
+ const models=createModels();models.setProvider(faux.provider);
+ const f=await setup(t,[],{models,grant:{id:'tool-cap',provider:'local-openai',model:'faux-1',expiresAt:Date.now()+60000,maxCalls:8}});
+ const lines=Array.from({length:42},(_,i)=>`Line ${i+1}`);
+ writeFileSync(f.source,lines.join('\n'));
+ const reads=lines.map((_,i)=>fauxToolCall('read_context',{id:'source',startLine:i+1,maxLines:1}));
+ let results;
+ faux.setResponses([fauxAssistantMessage(reads.slice(0,39),{stopReason:'toolUse'}),
+  fauxAssistantMessage(reads.slice(39),{stopReason:'toolUse'}),
+  c=>{results=c.messages.filter(m=>m.role==='toolResult');return finish('summarized');}]);
+ assert.equal((await f.main.run('one','Inspect the source')).message,'summarized');
+ assert.equal(results.length,42);
+ assert.deepEqual(results.slice(0,40).map(m=>JSON.parse(m.content[0].text).text),lines.slice(0,40));
+ for(const result of results.slice(40)){
+  assert.equal(result.isError,true);
+  assert.match(result.content[0].text,/turn-tool-limit: active turn reached tool limit/);
+ }
+ assert.equal(f.main.journal.entries('evidence:').length,40);
+});
+
 
 test('main answers without delegation, persists conversation and deduplicates user input',async t=>{
  const f=await setup(t,[c=>{assert.match(JSON.stringify(c),/Mira main policy/);assert.ok(!JSON.stringify(c).includes('[bounded-execution]'));return finish('first');},c=>{assert.ok(c.messages.some(m=>m.role==='user'&&JSON.stringify(m).includes('hello')));assert.ok(JSON.stringify(c.messages).includes('first'),'the active revision retains its own conversation');return finish('second');}]);

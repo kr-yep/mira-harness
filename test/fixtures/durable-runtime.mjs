@@ -1,13 +1,16 @@
 import { join } from 'node:path';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import { createModels, fauxProvider, fauxAssistantMessage } from '@earendil-works/pi-ai';
-import { Harness, createRegistry } from '@earendil-works/pi-durable';
+import { Harness, createRegistry, defineExtension, defineTool } from '@earendil-works/pi-durable';
 import { openNodeSqliteStorage } from '@earendil-works/pi-durable/storage/sqlite/node';
+import { Type } from 'typebox';
 import { BudgetLedger } from '../../src/usage/budget.mjs';
 import { WorkAuthority } from '../../src/runtime/main/work-authority.ts';
 import { admissionRegistry } from '../../src/runtime/usage/durable-admission.ts';
 
 export const context = BACKGROUND_CONTEXT;
+export const guardProbe = defineExtension({name:'guard-probe',tools:[defineTool({name:'guard_probe',description:'Report that the probe executed.',
+  parameters:Type.Object({}),replay:'safe',executionMode:'sequential',execute:()=>({output:[{type:'text',text:'executed'}]})})]});
 export async function openFixture(directory, options = {}) {
   const ledger = new BudgetLedger(join(directory, 'budget.sqlite'), { limitMicros: options.limitMicros ?? 100 });
   ledger.openPeriod('2026-10', { openingSpentMicros: 0 });

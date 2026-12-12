@@ -1,10 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {spawn} from 'node:child_process';
 import { mkdtempSync,rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join,resolve,sep } from 'node:path';
+import {fileURLToPath} from 'node:url';
 import { WorkAuthority } from '../src/runtime/main/work-authority.ts';
 import { AgyWorker } from '../src/runtime/delegation/agy-worker.ts';
+import {runAgyTurn} from '../src/runtime/delegation/agy-process.ts';
 const model='claude-sonnet-5-5-high';
 const completed={state:'completed',conversationId:'01234567-89ab-cdef-0123-456789abcdef',
  response:'candidate',numTurns:1,usage:{input_tokens:2,output_tokens:3,total_tokens:5},
@@ -90,6 +93,23 @@ test('unknown outcome blocks another id in the same pool after reopen',async t=>
  const f=setup(t,{run:async()=>({...completed,state:'unconfirmed',reason:'timeout'})});
  await f.worker.dispatch(f.attempt('one'));f.reopen();
  await assert.rejects(f.worker.dispatch(f.attempt('two')),/reconciliation/);assert.equal(f.calls,1);
+});
+test('a persisted pre-inference rejection releases the Gemini pool but keeps the counted attempt',async t=>{
+ const fixture=fileURLToPath(new URL('./fixtures/agy-persistent-child.mjs',import.meta.url));
+ const gemini='gemini-3.8-flash-medium',nextModel='gemini-3.8-pro-high';
+ const f=setup(t,{run:input=>input.model===gemini?runAgyTurn(input,(file,args,options)=>
+  spawn(file,[fixture,'--reject-model=result',...args],options)):completed});
+ f.grant.models[nextModel]='gemini';
+ const rejected=f.attempt('rejected',{model:gemini});
+ const result=await f.worker.dispatch(rejected);
+ assert.equal(result.reason,'invalid-model-selection');
+ f.reopen();
+ assert.equal(f.worker.inspect(rejected.id).state,'not-started');
+ assert.equal(f.worker.resources().pools.gemini.needsReconciliation,false);
+ assert.equal(f.worker.resources().pools.gemini.held,0);
+ assert.equal(f.worker.resources().counted,1);
+ assert.equal((await f.worker.dispatch(f.attempt('next',{model:nextModel}))).state,'completed');
+ assert.equal(f.calls,2);
 });
 test('continuation uses exact parent conversation; no branching or cross-work reuse',async t=>{
  let observed;

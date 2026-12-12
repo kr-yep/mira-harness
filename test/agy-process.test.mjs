@@ -4,6 +4,7 @@ import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { runAgyTurn } from '../src/runtime/delegation/agy-process.ts';
 const fixture=fileURLToPath(new URL('./fixtures/agy-child.mjs',import.meta.url));
+const rejectionFixture=fileURLToPath(new URL('./fixtures/agy-persistent-child.mjs',import.meta.url));
 const input={executable:process.execPath,cwd:process.cwd(),model:'claude-sonnet-5-5-high',
   prompt:'繁中 ` $(echo danger) \\ " __proto__',timeoutMs:3000};
 const transport=mode=>(file,args,options)=>{
@@ -15,6 +16,16 @@ const transport=mode=>(file,args,options)=>{
 test('real child stdin preserves text and split UTF8; nested result envelope is parsed',async()=>{
  const r=await runAgyTurn(input,transport('split'));
  assert.equal(r.state,'completed');assert.equal(r.response,input.prompt);assert.equal(r.usage.total_tokens,5);
+});
+for(const mode of ['result','stderr','turns','tokens','activity','quota','resource-exhausted','timeout-status'])test('model rejection at process exit: '+mode,async()=>{
+ const r=await runAgyTurn({...input,model:'gemini-3.8-flash-medium'},(file,args,options)=>
+  spawn(file,[rejectionFixture,`--reject-model=${mode}`,...args],options));
+ if(mode==='result'||mode==='stderr'){
+  assert.equal(r.state,'not-started');assert.equal(r.reason,'invalid-model-selection');assert.equal(r.exitCode,1);
+ }else{
+  assert.equal(r.state,'unconfirmed');
+  assert.equal(r.reason,({'quota':'quota-exhausted','timeout-status':'cli-diagnostic-failure'})[mode]??'incomplete-result');
+ }
 });
 for(const mode of ['empty','usage','wrong-conversation','wrong-model','denied','quota','timeout','malformed','duplicate','exit','overflow']){
  test('rejects incomplete or contradictory CLI output: '+mode,async()=>{

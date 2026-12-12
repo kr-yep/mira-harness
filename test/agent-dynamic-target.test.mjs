@@ -140,6 +140,15 @@ test('without targetDir the workspace still checks and publishes and source_pack
   assert.deepEqual(f.audit(),[]);
 });
 
+test('targetDir without an explicit files list cannot launch an empty candidate',async t=>{
+  const f=await fixture(t);
+  await f.run([call('start_agent',{agent:'openai',model,withhold:[],targetDir:f.target}),c=>{
+    toolError(c,/agent-target-files-required/);
+    return fauxAssistantMessage('Stopped.');
+  }]);
+  assert.equal(existsSync(f.promptLog),false);
+});
+
 test('an untracked target requires approval and a denied batch leaves the original for an approved retry',async t=>{
   let decision='deny';
   const f=await fixture(t,{approval:()=>decision});

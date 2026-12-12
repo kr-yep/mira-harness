@@ -33,6 +33,10 @@ test('a paragraph appears only when its tool is registered',()=>{
   assert.ok(selfFix.includes('Self-maintenance:'));
   assert.ok(selfFix.includes('machineAccess.miraSourceRoot'));
   assert.ok(selfFix.includes('search_paths/read_path'));
+  assert.match(selfFix,/use run_command for typecheck and targeted tests and inspect git diff/);
+  assert.match(selfFix,/ask_advisor or start_agent using a configured OpenAI\/GPT route from read_resources/);
+  assert.match(selfFix,/Read the review before reporting completion/);
+  assert.match(some,/targetDir with start_agent, always pass the relevant relative file paths in files/);
 });
 test('Main instructions name none of the removed tools or ceremony words',()=>{
   const all=mainInstructions(['read_files','mira_memory','find_work_history','find_conversation_history','set_conversation_topics','read_context',

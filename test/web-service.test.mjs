@@ -60,6 +60,7 @@ test('authenticated state summarizes context capacity and compaction without inf
   ['pressure count wins',{capacity,pressure:{selectedInputTokens:12345}},{...base,level:'ok',inputTokens:12345,percent:12}],
   ['null pressure count falls back',{capacity,pressure:{selectedInputTokens:null}},{...base,level:'ok'}],
   ['local archives',{capacity,archivedOutputs:3},{...base,level:'compact',archivedOutputs:3}],
+  ['active turn thinking compacted',{capacity,pressure:{selectedProjection:'active-turn-compacted'}},{...base,level:'compact'}],
   ['cloud archives',{archivedOutputs:4},{level:'compact',archivedOutputs:4,omittedTurns:0}],
   ...['recent3','recent1'].map(selectedProjection=>[selectedProjection,{capacity,pressure:{selectedProjection}},{...base,level:'compact'}]),
   ['above target',{capacity:{...capacity,state:'above-target'}},{...base,level:'compact'}],

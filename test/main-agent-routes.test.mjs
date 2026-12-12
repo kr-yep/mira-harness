@@ -46,17 +46,30 @@ async function setup(t,responses,{used=30,reviewer=false,unread=false,open=true}
 
 test('Main dispatches one child-agent task; the child edits, the host checks it on the copy, Main receives one loop receipt',async t=>{
   process.env.FAKE_PI_EDIT='a.ts=export const a={turn};\n';t.after(()=>{delete process.env.FAKE_PI_EDIT;});
-  let ticket,resources,firstContext;
+  let ticket,resources,firstContext,completed,withHistory;
+  const collect=()=>call('collect_agent',{requestId:ticket.requestId,waitMs:60000});
   const f=await setup(t,[c=>{firstContext=JSON.stringify(c);return call('read_resources',{});},c=>{resources=lastResult(c);
     return call('start_agent',{agent:'openai',model:'openai-codex/gpt-6.1-sol:medium',withhold:[],brief:'Make a equal 1',files:['a.ts'],role:'coder'});},
-  c=>{ticket=lastResult(c);return call('collect_agent',{requestId:ticket.requestId,waitMs:60000});},
-  c=>{const r=lastResult(c);return fauxAssistantMessage(JSON.stringify({state:r.state,response:r.response}));}]);
+  c=>{ticket=lastResult(c);return collect();},
+  c=>{assert.equal(lastResult(c).state,'completed');return collect();},
+  c=>{assert.equal(lastResult(c).state,'completed');return collect();},
+  c=>{completed=lastResult(c);return call('read_resources',{});},
+  c=>{withHistory=lastResult(c);return fauxAssistantMessage(JSON.stringify({state:completed.state,response:completed.response}));}]);
   const out=await f.main.run('one','fix a');
   assert.match(firstContext,/Child agents: start_agent returns at once/,'Main is told how child agents work');
   const agents=resources.workers.agents['pi-agent'];
   assert.equal(agents.agent,'openai');
   assert.equal(agents.availability['openai-codex/gpt-6.1-sol:medium'].quotaRoute,'openai');
   assert.equal(agents.availability['openai-codex/gpt-6.1-sol:medium'].reserve.ok,true);
+  const model='openai-codex/gpt-6.1-sol:medium';
+  assert.equal(Object.hasOwn(agents.availability[model],'pastResults'),false);
+  const history=withHistory.workers.agents['pi-agent'].availability[model];
+  const fullHistory=f.main.status().resources.workers.agents['pi-agent'].availability[model];
+  assert.equal(history.pastResults.completed,1);
+  assert.deepEqual(history.pastResults,fullHistory.pastResults);
+  const {note,...timings}=fullHistory.pastDurations;
+  assert.match(note,/p95/);
+  assert.deepEqual(history.pastDurations,timings);
   const card=resources.modelGuidance.profiles['pi-agent'].find(c=>c.model==='gpt-6.1-sol');
   assert.ok(card?.taskFit.length,'Main actually receives model-specific task fit through its tool result');
   assert.ok(card.sources.some(s=>s.includes('/gpt-6.1-sol')));
@@ -151,7 +164,8 @@ test('Main choices omit exhausted OpenAI, retain Claude, and restore only after 
   const f=await setup(t,[call('read_resources',{}),
     c=>{hidden(c);snapshot.routes.openai={...snapshot.routes.openai,stale:true,
       windows:[{id:'week',usedPercent:84,resetsAt:'2000-01-01T00:00:00.000Z'}]};return call('read_resources',{});},
-    c=>{hidden(c);snapshot.routes.openai={state:'unavailable',stale:true,windows:[],lastKnown:snapshot.routes.openai};return call('read_resources',{});},
+    c=>{hidden(c);snapshot.routes.openai={state:'unavailable',stale:true,windows:[],lastKnown:snapshot.routes.openai};return fauxAssistantMessage('still reserved');},
+    call('read_resources',{}),
     c=>{hidden(c);recovered=true;return call('refresh_provider_usage',{});},
     c=>{assert.equal(lastResult(c).routes.openai.windows[0].usedPercent,10);return call('read_resources',{});},
     c=>{const agent=lastResult(c).workers.agents['pi-agent'];assert.ok(agent.models[openai]);assert.ok(agent.models[claude]);
@@ -160,7 +174,8 @@ test('Main choices omit exhausted OpenAI, retain Claude, and restore only after 
   const monitor={view:()=>snapshot,viewForAdmission:()=>snapshot,refresh:async()=>{refreshes++;snapshot=snapshots(recovered?10:84);return snapshot;}};
   f.options.providerUsage=monitor;f.options.quotaReserve=new QuotaReserveGate(monitor);
   const main=await openMain(f.options);
-  try{assert.equal((await main.run('choices','Choose an eligible delegate without dispatching.')).state,'answered');
+  try{assert.equal((await main.run('choices','Choose an eligible delegate without dispatching.')).message,'still reserved');
+    assert.equal((await main.run('recheck','Check whether the quota has recovered.')).message,'choices checked');
     assert.equal(refreshes,3,'two stale observations refresh before selection; explicit recovery reads once; fresh selections reuse observations');
     snapshot=snapshots(84);const status=await main.status();
     assert.ok(status.resources.workers.agents['pi-agent'].models[openai],'host diagnostics retain configured models');
@@ -210,9 +225,16 @@ test('complete three-provider model guidance survives the real harness output bo
     assert.equal(outcome.state,'answered',JSON.stringify(outcome));assert.equal(outcome.message,'complete selection received');
     assert.ok(!frame.content.some(b=>b.type==='text'&&b.text.includes('[warn] Output truncated')),'all choices and cards must reach Main');
     const serialized=frame.content.find(b=>b.type==='text').text;
-    t.diagnostic(JSON.stringify({modelFacingBytes:Buffer.byteLength(serialized),configuredCards:cards.length,quotaWindows:64}));
+    const full=main.status().resources,fullBytes=Buffer.byteLength(JSON.stringify(full)),slimBytes=Buffer.byteLength(serialized);
+    t.diagnostic(JSON.stringify({modelFacingBytes:slimBytes,statusBytes:fullBytes,configuredCards:cards.length,quotaWindows:64}));
     assert.ok(Buffer.byteLength(serialized)<48000,'leave headroom below the harness output limit');
+    assert.ok(slimBytes<=fullBytes*0.85,'the model gets a materially smaller payload for the same available catalog');
     const r=JSON.parse(serialized);
+    for(const key of ['providerUsage','tools','ecoTiers','taskRouting'])assert.deepEqual(r[key],full[key]);
+    for(const key of ['provider','model','thinking'])assert.equal(r.main[key],full.main[key]);
+    for(const key of ['observedAt','reviewRequired','guidance'])assert.deepEqual(r.modelGuidance[key],full.modelGuidance[key]);
+    assert.ok(Buffer.byteLength(JSON.stringify(r.modelGuidance))<Buffer.byteLength(JSON.stringify(full.modelGuidance))*0.8);
+    assert.equal(Object.hasOwn(r,'modelSelection'),false);
     assert.equal(Object.keys(r.workers.agents['pi-agent'].models).length,Object.keys(models('openai-codex','pi')).length);
     assert.equal(Object.keys(r.workers.agents['claude-agent'].models).length,Object.keys(models('anthropic','claude')).length);
     assert.equal(Object.keys(r.workers.agy.models).length,Object.keys(models('google','agy')).length);

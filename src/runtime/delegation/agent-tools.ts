@@ -124,7 +124,7 @@ export function agentTools(options: { runtimeId: string; authority: WorkAuthorit
   return defineExtension({ name: 'mira-agents', tools: [defineTool({
     name:'start_agent',
     description:'Start a child agent on a candidate copy and return its requestId. '+who+'. Pick a model from read_resources.'
-      +(options.resolveTargetDir?' Optional targetDir selects a readable project folder. files are paths relative to targetDir or the workspace.':' files are workspace paths.')
+      +(options.resolveTargetDir?' files are relative to targetDir or the workspace. Pass [] only for new-file tasks.':' files are workspace paths.')
       +(forwarding?' '+forwarders+' get the owner\'s current turn (brief is notes). Use turns for earlier turns, part/withhold with read_owner_request segment ids. Always pass withhold (or []) to keep back credentials and unneeded personal details. Quote omitted task constraints as {segment,quote}.':'')
       +(pagesAvailable?' Use documentPages only for visual details missing from Markdown.':''),
     replay:'safe',executionMode:'sequential',
@@ -139,6 +139,7 @@ export function agentTools(options: { runtimeId: string; authority: WorkAuthorit
       let targetDir:string|undefined;
       if(args.targetDir!==undefined){
         if(typeof args.targetDir!=='string'||!options.resolveTargetDir)throw Error('invalid-agent-target');
+        if(args.files===undefined)throw Error('agent-target-files-required');
         targetDir=options.resolveTargetDir(id,args.targetDir);
       }
       if(targetDir!==undefined&&!route.worker.isolatedCandidate)throw Error('agent-target-requires-candidate-copy');

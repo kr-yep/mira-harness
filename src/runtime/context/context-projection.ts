@@ -89,11 +89,11 @@ export function resolveContextProjectionPolicy(o:{journal:Pick<MainJournal,'get'
     ('recentGroups' in policy&&policy.recentGroups!==1&&policy.recentGroups!==3))throw Error('invalid-context-projection-policy');
   return policy.recentGroups===1?1:3;
 }
+// JS inference narrows the frozen default to literal 3.
+const project=projectContext as (messages:Message[],sources:ReturnType<typeof sourceIndex>,
+  options:{recentGroups:ProjectionRecentGroups;compactActiveTurn?:boolean})=>ReturnType<typeof projectContext>;
 export function projectDurableContext(scope:string,messages:readonly Message[],recentGroups:ProjectionRecentGroups=3){
   if(recentGroups!==1&&recentGroups!==3)throw Error('mira-invalid-projection');
-  // JS inference narrows the frozen default to literal 3, although the shared
-  // implementation validates and supports integer counts from 1 through 20.
-  const project=projectContext as (messages:Message[],sources:ReturnType<typeof sourceIndex>,options:{recentGroups:ProjectionRecentGroups})=>ReturnType<typeof projectContext>;
   return project([...messages],index(scope,messages),{recentGroups});
 }
 const reportedContextTokens=(message:Message)=>{
@@ -133,7 +133,7 @@ export function readDurableToolOutput(scope:string,messages:readonly Message[],a
   return readMemory(index(scope,messages,args.ref),args);
 }
 type ProjectionStats=ReturnType<typeof projectDurableContext>['stats'];
-type Projection='full'|'recent3'|'recent1'|'older-turns-indexed'|'automatic-handoff';
+type Projection='full'|'recent3'|'recent1'|'active-turn-compacted'|'older-turns-indexed'|'automatic-handoff';
 type PressureStats=ProjectionStats&{capacity:LocalContextCapacity;pressure:{fullInputTokens:number|null;selectedInputTokens:number|null;
   selectedProjection:Projection;counterPreparations:number;omittedTurns?:number}};
 class PressureCapacityError extends LocalContextCapacityError{
@@ -294,6 +294,19 @@ export async function projectPressureContext(scope:string,messages:readonly Mess
     if(projection==='full')fullInputTokens=capacity.inputTokens;
     const candidate:Candidate={projected,capacity,projection,...(omittedTurns?{omittedTurns}:{})};candidates.push(candidate);return candidate;
   }
+  async function measureActive(base:Candidate,stage:'recent3'|'recent1'|'active-turn-compacted'){
+    const from=activeTurnStart(base.projected.messages),active=base.projected.messages.slice(from);
+    const archived=stage==='active-turn-compacted'
+      ?project(active,index(scope,messages.slice(activeTurnStart(messages))),{recentGroups:1,compactActiveTurn:true})
+      :projectDurableContext(scope,active,stage==='recent3'?3:1);
+    if(archived.stats.savedBytes<=0)return;
+    const view=[...base.projected.messages.slice(0,from),...archived.messages];
+    const serialized=JSON.stringify(view);
+    if(candidates.some(c=>JSON.stringify(c.projected.messages)===serialized))return;
+    const afterBytes=Buffer.byteLength(serialized);
+    return measure({messages:view,stats:{...base.projected.stats,afterBytes,savedBytes:bytes-afterBytes,
+      archivedOutputs:base.projected.stats.archivedOutputs+archived.stats.archivedOutputs}},stage,base.omittedTurns);
+  }
   let candidate=await measure(full,'full');
   if(plan&&boundary){
     if(candidate.capacity.state!=='blocked')return {messages:candidate.projected.messages,stats:stats(candidate)};
@@ -318,20 +331,12 @@ export async function projectPressureContext(scope:string,messages:readonly Mess
       if(handoff.capacity.state==='blocked')pending={base:handoff,event};
       else if(boundary.accept(event))return {messages:handoff.projected.messages,stats:stats(handoff)};
     }
-    // Dropping old turns cannot fix a large active tool round (including on the
-    // first input). Reuse the normal tool archiver without rewriting earlier turns.
+    // Try the normal tool archiver, then compact small outputs and thinking if still blocked.
     let blocked=pending?.base??candidate;
     for(const {base,event} of [...(pending?[pending]:[]),{base:candidate,event:undefined}]){
-      const from=activeTurnStart(base.projected.messages),active=base.projected.messages.slice(from);
-      for(const groups of [3,1] as const){
-        const archived=projectDurableContext(scope,active,groups);
-        if(!archived.stats.archivedOutputs)continue;
-        const messages=[...base.projected.messages.slice(0,from),...archived.messages];
-        const serialized=JSON.stringify(messages);
-        if(candidates.some(c=>JSON.stringify(c.projected.messages)===serialized))continue;
-        const afterBytes=Buffer.byteLength(serialized);
-        const measured=await measure({messages,stats:{...base.projected.stats,afterBytes,savedBytes:bytes-afterBytes,
-          archivedOutputs:base.projected.stats.archivedOutputs+archived.stats.archivedOutputs}},groups===3?'recent3':'recent1',base.omittedTurns);
+      for(const stage of ['recent3','recent1','active-turn-compacted'] as const){
+        const measured=await measureActive(base,stage);
+        if(!measured)continue;
         if(measured.capacity.state!=='blocked'){
           if(!event||boundary.accept(event))return {messages:measured.projected.messages,stats:stats(measured)};
           break; // An uncommitted cut must never be sent.
@@ -351,6 +356,11 @@ export async function projectPressureContext(scope:string,messages:readonly Mess
   }
   const fit=candidates.find(c=>c.capacity.state!=='blocked');
   if(fit)return {messages:fit.projected.messages,stats:stats(fit)};
+  const compacted=await measureActive(candidate,'active-turn-compacted');
+  if(compacted){
+    candidate=compacted;
+    if(candidate.capacity.state!=='blocked')return {messages:candidate.projected.messages,stats:stats(candidate)};
+  }
   // Only when every view is over the cap: leave out the oldest owner turns of the smallest view, down to the target.
   // Tokens per byte come from that view's own measurement (it includes the fixed system prompt, so it overestimates
   // what a dropped turn frees and errs towards dropping more). At most three measurements.

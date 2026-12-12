@@ -93,7 +93,7 @@ function completeGroups(messages) {
       if (m.role === 'assistant') {
         const calls = (m.content ?? []).filter((b) => b.type === 'toolCall');
         if (calls.length && calls.every((c) => typeof c.id === 'string') && new Set(calls.map((c) => c.id)).size === calls.length)
-          pending = { ids: new Set(calls.map((c) => c.id)), names: new Map(calls.map(c => [c.id, c.name])),
+          pending = { assistant: i, ids: new Set(calls.map((c) => c.id)), names: new Map(calls.map(c => [c.id, c.name])),
             results: [], pinnedIds: new Set(calls.filter(c => pinned(c.arguments)).map(c => c.id)) };
       }
     } else if (m.role === 'toolResult' && pending) {
@@ -108,7 +108,7 @@ function completeGroups(messages) {
 }
 // noteCoveredEntryIds is internal input from a validated work-note prefix,
 // never a model-supplied list of dispensable sources. Default policy is unchanged.
-export function projectContext(messages, index, { recentGroups = LIMITS.recentGroups, noteCoveredEntryIds = new Set() } = {}) {
+export function projectContext(messages, index, { recentGroups = LIMITS.recentGroups, noteCoveredEntryIds = new Set(), compactActiveTurn = false } = {}) {
   if (!Array.isArray(messages) || !Number.isInteger(recentGroups) || recentGroups < 1 || recentGroups > 20) throw new Error('mira-invalid-projection');
   const projected = [...messages]; let archived = 0, archivedByNote = 0, archivedRuleOutputs = 0;
   const groups = completeGroups(messages);
@@ -127,13 +127,24 @@ export function projectContext(messages, index, { recentGroups = LIMITS.recentGr
     for (const i of group.results) {
       const m = messages[i], text = textContent(m);
       if (group.pinnedIds.has(m.toolCallId)) continue;
-      if (m.isError !== false || text === null || (Array.isArray(m.content) && m.content.length !== 1)
-        || Buffer.byteLength(text) < LIMITS.archiveAbove || m.toolName === 'mira_memory') continue;
+      if (m.isError !== false || text === null || (!compactActiveTurn && Array.isArray(m.content) && m.content.length !== 1)
+        || Buffer.byteLength(text) < (compactActiveTurn ? 256 : LIMITS.archiveAbove) || m.toolName === 'mira_memory') continue;
       const source = index.messages.get(keyFor(m)); if (!source || source.text !== text || source.isError !== false) continue;
-      projected[i] = { ...m, content: [{ type: 'text', text: JSON.stringify({ kind: 'earlier-tool-output', ref: source.ref,
-        entryId: source.entryId, sourceHash: hash(source.text), bytes: source.bytes, note: 'Exact earlier text remains in this session. Use mira_memory read if needed. Not a rerun or current verification.' }) }] };
+      const marker = { kind: 'earlier-tool-output', ref: source.ref, bytes: source.bytes };
+      projected[i] = { ...m, content: [{ type: 'text', text: JSON.stringify(compactActiveTurn
+        ? { ...marker, note: 'Use mira_memory read for exact earlier text.' }
+        : { kind: marker.kind, ref: marker.ref, entryId: source.entryId, sourceHash: hash(source.text), bytes: marker.bytes,
+          note: 'Exact earlier text remains in this session. Use mira_memory read if needed. Not a rerun or current verification.' }) }] };
       archived++;
       if (ordinarilyKept) archivedByNote++;
+    }
+  }
+  if (compactActiveTurn) {
+    const latest = messages.findLastIndex(m => m.role === 'assistant'), latestGroup = groups.at(-1)?.assistant;
+    for (let i = 0; i < latest; i++) {
+      const m = messages[i];
+      if (i !== latestGroup && m.role === 'assistant' && m.content.some(b => b.type === 'thinking'))
+        projected[i] = { ...m, content: m.content.filter(b => b.type !== 'thinking') };
     }
   }
   // Summary prose AND file lists remain verbatim: constraints can refer to a

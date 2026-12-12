@@ -24,15 +24,23 @@ export async function retryAgyTurnTermination(executorId:string):Promise<LocalEx
   const result={...await local.stop(),executorId};if(result.state==='stopped'){unresolvedProcesses.delete(executorId);stoppedProcesses.set(executorId,result);}return result;
 }
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const diagnosticFailure = /timed?\s*out|timeout|permission.*denied|auto-denied|hook.*fail|MODULE_NOT_FOUND/i;
+export const agyDiagnosticFailure = /timed?\s*out|timeout|permission.*denied|auto-denied|hook.*fail|MODULE_NOT_FOUND/i;
 /** RESOURCE_EXHAUSTED alone is ambiguous; only explicit diagnostics classify the pool. */
 export function classifyAgyFailure(text: string): 'quota-exhausted' | 'rate-limited' | undefined {
   if (/quota.*(exhaust|exceed)|(?:daily|monthly|subscription).*(?:limit.*reach|exhaust)/i.test(text)) return 'quota-exhausted';
   if (/rate[\s._-]*limit|too many requests|\b429\b/i.test(text)) return 'rate-limited';
   return undefined;
 }
+export function isAgyModelSelectionFailure(text: string): boolean {
+  return /\binvalid model selection\b|\bis not recognized as a known model\b/i.test(text) &&
+    !/\bRESOURCE_EXHAUSTED\b/i.test(text);
+}
 function object(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+export function isZeroTurnAgyFailure(result: Record<string, unknown>): boolean {
+  return typeof result.status === 'string' && result.status !== 'SUCCESS' && result.num_turns === 0 &&
+    object(result.usage) && result.usage.total_tokens === 0 && Object.values(result.usage).every(tokens => tokens === 0);
 }
 /** One bounded turn through documented stdin NDJSON; no retries, model fallback or permission bypass. */
 export async function runAgyTurn(input: AgyInput, spawnAgy: SpawnAgy = spawn,localOptions:LocalProcessOptions={}): Promise<AgyResult> {
@@ -99,10 +107,14 @@ export async function runAgyTurn(input: AgyInput, spawnAgy: SpawnAgy = spawn,loc
       const results = events.filter(event => object(event) && event.event === 'result');
       const event = results[0];
       const result = object(event) && object(event.result) ? event.result : undefined;
-      const errorText = stderr + (result?.status !== 'SUCCESS' ? String(result?.error ?? '') : '');
-      if (diagnosticFailure.test(errorText)) { finish('unconfirmed', 'cli-diagnostic-failure'); return; }
+      const errorText = stderr + (result?.status !== 'SUCCESS' ? ` ${result?.status ?? ''} ${result?.error ?? ''}` : '');
+      if (agyDiagnosticFailure.test(errorText)) { finish('unconfirmed', 'cli-diagnostic-failure'); return; }
       const poolFailure = classifyAgyFailure(errorText);
       if (poolFailure) { finish('unconfirmed', poolFailure); return; }
+      if (code !== null && code !== 0 && results.length === 1 && result && isZeroTurnAgyFailure(result) &&
+        isAgyModelSelectionFailure(errorText) && events.every(event => object(event) && (event.event === 'init' || event.event === 'result'))) {
+        finish('not-started', 'invalid-model-selection', { exitCode: code }); return;
+      }
       if (code !== 0 || results.length !== 1 || !result || result.status !== 'SUCCESS' ||
         typeof result.response !== 'string' || !result.response.trim()) {
         finish('unconfirmed', 'incomplete-result'); return;
