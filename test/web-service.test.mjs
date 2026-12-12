@@ -5,6 +5,7 @@ import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {randomBytes} from 'node:crypto';
 import {request} from 'node:http';
+import {DatabaseSync} from 'node:sqlite';
 import {createModels,fauxProvider,fauxAssistantMessage,fauxToolCall} from '@earendil-works/pi-ai';
 import {openMain} from '../src/runtime/main/main.ts';
 import {MainService} from '../src/runtime/main/main-service.ts';
@@ -42,6 +43,55 @@ test('authenticated state exposes local resources without inference or unconfigu
  assert.equal(state.resources.main.counted,0);assert.equal(state.resources.main.remainingCalls,10);
  assert.deepEqual(state.resources.workers,{agy:null});assert.equal(state.resources.openRouter.connected,false);
  assert.equal(state.resources.openRouter.spentUsd,null);assert.equal(f.faux.state.callCount,0);
+});
+
+test('owner can reconcile cross-conversation and prior-grant pool holds through the existing web API',async t=>{
+ const f=await fixture(t),auth=await f.login();
+ const model='gemini-3.8-flash-medium',pool='gemini';
+ let workerCalls=0;
+ f.config.workerGrant={id:'current',expiresAt:Date.now()+60000,maxCalls:4,executable:process.execPath,cwd:f.config.directory,
+  models:{[model]:pool},timeoutMs:3000};
+ f.config.approveWorker=()=>true;
+ f.config.runWorker=async()=>{workerCalls++;throw Error('unexpected worker call');};
+ const main=await f.service.main('work');
+ const db=new DatabaseSync(join(f.config.directory,'agy.sqlite'));
+ try{
+  const insert=db.prepare('INSERT INTO agy_attempts VALUES (?,?,?,?,?,?,?,?,?,?)');
+  const foreignResult=JSON.stringify({reason:'timeout',prompt:'private prompt',response:'private response',stdout:'private stdout',stderr:'private stderr'});
+  insert.run('foreign-attempt','current','fingerprint','foreign-work',1,model,pool,null,'unconfirmed',foreignResult);
+  insert.run('crashed-attempt','prior','fingerprint','work',1,model,pool,null,'running','invalid JSON');
+  const expected=[{id:'foreign-attempt',state:'unconfirmed',pool,crossConversation:true,reason:'timeout'},
+    {id:'crashed-attempt',state:'running',pool,crossConversation:false}];
+  const status=main.status();
+  assert.deepEqual(status.workers,[]);
+  assert.deepEqual(status.poolRecoveryWorkers,expected);
+  assert.doesNotMatch(JSON.stringify(status.resources),/foreign-attempt|foreign-work|private/);
+
+  const response=await f.request('/api/state',{auth});assert.equal(response.status,200);
+  const state=await response.json();
+  assert.deepEqual(state.workers,[]);
+  assert.deepEqual(state.poolRecoveryWorkers,expected.map(hold=>({...hold,category:'result-unknown'})));
+  assert.doesNotMatch(JSON.stringify(state),/foreign-work|private prompt|private response|private stdout|private stderr/);
+
+  const reconcile=(callId,headers)=>f.request('/api/reconcile',{auth,headers,data:{callId,target:'worker'}});
+  assert.equal((await reconcile('foreign-attempt',{'X-Mira-CSRF':'bad'})).status,403);
+  assert.equal((await reconcile('foreign-attempt',{Origin:'https://other.example'})).status,403);
+  const missing=await reconcile('missing-attempt');assert.equal(missing.status,404);
+  assert.deepEqual(await missing.json(),{error:'recovery-selection-required-see-status'});
+  const first=await reconcile('foreign-attempt');assert.equal(first.status,200);
+  assert.deepEqual((await first.json()).poolRecoveryWorkers,[{...expected[1],category:'result-unknown'}]);
+  assert.throws(()=>main.reconcile('worker',{outcome:'sent-unknown',executionStopped:true,evidence:'test decision'}),
+    {message:'recovery-selection-required-see-status'});
+  const last=await reconcile('crashed-attempt');assert.equal(last.status,200);
+  const after=await last.json();assert.deepEqual(after.poolRecoveryWorkers,[]);
+  assert.equal(after.resources.workers.agy.pools.gemini.needsReconciliation,false);
+  assert.deepEqual(db.prepare('SELECT state,result FROM agy_attempts ORDER BY rowid').all().map(r=>[r.state,r.result]),
+    [['reconciled-sent-unknown',foreignResult],['reconciled-sent-unknown','invalid JSON']]);
+  assert.deepEqual(db.prepare('SELECT originalState,decision FROM recovery_decisions ORDER BY rowid').all().map(row=>{
+    const decision=JSON.parse(row.decision);return [row.originalState,decision.outcome,decision.executionStopped];
+  }),[['unconfirmed','sent-unknown',true],['running','sent-unknown',true]]);
+  assert.equal(f.faux.state.callCount,0);assert.equal(workerCalls,0);
+ }finally{db.close();}
 });
 
 test('authenticated state summarizes context capacity and compaction without inference',async t=>{

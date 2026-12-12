@@ -245,3 +245,21 @@ test('live-attention banner surfaces inline recovery button above the composer a
  assert.equal(banner.hidden,true);
  assert.equal(banner.textContent,'');
 });
+
+test('cross-conversation holds show pool names, never display IDs, and post one worker decision per hold',async()=>{
+ const hold={id:'prior-hold-private-id',state:'running',pool:'claude',category:'result-unknown',crossConversation:true};
+ const second={...hold,id:'second-private-id',state:'unconfirmed',pool:'gemini'};
+ const f=await client(base(),{poolRecoveryWorkers:[hold,hold,second]});
+ const banner=f.elements.get('live-attention');
+ assert.equal(banner.hidden,false);
+ for(const text of [banner.textContent,f.text()]){
+  assert.match(text,/其他對話.*鎖住了幫手 AI 通道（claude、gemini）/);
+  assert.match(text,/Mira 不會重送任何呼叫/);
+  assert.doesNotMatch(text,/prior-hold-private-id|second-private-id/);
+ }
+ assert.match(f.elements.get('progress').textContent,/2 個幫手 AI 通道待解鎖（其他對話）/);
+ const control=node(banner,n=>n.text==='當作沒完成，繼續');
+ await control.onclick();
+ assert.deepEqual(f.calls.filter(call=>call.method==='POST').map(call=>[call.path.split('?')[0],JSON.parse(call.body)]),
+  [['/api/reconcile',{callId:hold.id,target:'worker'}],['/api/reconcile',{callId:second.id,target:'worker'}]]);
+});

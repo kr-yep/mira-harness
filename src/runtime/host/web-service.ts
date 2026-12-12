@@ -248,6 +248,9 @@ export async function serveMainWeb(options:Options){
       workers:status.main.workers.map(worker=>({id:worker.id,state:worker.state,pool:worker.pool,category:callCategory(worker.state),...workerIdentity(worker,status.main.binding.revision),
         ...('progress' in worker?{progress:workerProgress(worker.progress)}:{}),
         ...('reason' in worker?{reason:workerReasons.get(String(worker.reason))??'unknown'}:{})})),
+      poolRecoveryWorkers:(status.main.poolRecoveryWorkers??[]).map(worker=>({id:worker.id,state:worker.state,pool:worker.pool,
+        category:'result-unknown' as const,crossConversation:worker.crossConversation,
+        ...(worker.reason?{reason:workerReasons.get(String(worker.reason))??'unknown'}:{})})),
       reviews:(status.main.reviews??[]).map(r=>({state:r.state,at:r.at,drafter:r.drafter,drafterFamilies:r.drafterFamilies,route:r.route,model:r.model,
         reviewerFamily:r.reviewerFamily,sameFamily:r.sameFamily,skipped:r.skipped.map(s=>({family:s.family,route:s.route,reason:s.reason})),reason:r.reason})),
       permissionAudit:(status.main.permissionAudit??[]).slice(-20).map(e=>({at:e.at,tool:e.tool,tier:e.tier,
@@ -576,8 +579,17 @@ export async function serveMainWeb(options:Options){
         if(Object.keys(input).some(k=>!['callId','target'].includes(k))||typeof input.callId!=='string'||!input.callId||input.callId.length>300||
           (input.target!==undefined&&input.target!=='main'&&input.target!=='worker'))throw new HttpError(400,'invalid-reconcile');
         if(service.activeWorkCount>0)throw new HttpError(409,'reconcile-busy');
-        await service.reconcile(workId,input.target==='worker'?'worker':'main',input.callId,{outcome:'sent-unknown',executionStopped:true,
-          evidence:'owner marked this call unfinished in the web page; the host was not running it; nothing was resent'});
+        try{
+          await service.reconcile(workId,input.target==='worker'?'worker':'main',input.callId,{outcome:'sent-unknown',executionStopped:true,
+            evidence:'owner marked this call unfinished in the web page; the host was not running it; nothing was resent'});
+        }catch(error){
+          const code=error instanceof Error?error.message:'';
+          if(code==='service-work-busy'||code==='main-busy')throw new HttpError(409,'reconcile-busy');
+          if(code==='recovery-selection-required-see-status'||code==='unknown-worker-attempt')throw new HttpError(404,code);
+          if(['recovery-executor-still-live','recovery-executor-not-local','request-not-reconcilable','recovery-outcome-mismatch',
+            'reconciliation-conflict','recovery-outside-work'].includes(code))throw new HttpError(409,code);
+          throw error;
+        }
         break;
       }
       case '/api/stop':await service.stopWork(workId);break;

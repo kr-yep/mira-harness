@@ -2281,19 +2281,29 @@ export async function openMain(options: MainOptions) {
       refreshProviderUsage:async()=>{authority.assertCurrent(binding);assertPolicy();return options.providerUsage?options.providerUsage.refresh():{enabled:false};},
       status() {
         const requestId=journal.get<string>(activeKey);
+        const resourceStatus=resources();
+        const currentWorkers=workers();
+        const workerStatuses=currentWorkers.flatMap(w=>w.attempts().filter(a=>a.workId===work.id).map(a=>{
+          const result=w.inspect(a.id).result;
+          const identity=w.statusIdentity(a.id,agentByWorker(w)?'agy':workerRoute(w) as 'agy'|'pi'|'local-openai'|'openrouter');
+          return {id:a.id,state:a.state,pool:a.pool,workId:a.workId,route:workerRoute(w),...identity,
+            historical:identity.revision===null?null:identity.revision!==binding.revision,
+            ...(result&&'reason' in result?{reason:result.reason}:{}),
+            ...(a.revision===binding.revision?{progress:w===worker?worker.progress(a.id,binding):{cursor:0,timing:w.timing(a.id)}}:{})};
+        }));
+        const seen=new Set(workerStatuses.map(a=>a.id));
+        const poolRecoveryWorkers=currentWorkers.flatMap(w=>w.unconfirmedPoolHolds()).flatMap(row=>{
+          if(seen.has(row.id))return [];
+          seen.add(row.id);
+          return [{id:row.id,pool:row.pool,state:row.state,crossConversation:row.workId!==work.id,
+            ...(row.reason?{reason:row.reason}:{})}];
+        });
         return { binding,contextProjection:{enabled:projectionEnabled,stats:journal.get('context-projection:'+conversationKey)},routedContext:routePacket(), active:requestId?{requestId,message:journal.get<{message:string}>('input:'+conversationKey+':'+requestId)?.message,
           finished:!!journal.get(outcomes(requestId)),stopped:journal.get<StoppedTurn>(stoppedKey(requestId))}:undefined, calls:journal.calls(), unresolvedCalls:journal.unresolvedCalls(binding.workId),
           recoveryCalls:journal.calls().filter(call=>journal.get<Binding>('call-binding:'+call.id)?.workId===work.id),continuity:continuity.status,
-          historyRecovery:historyRecovery?.status()??null,resources:resources(),
+          historyRecovery:historyRecovery?.status()??null,resources:resourceStatus,
           permissionAudit:options.permissions?readPermissionAudit(join(directory,'permission-audit.jsonl'),work.id):[],
-          workers:workers().flatMap(w=>w.attempts().filter(a=>a.workId===work.id).map(a=>{
-            const result=w.inspect(a.id).result;
-            const identity=w.statusIdentity(a.id,agentByWorker(w)?'agy':workerRoute(w) as 'agy'|'pi'|'local-openai'|'openrouter');
-            return {id:a.id,state:a.state,pool:a.pool,workId:a.workId,route:workerRoute(w),...identity,
-              historical:identity.revision===null?null:identity.revision!==binding.revision,
-              ...(result&&'reason' in result?{reason:result.reason}:{}),
-              ...(a.revision===binding.revision?{progress:w===worker?worker.progress(a.id,binding):{cursor:0,timing:w.timing(a.id)}}:{})};
-          })),
+          workers:workerStatuses,poolRecoveryWorkers,
           reviews:reviewRecords(work.id),discussions:journal.entries<DiscussionRecord>('discussion:'+work.id+':') };
       },
       /** Trusted host only. Omit id only if exactly one unresolved attempt exists. */
@@ -2308,14 +2318,17 @@ export async function openMain(options: MainOptions) {
         const pending=new Set([...rows.filter(r=>['pending','running','unconfirmed','quota-exhausted','rate-limited'].includes(r.state))
           .map(r=>r.id),...requests]);
         const selected=id??(pending.size===1?[...pending][0]:undefined);
-        if(!selected||(!rows.some(r=>r.id===selected)&&!requests.includes(selected)))throw Error('recovery-selection-required-see-status');
+        if(!selected)throw Error('recovery-selection-required-see-status');
         if(target==='main'){
+          if(!rows.some(r=>r.id===selected))throw Error('recovery-selection-required-see-status');
           const owner=journal.get<Binding>('call-binding:'+selected);
           if(owner&&owner.workId!==work.id)throw Error('recovery-outside-work');
           journal.reconcile(selected,decision);
         }else{
-          const worker=workerRows.find(r=>r.id===selected)?.worker;
           const authorityPending=requests.includes(selected);
+          const worker=workerRows.find(r=>r.id===selected)?.worker??(id!==undefined&&!authorityPending?
+            workers().find(w=>w.unconfirmedPoolHolds().some(hold=>hold.id===selected)):undefined);
+          if(!worker&&!authorityPending)throw Error('recovery-selection-required-see-status');
           if(authorityPending&&(!decision||decision.executionStopped!==true||
             !['completed','not-sent','sent-unknown'].includes(decision.outcome)||
             (decision.outcome==='completed'&&decision.receipt==null)||

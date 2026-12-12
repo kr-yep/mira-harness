@@ -12,6 +12,7 @@ const model='claude-sonnet-5-5-high';
 const completed={state:'completed',conversationId:'01234567-89ab-cdef-0123-456789abcdef',
  response:'candidate',numTurns:1,usage:{input_tokens:2,output_tokens:3,total_tokens:5},
  stdout:'raw',stderr:'',wallMs:10,exitCode:0};
+const unfinished={outcome:'sent-unknown',executionStopped:true,evidence:'Owner verified that the old execution stopped'};
 function setup(t,{run=async()=>completed,maxCalls=5,approve=()=>true,now=Date.now,window,expiresAt=now()+60000}={}){
  const dir=mkdtempSync(join(tmpdir(),'mira-agy-test-'));
  const authority=new WorkAuthority(join(dir,'work.sqlite'));authority.create('work');authority.create('other');
@@ -44,7 +45,12 @@ for(const reason of ['transport-failed','quota-exhausted','rate-limited'])test(`
   run:async()=>({...completed,state:'unconfirmed',reason})});
  await f.worker.dispatch(f.attempt('one'));now+=20000;f.reopen();
  assert.equal(f.worker.resources().counted,0);assert.equal(f.worker.resources().lifetimeCounted,1);
- await assert.rejects(f.worker.dispatch(f.attempt('two')),/reconciliation|pool-exhausted|pool-rate-limited/);assert.equal(f.calls,1);
+ const expected={
+  'transport-failed':/^worker-pool-needs-reconciliation: pool "claude" .*reconcile\/unlock it in the web UI$/,
+  'quota-exhausted':/^agy-pool-exhausted: pool "claude" .*switch to another vendor\/route or wait for quota refresh$/,
+  'rate-limited':/^agy-pool-rate-limited: pool "claude" is temporarily rate-limited until 2026-10-09T00:00:50\.000Z; .*wait for cooldown$/,
+ };
+ await assert.rejects(f.worker.dispatch(f.attempt('two')),{message:expected[reason]});assert.equal(f.calls,1);
 });
 
 test('resource view preserves cross-grant pool failures without exposing another work or resetting counts',async t=>{
@@ -80,8 +86,31 @@ test('resource view distinguishes owned running work from a foreign executor and
  const other=new AgyWorker(join(f.dir,'agy.sqlite'),f.authority,{...f.grant,id:'observer'},()=>true,async()=>completed);
  try{assert.equal(other.resources().running,0);assert.equal(other.resources().totalHeld,1);
   assert.equal(other.resources().pools.claude.needsReconciliation,true);
+  assert.deepEqual(f.worker.unconfirmedPoolHolds(),[]);
+  assert.throws(()=>f.worker.reconcile('live',unfinished),{message:'recovery-executor-still-live'});
+  assert.throws(()=>other.reconcile('live',unfinished),{message:'recovery-executor-still-live'});
  }finally{other.close();release(completed);await f.worker.collect('live',{workId:'work',revision:1},1000);}
  assert.equal(f.worker.resources().totalHeld,0);assert.equal(f.worker.resources().counted,1);
+});
+test('host can unlock a foreign work hold from a prior grant in its own pool and preserves the original attempt',async t=>{
+ const f=setup(t,{run:async()=>({...completed,state:'unconfirmed',reason:'timeout'})});
+ await f.worker.dispatch(f.attempt('prior',{binding:{workId:'other',revision:1},prompt:'private brief'}));
+ await f.worker.dispatch(f.attempt('outside',{model:'gemini-3.8-flash-medium'}));
+ const next=new AgyWorker(join(f.dir,'agy.sqlite'),f.authority,{...f.grant,id:'next',models:{[model]:'claude','claude-alias':'claude'}},
+  ()=>true,async()=>completed);
+ try{
+  assert.deepEqual(next.unconfirmedPoolHolds(),[{id:'prior',pool:'claude',workId:'other',state:'unconfirmed',reason:'timeout'}]);
+  assert.throws(()=>next.reconcile('outside',unfinished),{message:'unknown-worker-attempt'});
+  next.reconcile('prior',unfinished);
+  assert.deepEqual(next.unconfirmedPoolHolds(),[]);
+  assert.equal(next.resources().pools.claude.needsReconciliation,false);
+  assert.equal(f.worker.inspect('prior').state,'reconciled-sent-unknown');
+  assert.equal(f.worker.inspect('prior').result.reason,'timeout');
+  assert.equal(f.worker.resources().counted,2);
+  const [{id,originalState,decision}]=f.worker.recoveryDecisions();
+  assert.deepEqual({id,originalState,decision},{id:'prior',originalState:'unconfirmed',decision:unfinished});
+  await next.dispatch(f.attempt('fresh'));
+ }finally{next.close();}
 });
 test('completed replay survives reopening without a second call; conflicts rejected',async t=>{
  const f=setup(t);await f.worker.dispatch(f.attempt('one'));f.reopen();
@@ -141,9 +170,10 @@ test('concurrent attempts in one pool cannot both launch',async t=>{
  let release;
  const f=setup(t,{run:()=>new Promise(resolve=>{release=resolve;})});
  const first=f.worker.dispatch(f.attempt('one'));
- // A locally running worker is busy, not an unknown execution needing host reconciliation.
- await assert.rejects(f.worker.dispatch(f.attempt('two')),/pool-busy-collect-existing-worker/);
- release(completed);await first;assert.equal(f.calls,1);
+ try{
+  await assert.rejects(f.worker.dispatch(f.attempt('two')),{message:/^agy-pool-busy-collect-existing-worker: pool "claude" .*call collect_agent on the running worker/});
+ }finally{release(completed);await first;}
+ assert.equal(f.calls,1);
 });
 test('quota exhaustion stops this pool but not a different authorized pool',async t=>{
  const f=setup(t,{run:async()=>({...completed,state:'unconfirmed',reason:'quota-exhausted'})});

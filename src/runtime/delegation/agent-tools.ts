@@ -139,7 +139,7 @@ export function agentTools(options: { runtimeId: string; authority: WorkAuthorit
       let targetDir:string|undefined;
       if(args.targetDir!==undefined){
         if(typeof args.targetDir!=='string'||!options.resolveTargetDir)throw Error('invalid-agent-target');
-        if(args.files===undefined)throw Error('agent-target-files-required');
+        if(args.files===undefined)throw Error('agent-target-files-required: when targetDir is set, pass files (relative paths to copy into the candidate) or pass files: [] only for new-file tasks');
         targetDir=options.resolveTargetDir(id,args.targetDir);
       }
       if(targetDir!==undefined&&!route.worker.isolatedCandidate)throw Error('agent-target-requires-candidate-copy');

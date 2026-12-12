@@ -142,10 +142,14 @@ test('without targetDir the workspace still checks and publishes and source_pack
 
 test('targetDir without an explicit files list cannot launch an empty candidate',async t=>{
   const f=await fixture(t);
+  let toolResult;
   await f.run([call('start_agent',{agent:'openai',model,withhold:[],targetDir:f.target}),c=>{
-    toolError(c,/agent-target-files-required/);
+    toolResult=lastTool(c);
     return fauxAssistantMessage('Stopped.');
   }]);
+  assert.equal(toolResult?.isError,true);
+  assert.match(toolResult.content.find(b=>b.type==='text').text,
+    /^\[error\] agent-target-files-required: when targetDir is set, pass files \(relative paths to copy into the candidate\) or pass files: \[\] only for new-file tasks$/m);
   assert.equal(existsSync(f.promptLog),false);
 });
 

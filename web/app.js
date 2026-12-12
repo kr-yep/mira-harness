@@ -649,13 +649,22 @@ function renderResources(resources,state){
 /** Only what the owner can act on; nothing when all is well. */
 function unknownRecoveryCalls(state){
   if(!state)return [];
-  // Calls whose result never came back, Mira's own and her helpers'. Past limits of helpers are history, not shown.
-  return [...(state.recoveryCalls??[]).filter(call=>call.category==='result-unknown').map(call=>({id:call.id,target:'main'})),
-    ...(state.workers??[]).filter(worker=>worker.category==='result-unknown').map(worker=>({id:worker.id,target:'worker'}))];
+  const calls=(state.recoveryCalls??[]).filter(call=>call.category==='result-unknown').map(call=>({id:call.id,target:'main'}));
+  const seen=new Set(calls.map(call=>call.id));
+  for(const worker of [...(state.workers??[]),...(state.poolRecoveryWorkers??[])]){
+    if(worker.category!=='result-unknown'||seen.has(worker.id))continue;
+    seen.add(worker.id);
+    calls.push({id:worker.id,target:'worker',pool:worker.pool,crossConversation:!!worker.crossConversation});
+  }
+  return calls;
 }
 function appendUnknownCallRecovery(container,unknownCalls){
-  container.append(node('p',unknownCalls.length===1?'有一次呼叫中途斷掉，不確定模型有沒有收到。Mira 不會自己重送。'
-    :'有 '+unknownCalls.length+' 次呼叫中途斷掉，不確定模型有沒有收到。Mira 不會自己重送。'));
+  const crossConversation=unknownCalls.filter(call=>call.crossConversation);
+  const pools=[...new Set(crossConversation.map(call=>call.pool).filter(Boolean))];
+  const copy=crossConversation.length?`其他對話中有呼叫的結果尚未確認，鎖住了幫手 AI 通道${pools.length?`（${pools.join('、')}）`:''}。Mira 不會重送任何呼叫。`
+    :unknownCalls.length===1?'有一次呼叫中途斷掉，不確定模型有沒有收到。Mira 不會自己重送。'
+    :'有 '+unknownCalls.length+' 次呼叫中途斷掉，不確定模型有沒有收到。Mira 不會自己重送。';
+  container.append(node('p',copy));
   const result=node('p','','subtle');result.setAttribute('role','status');
   const control=button('當作沒完成，繼續',async()=>{
     if(!current||!csrf)return;const owner=readContext();control.disabled=true;result.textContent='正在記下…';
@@ -672,7 +681,7 @@ function renderLiveAttention(state){
   if(!unknownCalls.length){box.hidden=true;box.replaceChildren();return;}
   const card=node('div','','attention-card');
   const head=node('div','','attention-header');
-  head.append(node('span','需要確認','attention-badge'),node('strong','上一輪有呼叫中途斷掉'));
+  head.append(node('span','需要確認','attention-badge'),node('strong',unknownCalls.some(call=>call.crossConversation)?'有幫手 AI 通道待解鎖':'上一輪有呼叫中途斷掉'));
   card.append(head);
   appendUnknownCallRecovery(card,unknownCalls);
   box.replaceChildren(card);
@@ -1117,8 +1126,11 @@ async function refreshOnce(owns){
   const sourceProgress=state.paused?'來源對話已暫停':state.running?(state.localModel==='starting'?'正在叫醒 Mira…（大約要一分鐘）':'Mira 正在處理'+waited(runningSince.at)):state.active?.stopped?.nextAction==='follow-up'?'上一輪已停止，可接續':!$('execution-status').hidden?'請先處理使用上的限制':queued?'工作已排隊':'';
   const activeWorkers=(state.workers??[]).filter(worker=>worker.state==='running').length;
   const unknownWorkers=(state.workers??[]).filter(worker=>worker.state==='unconfirmed');
+  const poolHolds=(state.poolRecoveryWorkers??[]).filter(worker=>worker.category==='result-unknown');
+  const heldPools=new Set(poolHolds.map(worker=>worker.pool));
   const workerProgress=[activeWorkers?`${activeWorkers} 個幫手 AI 執行中`:'',unknownWorkers.length?
-    `${unknownWorkers.length} 個幫手 AI 的結果待確認${unknownWorkers.some(worker=>worker.reason==='timeout')?'（含逾時）':''}`:''].filter(Boolean).join('；');
+    `${unknownWorkers.length} 個幫手 AI 的結果待確認${unknownWorkers.some(worker=>worker.reason==='timeout')?'（含逾時）':''}`:'',
+    heldPools.size?`${heldPools.size} 個幫手 AI 通道待解鎖${poolHolds.every(worker=>worker.crossConversation)?'（其他對話）':''}`:''].filter(Boolean).join('；');
   $('progress').textContent=[sourceProgress,workerProgress,routeProgress].filter(Boolean).join('；')||'對話紀錄已載入';
   $('runtime-info').textContent='';
   renderReminders(state.reminders);renderWelcome(state.diary);

@@ -237,7 +237,25 @@ export class SubscriptionWorker {
       expiresAt:this.grant.expiresAt,expired:now>=this.grant.expiresAt,running,maxConcurrent:this.grant.maxConcurrent??1,
       totalLimit,totalHeld,pools,accountQuota:'not-observed' as const};
   }
-  reconcile(id: string, decision: RecoveryDecision): void { if(!this.row(id))throw Error('unknown-worker-attempt');this.recovery.reconcile(id, decision); }
+  /** Host-only view of attempts holding the pools in this grant. */
+  unconfirmedPoolHolds(): {id:string;pool:string;workId:string;state:string;reason?:string}[] {
+    const query=this.db.prepare("SELECT id,pool,workId,state,result FROM agy_attempts WHERE pool=? AND state IN ('running','unconfirmed') ORDER BY rowid");
+    return [...new Set(Object.values(this.grant.models))].flatMap(pool=>query.all(pool).flatMap(row=>{
+      const id=String(row.id),state=String(row.state);
+      if(state!=='unconfirmed'&&this.jobs.has(id))return [];
+      let reason:unknown;
+      try{if(row.result)reason=JSON.parse(String(row.result))?.reason;}catch{/* legacy result is unreadable */}
+      return [{id,pool,workId:String(row.workId),state,...(typeof reason==='string'&&reason.trim()?{reason}:{})}];
+    }));
+  }
+  reconcile(id: string, decision: RecoveryDecision): void {
+    if(!this.row(id)){
+      const row=this.db.prepare('SELECT pool FROM agy_attempts WHERE id=?').get(id);
+      if(!row||!Object.values(this.grant.models).includes(String(row.pool)))throw Error('unknown-worker-attempt');
+    }
+    if(this.jobs.has(id))throw Error('recovery-executor-still-live');
+    this.recovery.reconcile(id,decision);
+  }
   /** Owner 2026-11-23 (「照順序做」, limits audit item 2): a rate-limited or quota-exhausted attempt used to block its
    * pool until someone recorded pool-restored by hand. The hold now ends by itself and is recorded as that same
    * recovery decision, so the attempt, its result and its counted call stay as they were. A rate limit ends after
@@ -363,7 +381,7 @@ export class SubscriptionWorker {
       !prompt.trim() || Buffer.byteLength(prompt) > 256 * 1024 || !Object.hasOwn(this.grant.models, model))
       throw new Error('invalid-agy-attempt');
     const pool = this.grant.models[model]!;
-    this.releasePoolHolds(this.now());
+    const rateLimitedUntil=this.releasePoolHolds(this.now());
     let prepared=this.settings.prepare?.(attempt)??{prompt,applied:[]};
     const egress=this.settings.egress?.(attempt,prepared.prompt);
     if(egress)prepared={...prepared,prompt:egress.prompt};
@@ -399,15 +417,20 @@ export class SubscriptionWorker {
       if('clockRegressed' in usage&&usage.clockRegressed)throw Error('call-window-clock-regressed');
       if (!usage.remainingCalls) throw new Error('agy-call-limit');
       const unresolved=this.db.prepare("SELECT id,state FROM agy_attempts WHERE pool=? AND state IN ('running','unconfirmed')").all(pool);
-      if(unresolved.some(r=>r.state==='unconfirmed'||!this.jobs.has(String(r.id))))throw Error('worker-pool-needs-reconciliation');
-      if(unresolved.length>=(this.grant.maxPerPool?.[pool]??this.grant.maxConcurrent??1))throw Error('agy-pool-busy-collect-existing-worker');
+      if(unresolved.some(r=>r.state==='unconfirmed'||!this.jobs.has(String(r.id))))
+        throw Error(`worker-pool-needs-reconciliation: pool "${pool}" is locked by an unconfirmed previous attempt and will not auto-release; do not retry this pool — switch to another vendor/route or ask the owner to reconcile/unlock it in the web UI`);
+      if(unresolved.length>=(this.grant.maxPerPool?.[pool]??this.grant.maxConcurrent??1))
+        throw Error(`agy-pool-busy-collect-existing-worker: pool "${pool}" is already at max concurrency; call collect_agent on the running worker before starting another call on this pool`);
       if(Number(this.db.prepare("SELECT count(*) AS n FROM agy_attempts WHERE state='running' AND grantId=?").get(this.grant.id)?.n)>=(this.grant.maxConcurrent??1))throw Error('agy-concurrency-limit');
       const totalLimit=Number(this.db.prepare('SELECT total FROM worker_limits WHERE id=1').get()?.total??32);
       if(Number(this.db.prepare("SELECT count(*) AS n FROM agy_attempts WHERE state IN ('running','unconfirmed')").get()?.n)>=totalLimit)throw Error('total-worker-concurrency-limit');
       if (this.db.prepare("SELECT id FROM agy_attempts WHERE pool=? AND state='quota-exhausted' LIMIT 1")
-        .get(pool)) throw new Error('agy-pool-exhausted');
+        .get(pool)) throw Error(`agy-pool-exhausted: pool "${pool}" is paused due to exhausted quota; do not retry this pool — switch to another vendor/route or wait for quota refresh`);
       if (this.db.prepare("SELECT id FROM agy_attempts WHERE pool=? AND state='rate-limited' LIMIT 1")
-        .get(pool)) throw new Error('agy-pool-rate-limited');
+        .get(pool)) {
+        const until=rateLimitedUntil[pool]!==undefined?` until ${new Date(rateLimitedUntil[pool]!).toISOString()}`:'';
+        throw Error(`agy-pool-rate-limited: pool "${pool}" is temporarily rate-limited${until}; do not retry this pool now — switch to another vendor/route or wait for cooldown`);
+      }
       if (previousRequestId) {
         const parent = this.row(previousRequestId);
         if (!parent || parent.grantId !== this.grant.id || parent.state !== 'completed' || !parent.result ||
