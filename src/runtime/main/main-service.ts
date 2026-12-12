@@ -7,6 +7,7 @@ import {branchSourceBlockers,type BranchSourceSnapshot} from './branch-source.ts
 import {InputFileStore,type InputFileProvider} from '../knowledge/input-file-store.ts';
 import {PastedImageStore,validateImageRefs,type PastedImageRef} from '../knowledge/pasted-images.ts';
 import {liveStreamHub} from '../host/live-stream.ts';
+import {maybeRunCliUpdateCheck} from '../host/cli-update-check.ts';
 import {hostApprovalGate} from '../host/approval-gate.ts';
 import {validateTextUploadPolicy,type DecodePolicy} from '../knowledge/input-file-format.ts';
 import {validateDocumentInputPolicy,type DocumentInputPolicy} from '../documents/document-input-format.ts';
@@ -157,7 +158,9 @@ export class MainService {
     if(this.stopping)throw Error('service-stopping');
     const entry=projectId===undefined?undefined:this.projectBindings.find(p=>p.id===projectId);
     if(projectId!==undefined&&!entry)throw Error('conversation-project-not-configured');
-    const chat=this.inbox.createConversation(requestId,entry?{id:entry.id,profileHash:entry.profileHash}:undefined);this.changed();return chat;
+    const chat=this.inbox.createConversation(requestId,entry?{id:entry.id,profileHash:entry.profileHash}:undefined);this.changed();
+    maybeRunCliUpdateCheck(undefined, undefined, { stateDir: join(dirname(this.options.inboxFile), 'cli-update'), skipBinaries: this.activeWorkCount > 0 });
+    return chat;
   }
   createBranch(requestId:string,sourceConversationId:string,cutoffRequestId:string,carriedRequestIds:readonly string[]){
     if(this.stopping)throw Error('service-stopping');
