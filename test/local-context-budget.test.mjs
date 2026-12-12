@@ -146,7 +146,7 @@ test('Main hard capacity rejection settles clearly before reservation, preserves
   assert.equal(f.main.status().calls.length,0);assert.equal(f.main.status().resources.main.remainingCalls,4);
   assert.deepEqual(f.packets.map(p=>p.url),['/apply-template','/tokenize']);
   const stats=f.main.status().contextProjection.stats;assert.equal(stats.capacity.state,'blocked');assert.equal(stats.capacity.extraInferenceCalls,0);
-  const policy=JSON.parse(saved(f.directory,policyKey));assert.equal(policy.schema,3);assert.equal(policy.strategy,'pressure-full-3-1');
+  const policy=JSON.parse(saved(f.directory,policyKey));assert.equal(policy.schema,5);assert.equal(policy.strategy,'turn-boundary-pressure-v1');
   assert.equal(policy.budget.serializer,'local-main-packet-1');assert.equal(policy.budget.hardInputCap,27648);
   assert.doesNotMatch(JSON.stringify(policy),/count|function|必要原文/);
   assert.ok(f.packets[0].body.messages.some(m=>m.content?.includes('必要原文🙂\r\n不可截斷')));

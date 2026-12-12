@@ -15,6 +15,8 @@ export type MainAuth = ((signal?: AbortSignal, request?: {id:string;model:Model<
   & {settle?:(id:string,state:string,message?:AssistantMessage)=>void};
 /** errorMessage prefix of a provider error that proves the request never left the machine (the connection never opened). */
 export const REQUEST_NOT_SENT='request-not-sent: ';
+/** A pre-send cut of a Durable transcript; the transcript itself is never rewritten. */
+export type AutomaticContextHandoff=Readonly<{schema:1;taskId:string;turn:number;drop:number;messageCount:number;transcriptHash:string}>;
 export type MainRequestObserver={requested:(id:string,binding:Binding,context:Context)=>void;
   settled:(id:string,binding:Binding,state:string,message?:AssistantMessage)=>void};
 export const digest = (value: unknown): string => createHash('sha256').update(JSON.stringify(value, (_key, item) =>
@@ -123,6 +125,12 @@ export class MainJournal {
     const encoded = JSON.stringify(value);
     this.db.prepare('INSERT OR IGNORE INTO state VALUES (?,?)').run(key, encoded);
     if (this.db.prepare('SELECT value FROM state WHERE key=?').get(key)?.value !== encoded) throw new Error('main-state-conflict');
+  }
+  automaticContextHandoffs(conversation:string):AutomaticContextHandoff[] {
+    return this.entries<AutomaticContextHandoff>('automatic-context-handoff:'+conversation+':');
+  }
+  recordAutomaticContextHandoff(conversation:string,event:AutomaticContextHandoff):void {
+    this.fixed('automatic-context-handoff:'+conversation+':'+event.turn,event);
   }
   /** Commit immutable related records together; never take ownership of an outer transaction. */
   fixedBatch(entries:readonly (readonly [string,unknown])[]):void {

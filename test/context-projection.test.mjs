@@ -102,21 +102,21 @@ test('a long plain conversation leaves out its oldest whole turns with an index 
  await assert.rejects(projectPressureContext('chat',huge,{budget,count},[turns[0]]),error=>error.capacity.state==='blocked');
 });
 
-test('schema 3 pressure strategy is pinned on new conversations while saved schema 2 and its exact bytes remain fixed',()=>{
+test('schema 5 pressure strategy is pinned on new conversations while saved schema 2 and 3 remain fixed',()=>{
  const store=new Map(),journal={get:key=>store.get(key),fixed:(key,value)=>{assert.equal(store.has(key),false);store.set(key,value);}};
  const counter={budget:localContextBudget(65536,16384,'a'.repeat(64)),count:async()=>100};
  const options={journal,provider:'local-openai',model:'Qwen3.8-27B',counter,connectionProfile:'a'.repeat(64),newConversation:true};
  assert.equal(resolveContextProjectionPolicy({...options,key:'new'}),1);
- const policy=store.get('new'),bytes=JSON.stringify(policy);assert.equal(policy.schema,3);assert.equal(policy.strategy,'pressure-full-3-1');
+ const policy=store.get('new'),bytes=JSON.stringify(policy);assert.equal(policy.schema,5);assert.equal(policy.strategy,'turn-boundary-pressure-v1');
  assert.equal(resolveContextProjectionPolicy({...options,key:'new',newConversation:false}),1);assert.equal(JSON.stringify(store.get('new')),bytes);
  const schema2={schema:2,recentGroups:1,budget:counter.budget};store.set('old',schema2);
  assert.equal(resolveContextProjectionPolicy({...options,key:'old',newConversation:false}),1);assert.equal(store.get('old'),schema2);
+ const schema3={schema:3,strategy:'pressure-full-3-1',budget:counter.budget};store.set('old3',schema3);
+ assert.equal(resolveContextProjectionPolicy({...options,key:'old3',newConversation:false}),1);assert.equal(store.get('old3'),schema3);
  for(const invalid of [{...policy,strategy:'pressure-1'}, {...policy,recentGroups:1}]){
   store.set('invalid',invalid);const before=JSON.stringify(invalid);
   assert.throws(()=>resolveContextProjectionPolicy({...options,key:'invalid'}),/invalid-/);assert.equal(JSON.stringify(store.get('invalid')),before);
  }
- 
- 
 });
 test('one recent group projects only older large successful outputs with exact Unicode and CRLF recall',()=>{
  const texts=['第一段🙂\r\n'.repeat(900),'Second\r\n資料🧪'.repeat(900)],latest=round('latest','read_files','LATEST '.repeat(1000));

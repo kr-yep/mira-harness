@@ -64,7 +64,7 @@ import {openRouterTools} from '../delegation/openrouter-tools.ts';
 import {ApprovedSourceEgress,validateApprovedSourcePolicy,type ApprovedSourcePolicy} from '../delegation/approved-source-egress.ts';
 import {FreeQuota} from '../usage/free-quota.ts';
 import {projectRouteContext,type RouteContextResolver} from '../context/project-route-context.ts';
-import {durableContextProjection,resolveContextProjectionPolicy,type CacheStablePolicy} from '../context/context-projection.ts';
+import {durableContextProjection,resolveContextProjectionPolicy,type CacheStablePolicy,type TurnBoundaryPolicy} from '../context/context-projection.ts';
 import {LocalContextCapacityError,localGenerationSelection,type LocalContextCounter,type LocalContextCapacity} from '../providers/local-context-budget.ts';
 import {workingNotes} from '../context/work-notes.ts';
 import {summarizeWorkUsage} from '../usage/work-usage.ts';
@@ -675,9 +675,10 @@ export async function openMain(options: MainOptions) {
       guard:()=>{authority.assertCurrent(binding);assertPolicy();},progressHash:()=>digest({binding,writes:workspace?.progressHash()??null})}));
     // Do not change the input of a legacy in-flight Durable generation on upgrade.
     const projectionPolicy='context-projection-policy:'+conversationKey;
-    const savedProjectionPolicy=journal.get<{schema:number}>(projectionPolicy);
+    const savedProjectionPolicy=journal.get<{schema:number;strategy?:string}>(projectionPolicy);
     if(options.grant.provider==='local-openai'&&isLocalMainModel(mainModel)&&options.localContextCounter&&
-      (savedProjectionPolicy?.schema===2||savedProjectionPolicy?.schema===3||savedProjectionPolicy===undefined&&journal.get(conversationKey)===undefined)){
+      (savedProjectionPolicy?.schema===2||savedProjectionPolicy?.schema===3||savedProjectionPolicy?.strategy==='turn-boundary-pressure-v1'||
+        savedProjectionPolicy===undefined&&journal.get(conversationKey)===undefined)){
       const localModel=options.models.getModel(options.grant.provider,mainModel),budget=options.localContextCounter.budget;
       // A local connection pins exactly one native thinking level. Retain the
       // historical medium fallback for models without a map; ambiguous maps
@@ -696,9 +697,12 @@ export async function openMain(options: MainOptions) {
     const projectionEnabled=projectionRecentGroups!==undefined;
     const projectionSchema=journal.get<{schema:number}>(projectionPolicy)?.schema;
     const cacheStable=projectionSchema===4?journal.get<CacheStablePolicy>(projectionPolicy):undefined;
-    // Local Main has the smallest window, so its pressure schema compacts worker results too.
-    const compactResults=projectionSchema===3||projectionSchema===4;
-    const capacityCounter=projectionSchema===2||projectionSchema===3?options.localContextCounter:undefined;
+    const turnBoundary=projectionSchema===5;
+    const turnPressure=turnBoundary&&journal.get<TurnBoundaryPolicy>(projectionPolicy)?.strategy==='turn-boundary-pressure-v1';
+    // Keep worker result formatting on the same routes; only the request view has a new policy.
+    const compactResults=projectionSchema===3||projectionSchema===4||turnPressure||
+      turnBoundary&&!!projectionModel&&['anthropic','openai-codex'].includes(options.grant.provider);
+    const capacityCounter=projectionSchema===2||projectionSchema===3||turnPressure?options.localContextCounter:undefined;
     registry.install(workNotes.extension);
     let rejectCapacity:((error:LocalContextCapacityError)=>void)|undefined;
     let rejectHandoff:((error:Error)=>void)|undefined;
@@ -706,8 +710,17 @@ export async function openMain(options: MainOptions) {
     let capacityStopProof:CapacityStopProof|undefined;
     let capacityChecked=false;
     let selectedCapacity:LocalContextCapacity|undefined;
-    if(projectionEnabled)registry.install(durableContextProjection({journal,binding,recentGroups:projectionRecentGroups,...(cacheStable?{cacheStable}:{}),guard:()=>{authority.assertCurrent(binding);assertPolicy();},
-      ...(capacityCounter?{counter:capacityCounter,pressure:projectionSchema===3,capacityChecked:capacity=>{capacityChecked=true;selectedCapacity=capacity;},
+    if(projectionEnabled)registry.install(durableContextProjection({journal,binding,recentGroups:projectionRecentGroups,...(cacheStable?{cacheStable}:{}),
+      turnBoundary,guard:()=>{authority.assertCurrent(binding);assertPolicy();},
+      allowArchivedTurn:text=>!!options.memory?.personal||!text.includes(RECALL_OPEN),
+      recordAutomaticHandoff:event=>{
+        // Still the same Durable generation: no new submission, side effect replay,
+        // model summary, or second attempt at an already reserved request.
+        authority.assertCurrent(binding);assertPolicy();
+        if(journal.hasCallWithPrefix(runtimeId+':'+event.taskId+':request:'))return false;
+        journal.recordAutomaticContextHandoff(conversationKey,event);return true;
+      },
+      ...(capacityCounter?{counter:capacityCounter,pressure:projectionSchema===3||turnPressure,capacityChecked:capacity=>{capacityChecked=true;selectedCapacity=capacity;},
         capacityFailed:(error:LocalContextCapacityError,proof)=>{capacityChecked=false;selectedCapacity=undefined;capacityError=error;
           capacityStopProof=proof?{generationPrefix:runtimeId+':'+proof.taskId+':request:',viewHash:proof.viewHash,capacity:error.capacity}:undefined;
           rejectCapacity?.(error);}}:{}),

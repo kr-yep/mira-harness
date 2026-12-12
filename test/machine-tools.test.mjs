@@ -405,11 +405,11 @@ test('approvals include exact targets and surface denial, timeout, abort and una
   assert.equal(readPermissionAudit(unavailable.auditFile,unavailable.workId)[0].outcome,'approval-unavailable');
 });
 
-test('run_command only calls the cloud when requested by classification and still needs the owner to approve',async t=>{
+test('run_command calls the cloud only when the classification requests it and still needs the owner to approve',async t=>{
   const calls=[];
   const judgeCommand=async(prompt,key)=>{
     calls.push({prompt,key});
-    return {state:'answered',text:'{"risk":"low","recommendation":"allow","explanation":"會顯示一行文字。"}',vendor:'google',model:'gemini-test'};
+    return {state:'answered',text:'{"risk":"high","recommendation":"deny","explanation":"這個指令影響無法確定。"}',vendor:'google',model:'gemini-test'};
   };
   const f=fixture(t,{judgeCommand,approvalGate:{async request(req){f.requests.push(req);return 'denied';}}});
   assert.equal((await f.run('run_command',{command:'npm install'})).error,'denied');
@@ -421,8 +421,23 @@ test('run_command only calls the cloud when requested by classification and stil
   assert.match(calls[0].prompt,/echo harmless/);
   const cloud=f.requests[1];
   assert.deepEqual([cloud.risk,cloud.recommendation,cloud.explanation,cloud.judgeSource],
-    ['low','allow','會顯示一行文字。','雲端判斷官（google / gemini-test）']);
+    ['high','deny','這個指令影響無法確定。','雲端判斷官（google / gemini-test）']);
   assert.equal(f.commands.length,0);
+});
+
+test('a low/medium cloud allow settles a recoverable command without an owner card',async t=>{
+  const judgeCommand=async()=>({state:'answered',text:'{"risk":"low","recommendation":"allow","explanation":"指令影響有限。"}',vendor:'google',model:'gemini-test'});
+  const f=fixture(t,{judgeCommand,approvalGate:{async request(req){f.requests.push(req);return 'denied';}}});
+  assert.equal((await f.run('run_command',{command:'echo harmless'})).ok,true);
+  assert.deepEqual(f.requests,[],'no owner card opened');
+});
+
+test('a cloud verdict never auto-settles destructive categories',async t=>{
+  const judgeCommand=async()=>({state:'answered',text:'{"risk":"low","recommendation":"allow","explanation":"規則看不出風險。"}',vendor:'google',model:'gemini-test'});
+  const f=fixture(t,{judgeCommand,approvalGate:{async request(req){f.requests.push(req);return 'approved';}}});
+  assert.equal((await f.run('run_command',{command:'rm report.txt'})).ok,true);
+  assert.equal(f.requests.length,1,'delete still reaches the owner card');
+  assert.match(f.requests[0].judgeSource,/^雲端判斷官/);
 });
 
 test('aborting during judgement records an abort and never opens a card or runs the command',async t=>{
@@ -613,7 +628,7 @@ test('openMain exposes miraSourceRoot when permissions.readRoots covers the Mira
 test('openMain command judge orders cloud vendors, stops on an unknown outcome, and masks local Main prompts',async t=>{
   const claude='claude-sonnet-5-5-high',openai='openai-codex/gpt-6.1-sol:high',google='gemini-4-neon-high';
   const mockKey='sk-proj-not-a-real-key-12345';
-  const command='echo PRIVATE-JUDGE-TERM\necho '+mockKey,explanation='會在命令列顯示文字。';
+  const command='git fetch origin\necho PRIVATE-JUDGE-TERM\necho '+mockKey,explanation='會連線取得外部資料並在命令列顯示文字。';
   const reply=JSON.stringify({risk:'low',recommendation:'allow',explanation});
   for(const {provider,unknown=false,expected} of [
     {provider:'openai-codex',expected:[claude,google,openai]},
@@ -665,21 +680,22 @@ test('openMain command judge orders cloud vendors, stops on an unknown outcome, 
         fauxAssistantMessage(fauxToolCall('run_command',{command,cwd:repo}),{stopReason:'toolUse'}),
         c=>{
           const result=JSON.parse(c.messages.findLast(m=>m.role==='toolResult').content.find(b=>b.type==='text').text);
-          assert.equal(result.error,'denied');
-          return fauxAssistantMessage('owner denied');
+          assert.equal(result.error,unknown?'denied':undefined);
+          return fauxAssistantMessage(unknown?'owner denied':'cloud allow');
         },
       ]);
-      assert.equal((await main.run('command','Inspect a command approval')).message,'owner denied');
+      assert.equal((await main.run('command','Inspect a command approval')).message,unknown?'owner denied':'cloud allow');
       assert.deepEqual(attempted,expected);
-      assert.equal(cards.length,1);
-      assert.equal(cards[0].judgeSource,unknown?'規則說明（雲端判斷官不可用）':
-        `雲端判斷官（${provider==='local-openai'?'anthropic / '+claude:'openai / '+openai}）`);
-      assert.equal(cards[0].recommendation,unknown?'deny':'allow');
-      assert.equal(main.status().permissionAudit.at(-1).outcome,'denied');
+      assert.equal(cards.length,unknown?1:0,'a cloud allow auto-settles and opens no card');
+      if(unknown){
+        assert.equal(cards[0].judgeSource,'規則說明（雲端判斷官不可用）');
+        assert.equal(cards[0].recommendation,'deny');
+      }
+      assert.equal(main.status().permissionAudit.at(-1).outcome,unknown?'denied':'success');
       if(provider==='local-openai'){
         assert.equal(prompts.length,1);
         const [prompt]=prompts;
-        assert.match(prompt,/指令（資料）：\necho \[PRIVATE_\d+\]/);
+        assert.match(prompt,/指令（資料）：\ngit fetch origin\necho \[PRIVATE_\d+\]/);
         assert.match(prompt,/執行目錄（資料）：\n\[PRIVATE_\d+\]/);
         assert.match(prompt,/\[withheld: looks like a password or key\]/);
         assert.ok(!prompt.includes('PRIVATE-JUDGE-TERM')&&!prompt.includes(repo));

@@ -35,6 +35,17 @@ export function describeDeleteApproval({targetPath,category}:{targetPath:string;
 
 type CommandInput={command:string;cwd:string;classification:Pick<PermissionDecision,'category'|'reason'|'needsJudge'>};
 
+/** Categories that always reach the owner card with the cloud verdict attached: destructive or
+ * system-wide changes (owner 2026-12-12: 破壞性的攔住，其他能恢復的給雲端審). */
+export const OWNER_CONFIRMED_COMMAND_CATEGORIES=new Set([
+  'command-delete','command-registry','command-service','command-local-model-docker',
+]);
+
+/** Owner-confirmed categories still get a cloud verdict on the card, so they ask the cloud even
+ * when the rule classification alone does not mark the command as needing judgement. */
+export const judgeRequired=(classification: Pick<PermissionDecision,'category'|'needsJudge'>): boolean=>
+  classification.needsJudge===true||OWNER_CONFIRMED_COMMAND_CATEGORIES.has(classification.category);
+
 export function describeCommandRule({command,cwd,classification}:CommandInput):JudgeSummary {
   const summary=(explanation:string,high=false)=>ruleSummary(`${explanation}\n執行目錄是「${cwd}」。`,high);
   switch(classification.category){
@@ -84,7 +95,7 @@ export async function judgeCommand({command,cwd,classification,mainIsLocal,askCl
   CommandInput&{mainIsLocal:boolean;askCloud?:CloudJudgeFn;key:string;timeoutMs?:number;signal?:AbortSignal;}):Promise<JudgeSummary> {
   signal?.throwIfAborted();
   const rule=describeCommandRule({command,cwd,classification});
-  if(classification.needsJudge!==true)return rule;
+  if(!judgeRequired(classification))return rule;
   const degraded:JudgeSummary={
     risk:rule.risk==='low'?'medium':rule.risk,recommendation:'deny',
     explanation:'雲端判斷官目前不可用，以下僅顯示規則說明，預設建議拒絕。\n'+rule.explanation,

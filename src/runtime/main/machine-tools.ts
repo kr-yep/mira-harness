@@ -6,7 +6,7 @@ import {Type} from 'typebox';
 import {defineExtension,defineTool} from '@earendil-works/pi-durable';
 import {applyReplacements,type Replacement} from '../artifacts/exact-edits.ts';
 import type {ApprovalGate,ApprovalRequest} from '../host/approval-gate.ts';
-import {describeDeleteApproval,describeWriteApproval,judgeCommand,type CloudJudgeFn} from '../host/command-judge.ts';
+import {describeDeleteApproval,describeWriteApproval,judgeCommand,OWNER_CONFIRMED_COMMAND_CATEGORIES,type CloudJudgeFn} from '../host/command-judge.ts';
 import {classifyRead,classifyWrite,classifyCommand,effectiveDecision,resolvePermissionPath,isPermissionMode,
   type EffectiveDecision,type PermissionDecision,type PermissionMode,type PermissionPolicy,type Tier,type WriteOp} from '../host/permission-policy.ts';
 import {executeWorkspaceCommand} from './workspace-command.ts';
@@ -462,12 +462,16 @@ export function machineToolsExtension(o:MachineToolsOptions) {
           const classification=classifyCommand(args.command,cwd.path,{...readPolicy,mainIsLocal:o.mainIsLocal});
           const decision=attempt.check(classification);
           if(decision==='ask'){
-            if(!o.approvalGate)return refusal('approval-unavailable');
             const summary=await judgeCommand({command:args.command,cwd:cwd.path,classification,mainIsLocal:o.mainIsLocal,
               askCloud:o.judgeCommand,key:'cmd-judge:'+o.workId+':'+randomUUID(),signal:context.abortSignal});
             if(context.abortSignal?.aborted)return refusal('aborted');
             o.guard();
-            await approve({kind:'machine-command',title:'允許執行這次指令？',...summary,
+            // A low/medium cloud verdict settles recoverable commands on its own; destructive
+            // categories and anything the cloud cannot judge still reach the owner card.
+            const autoSettled=summary.judgeSource.startsWith('雲端判斷官')&&(summary.risk==='low'||summary.risk==='medium')&&
+              summary.recommendation==='allow'&&!OWNER_CONFIRMED_COMMAND_CATEGORIES.has(classification.category);
+            if(!autoSettled&&!o.approvalGate)return refusal('approval-unavailable');
+            if(!autoSettled)await approve({kind:'machine-command',title:'允許執行這次指令？',...summary,
               detail:`${classification.reason}\n${args.command}\n工作目錄：${cwd.path}`,signal:context.abortSignal});
             if(!canRead(cwd.path)||decisionFor(classifyCommand(args.command,cwd.path,{...readPolicy,mainIsLocal:o.mainIsLocal}).tier,
               o.getMode(),'command')==='deny')return refusal('permission-denied');
