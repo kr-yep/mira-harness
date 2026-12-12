@@ -4,7 +4,7 @@
   "note": "Claude writes PLAN.md. Gemini critiques the plan and final diff, with unlimited items and at most two rounds per stage. Mira implements small edits locally. Use a configured OpenRouter worker for larger edits when available, otherwise use Mira locally. GPT verifies the diff and test results against the plan. OpenRouter requires explicit configuration and is never an automatic paid fallback.",
   "ecoPolicy": {
     "conserveBandPercent": 20,
-    "rule": "When a subscription vendor enters 'conserve' (remaining within reserve+20%), prefer abundant routes or local/configured-eco routes for routine work and save the conserving vendor for high-stakes review or hard tasks."
+    "rule": "When a subscription vendor enters 'conserve' (remaining within reserve+20%), prefer abundant routes or local/configured-eco routes for routine work and save the conserving vendor for high-stakes review or hard tasks. ecoFallback: \"openrouter\" marks a paid option that requires explicit opt-in. eco-conserve-shift never activates it automatically."
   },
   "tasks": [
     {

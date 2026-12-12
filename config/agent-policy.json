@@ -34,7 +34,7 @@
     },
     {
       "id": "delegation",
-      "text": "Keep short answers, small edits and routine judgment yourself. Delegate long multi-step calculations, substantial drafting, extraction or multi-file implementation to a suitable agent, then review and deliver it. After a failure, reuse what worked and reassign only what is unfinished; a request with an unknown outcome is never resent.",
+      "text": "Keep short answers, small edits, routine extraction, and local-first work yourself according to the active workflow and taskRouting sheet. Delegate planning, large configured-worker edits, verification, review, or heavy calculations to suitable agents, then verify and deliver. After a failure, reuse what worked and reassign only what is unfinished; a request with an unknown outcome is never resent.",
       "sourceRefs": [
         "AGENTS.md"
       ]

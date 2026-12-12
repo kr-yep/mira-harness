@@ -12,18 +12,22 @@ class Element{
 const base=()=>({observedAt:Date.now(),main:{provider:'openai-codex',model:'gpt-6-astra',thinking:'high',counted:3,maxCalls:10,remainingCalls:7,expired:false,unresolved:0,accountQuota:'not-observed'},
  workers:{agy:{remainingCalls:2,expired:false,models:{'gemini-3.8-flash-low':'gemini'},pools:{gemini:{held:0,needsReconciliation:false,quotaExhausted:false,rateLimited:false}}},pi:null},
  openRouter:{connected:false,ledgerConfigured:false,spentUsd:null,monthlyLimitUsd:50,accountUsageObserved:false}});
-async function client(resources,extra={},responses={}){
+function storage(){
+ const values=new Map();
+ return {getItem:key=>values.get(key)??null,setItem:(key,value)=>values.set(key,String(value)),removeItem:key=>values.delete(key)};
+}
+async function client(resources,extra={},responses={},confirm=()=>false){
  const html=readFileSync(new URL('../web/index.html',import.meta.url),'utf8'),elements=new Map([...html.matchAll(/id="([^"]+)"/g)].map(([,id])=>[id,new Element()]));
  assert.ok(elements.has('resource-status'),'Provide an accessible resource-status region inside work details');
- const calls=[],ticks=[],storage={getItem(){return null;},setItem(){},removeItem(){}};
+ const calls=[],ticks=[],localStorage=storage();
  const state={workId:'resource-test',revision:1,inputs:[],calls:[],workers:[],paused:false,running:0,resources,...extra};
  const sandbox={document:{getElementById:id=>elements.get(id),createElement:()=>new Element()},URLSearchParams,console,crypto:{randomUUID:()=>Math.random().toString()},
- EventSource:class{addEventListener(){}close(){}},setInterval(fn){ticks.push(fn);},localStorage:storage,sessionStorage:storage,confirm:()=>false,
+ EventSource:class{addEventListener(){}close(){}},setInterval(fn){ticks.push(fn);},localStorage,sessionStorage:storage(),confirm,
  fetch:async(path,options)=>{calls.push({path,method:options.method,body:options.body});const route=path.split('?')[0];const value=path==='/api/session'?{csrf:'test'}:path.startsWith('/api/state')?state:path==='/api/logout'||route==='/api/reconcile'?{}:responses[route]??{error:'not-configured'};
  return {ok:!value.error,status:value.error?404:200,json:async()=>value};}};
  sandbox.document.createElement=()=>{const e=new Element();e.ownerDocument=sandbox.document;return e;};for(const e of elements.values())e.ownerDocument=sandbox.document;
  await runBrowserApp(sandbox);
- return {elements,calls,ticks,state,text:()=>elements.get('resource-status').textContent};
+ return {elements,calls,ticks,state,localStorage,text:()=>elements.get('resource-status').textContent};
 }
 test('Enter submits, Shift+Enter preserves newline, and IME confirmation or held keys never resend',async()=>{
  const f=await client(base());let submitted=0;
@@ -127,6 +131,7 @@ test('the panel shows the main model, one bar per vendor, the usage split, and n
  assert.match(text,/OpenAI剩 45%，4 天後重置/,'the tightest window decides');
  assert.match(text,/Claude剩 12%，2 天後重置/);assert.match(text,/5 小時前的資料/);
  assert.match(text,/Gemini剩 70%/);assert.doesNotMatch(text,/剩 0%|剩 100%/,'a disabled window is ignored');
+ assert.doesNotMatch(text,/Antigravity 3P/);
  assert.match(text,/保留給你的 25%/);
  assert.match(text,/OpenRouter本月已用 \$1\.25 \/ \$50/);
  assert.match(text,/本機 10 萬 tokens/);assert.match(text,/雲端 3.0 萬 tokens/);
@@ -135,6 +140,13 @@ test('the panel shows the main model, one bar per vendor, the usage split, and n
  const fill=node(f.elements.get('resource-status'),n=>n.className==='quota-fill over');
  assert.ok(fill,'a vendor past the reserve line is drawn as over');
  assert.ok(f.calls.every(call=>call.method==='GET'));
+});
+test('Antigravity third-party quota has its own bar alongside Gemini',async()=>{
+ const r=base();r.providerUsage=quota();
+ r.providerUsage.routes.agyThirdParty={state:'observed',observedAt:iso(Date.now()),windows:[{id:'3p-weekly',remainingPercent:25}]};
+ const text=(await client(r)).text();
+ assert.match(text,/Gemini剩 70%/);
+ assert.match(text,/Antigravity 3P剩 25%/);
 });
 test('an unanswered call offers 「當作沒完成，繼續」, sends only its id, and never resends anything',async()=>{
  const f=await client(base(),{recoveryCalls:[{id:'main-call:27:request:1:0',state:'unconfirmed',category:'result-unknown'},{id:'old',state:'not-started',category:'not-sent'}]});
@@ -169,6 +181,30 @@ test('the main selector appears only when the host offers routes, and greys out 
  assert.deepEqual(select.children.map(o=>[o.value,o.textContent,o.disabled,o.selected]),
   [['openai','OpenAI',false,true],['claude','Claude',false,false],['agy','Gemini（不能用）',true,false]]);
  assert.match(select.title,/Gemini：每週額度已用 85%/);
+});
+test('a stuck-turn Main switch records pending state only when the host accepts it',async()=>{
+ const r=base();r.main.provider='local-openai';
+ const state={mainRoutesEnabled:true,inputs:[{id:'q',sequence:1,state:'blocked',message:'test',outcome:{message:'卡住'}}]};
+ const routes={items:[{id:'local',label:'本機',state:'current'},{id:'claude',label:'Claude',state:'available'}]};
+ for(const result of [{ok:false,reason:'額度不足'}, {}, {ok:true}]){
+  const f=await client(r,state,{'/api/main-routes':routes,'/api/main-route':result},()=>true);
+  await new Promise(setImmediate);
+  const messages=f.elements.get('messages');
+  node(messages,n=>n.text==='本機卡關 → 升級處理…').onclick();
+  await node(messages,n=>n.text==='切換主模型到 Claude').onclick();
+  const posts=f.calls.filter(call=>call.method==='POST');
+  assert.deepEqual(posts.map(call=>[call.path,JSON.parse(call.body)]),[['/api/main-route',{route:'claude'}]]);
+  const pending=JSON.parse(f.localStorage.getItem('mira-main-switch'));
+  const notice=f.elements.get('notice').textContent;
+  if(result.ok){
+   assert.deepEqual(pending,{route:'claude',label:'Claude',at:pending.at});
+   assert.ok(Number.isFinite(pending.at));
+   assert.match(notice,/正在切換到 Claude，Mira 重新啟動中，頁面會自己接回來。/);
+  }else{
+   assert.equal(pending,null);
+   assert.equal(notice,'沒有切換：'+(result.reason??'原因不明'));
+  }
+ }
 });
 test('a helper call whose result never came back uses the same button, without showing its id',async()=>{
  const f=await client(base(),{workers:[{id:'agy-cd1d9a7277',state:'unconfirmed',category:'result-unknown'},{id:'old',state:'rate-limited',category:'rate-limited'}]});

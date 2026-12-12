@@ -1,10 +1,10 @@
 {
   "schemaVersion": 1,
   "timezone": "Asia/Taipei",
-  "monthlyLimitMicros": 100000000,
+  "monthlyLimitMicros": 50000000,
   "confirmedPeriod": "2026-09",
   "openingSpentMicros": 0,
-  "openingEvidence": "User confirms USD 100 remaining; not an independently reconciled account balance.",
+  "openingEvidence": "USD 50 monthly spending ceiling; the opening account balance has not been independently reconciled.",
   "trialTaskId": "openrouter-public-validation-v1",
   "trialLimitMicros": 1000000,
   "maxRequestMicros": 400000,

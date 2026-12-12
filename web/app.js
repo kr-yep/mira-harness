@@ -343,7 +343,12 @@ function render(){
             for(const row of (mainRoutes?.items??[]).filter(r=>r.id!=='local'&&r.state==='available')){
               box.append(button('切換主模型到 '+row.label,async()=>{
                 if(!confirm('切換到 '+row.label+' 接手？Mira 會重新啟動（約半分鐘），完成後即可重做這題。'))return;
-                try{await api('main-route',{route:row.id});notice('正在切換到 '+row.label+'…');}catch(e){error(e.message);}
+                try{
+                  const result=await api('main-route',{route:row.id});
+                  if(!result?.ok){notice('沒有切換：'+(result?.reason??'原因不明'));return;}
+                  writeSwitch({route:row.id,label:row.label,at:Date.now()});
+                  notice('正在切換到 '+row.label+'，Mira 重新啟動中，頁面會自己接回來。');
+                }catch(e){error(e.message);}
               }));
             }
             section.append(box);
@@ -423,7 +428,7 @@ function renderExecutionStatus(resources,active,paused=false,running=0){
 }
 // The resource panel shows four things (owner 2026-12-02: 「這那麼多那麼雜 看了不舒服」): the main model, quota per
 // vendor as bars, this conversation's usage, and what needs the owner, only when something does.
-const VENDORS=[['openai','OpenAI'],['claudeCli','Claude'],['claude','Claude'],['agy','Gemini']];
+const VENDORS=[['openai','OpenAI'],['claudeCli','Claude'],['claude','Claude'],['agy','Gemini'],['agyThirdParty','Antigravity 3P']];
 const MAIN_NAMES={'local-openai':'本機模型','openai-codex':'OpenAI','anthropic':'Claude','claude-cli':'Claude','agy-cli':'Gemini','openrouter':'OpenRouter'};
 const finiteNumber=value=>typeof value==='number'&&Number.isFinite(value);
 function untilText(iso,now=Date.now()){
@@ -1001,12 +1006,11 @@ function renderRoutedContext(context){
   }
   if(context.sourceConversationId)region.append(button('回到來源對話',()=>void switchConversation(context.sourceConversationId)));
 }
-// Main selector in the header (owner 2026-12-02: 「沒在正常的頁面看到可以切 main agent 的地方」). Choosing another Main
-// restarts the host; the page reconnects by itself and then says how it went.
+// The Main selector below the composer restarts the host; the page reconnects and reports the result.
 let mainRoutes=null,mainRoutesAt=0,mainRoutesLoading;
 const SWITCH_KEY='mira-main-switch';
-function readSwitch(){try{return JSON.parse(sessionStorage.getItem(SWITCH_KEY)??'null');}catch{return null;}}
-function writeSwitch(value){try{if(value)sessionStorage.setItem(SWITCH_KEY,JSON.stringify(value));else sessionStorage.removeItem(SWITCH_KEY);}catch{}}
+function readSwitch(){try{return JSON.parse(localStorage.getItem(SWITCH_KEY)??'null');}catch{return null;}}
+function writeSwitch(value){try{if(value)localStorage.setItem(SWITCH_KEY,JSON.stringify(value));else localStorage.removeItem(SWITCH_KEY);}catch{}}
 // Gemini and OpenAI list their models; the owner picks the model and the effort, then presses 切換
 // (owner 2026-12-07: 「讓人家自己選…做在可選擇的視窗」).
 const EFFORT_NAMES={off:'不思考',low:'思考：低',medium:'思考：中',high:'思考：高',xhigh:'思考：很高',max:'思考：最高'};
@@ -1076,7 +1080,7 @@ async function loadMainRoutes(force=false){
     }else if(pendingSwitch){
       // The new host can answer before the switch helper writes its last line: look again shortly, for up to five minutes.
       if(Date.now()-pendingSwitch.at<5*60000)setTimeout(()=>void loadMainRoutes(true),5000);
-      else{writeSwitch(null);notice('不確定切換有沒有完成，請看頁首的主模型。');}
+      else{writeSwitch(null);notice('不確定切換有沒有完成，請看輸入列下方的主模型。');}
     }
     renderMainRoutes();
   })();
@@ -1088,7 +1092,7 @@ $('main-apply').addEventListener('click',async()=>{
   const select=$('main-route-select'),{item,choice}=selectedRoute(),route=item?.id,effort=choice?$('main-effort-select').value:undefined;
   if(!item)return;
   const name=item.label+(choice?' '+choice.label+'（'+(EFFORT_NAMES[effort]??effort)+'）':'');
-  if(!confirm('切換到 '+name+'？Mira 會重新啟動，'+(item.id==='local'?'要叫醒本機模型，大約十幾秒':'大約半分鐘')+'，頁面會自己接回來。'+(item.id==='openrouter'?' OpenRouter 每次呼叫都照用量收費，Mira 每月有花費上限。':''))){renderMainRoutes();return;}
+  if(!confirm('切換到 '+name+'？Mira 會重新啟動，'+(item.id==='local'?'要叫醒本機模型，大約要等十幾秒到一分鐘':'大約半分鐘')+'，頁面會自己接回來。'+(item.id==='openrouter'?' OpenRouter 每次呼叫都照用量收費，Mira 每月有花費上限。':''))){renderMainRoutes();return;}
   select.disabled=true;$('main-apply').disabled=true;
   try{
     const result=await api('main-route',choice?{route,model:choice.model,effort}:{route});
@@ -1123,7 +1127,7 @@ async function refreshOnce(owns){
   // How long this turn has been running, as seen by this page (owner 2026-11-28: show progress while waiting).
   const runKey=state.conversationId??state.workId;
   if(state.running){if(runningSince?.key!==runKey)runningSince={key:runKey,at:Date.now()};}else runningSince=undefined;
-  const sourceProgress=state.paused?'來源對話已暫停':state.running?(state.localModel==='starting'?'正在叫醒 Mira…（大約要一分鐘）':'Mira 正在處理'+waited(runningSince.at)):state.active?.stopped?.nextAction==='follow-up'?'上一輪已停止，可接續':!$('execution-status').hidden?'請先處理使用上的限制':queued?'工作已排隊':'';
+  const sourceProgress=state.paused?'來源對話已暫停':state.running?(state.localModel==='starting'?'正在叫醒 Mira…（大約要等十幾秒到一分鐘）':'Mira 正在處理'+waited(runningSince.at)):state.active?.stopped?.nextAction==='follow-up'?'上一輪已停止，可接續':!$('execution-status').hidden?'請先處理使用上的限制':queued?'工作已排隊':'';
   const activeWorkers=(state.workers??[]).filter(worker=>worker.state==='running').length;
   const unknownWorkers=(state.workers??[]).filter(worker=>worker.state==='unconfirmed');
   const poolHolds=(state.poolRecoveryWorkers??[]).filter(worker=>worker.category==='result-unknown');
@@ -1134,7 +1138,7 @@ async function refreshOnce(owns){
   $('progress').textContent=[sourceProgress,workerProgress,routeProgress].filter(Boolean).join('；')||'對話紀錄已載入';
   $('runtime-info').textContent='';
   renderReminders(state.reminders);renderWelcome(state.diary);
-  if(state.localModel==='stopped')$('runtime-info').textContent+=' Mira 先休息了，顯示卡已經讓出來；傳訊息就會叫醒她，大約要等一分鐘。';
+  if(state.localModel==='stopped')$('runtime-info').textContent+=' Mira 先休息了，顯示卡已經讓出來；傳訊息就會叫醒她，大約要等十幾秒到一分鐘。';
   else if(state.localModel==='failed')$('runtime-info').textContent+=' 上次叫醒 Mira 沒成功；再傳一次訊息會重試。';
   $('stop').hidden=!((!state.paused&&(state.running||queued))||activeRoutes.length);
   $('resume').hidden=!state.paused;$('connection').textContent='已連線';void loadOutputs();return state;

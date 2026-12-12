@@ -85,7 +85,7 @@ export function quotaRefusalText(reason:string,provider:string):string{
   if(!hit)return `這輪沒有送出去：現在沒辦法確認 ${name} 的額度用量還在保留線內，所以先不送。你的要求有存好，等用量讀得到後說「繼續」就好。`;
   const id=hit[1]??'',window=/five_hour|primary|5h/.test(id)?'5 小時':/seven_day|weekly|secondary|7d/.test(id)?'每週':'';
   const reserve=Number((100-Number(hit[3])).toFixed(1));
-  return `這輪沒有送出去：${name} 的${window}訂閱額度已經用了 ${hit[2]}%，碰到保留給你的 ${reserve}%，所以先停下。你的要求有存好，等額度恢復後說「繼續」就好。保留比例可以在主機設定的 quotaReservePercent 調整。`;
+  return `這輪沒有送出去：${name} 的${window}訂閱額度已經用了 ${hit[2]}%，碰到保留給你的 ${reserve}%，所以先停下。你的要求有存好，等額度恢復後說「繼續」就好。可在網頁「設定」滑桿或主機設定的 quotaReservePercent 調整。`;
 }
 
 export class QuotaReserveGate {
