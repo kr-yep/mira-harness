@@ -5,7 +5,7 @@ import {fileURLToPath} from 'node:url';
 import {createMainConnection} from '../providers/main-connection.ts';
 import {readPiOpenRouterCredential} from '../providers/pi-openrouter-auth.ts';
 import {ProviderUsageMonitor,providerUsagePolicy} from '../usage/provider-usage-monitor.ts';
-import {readPiOpenAIUsage,readAnthropicUsage,readClaudeCliUsage,combineAnthropicUsage,readAgyUsage,readOpenRouterUsage} from '../../usage/provider-usage.mjs';
+import {readPiOpenAIUsage,readAnthropicUsage,readClaudeCliUsage,combineAnthropicUsage,readAgyUsage,readOpenRouterUsage,agyGeminiWindows,agyThirdPartyObservation} from '../../usage/provider-usage.mjs';
 import {localMainConnection} from '../providers/local-main-connection.ts';
 import {loadSkillSources} from '../main/skill-sources.mjs';
 import {digest} from '../main/main-journal.ts';
@@ -186,14 +186,17 @@ export async function loadMainHost(path){
       ]):[],
       agyUsageSource?(!config.workerGrant&&mkdirSync(agyUsageSource.cwd,{recursive:true}),readAgyUsage({...agyUsageSource,signal})):missing('agy'),
       quotaOpenRouter?readOpenRouterUsage({authorize:signal=>readPiOpenRouterCredential(relative(config.piCli),signal),signal}):missing('openrouter')]);
+    // The 'agy' route gates gemini-* models on the Gemini Models windows only; the AGY-hosted Claude/GPT pool
+    // ('3p-*' buckets) is its own route, so a spent third-party window never blocks a Gemini call (owner 2026-12-12).
+    const agyGemini=agy.state==='observed'?{...agy,windows:agyGeminiWindows(agy.windows)}:agy;
     return {openai,claude:anthropicRows.length?combineAnthropicUsage(anthropicRows):missing('pi-anthropic'),
       claudeCli:nativeClaudeLaunches.length?combineAnthropicUsage(anthropicRows.filter(row=>row.id.startsWith('native-'))):missing('pi-anthropic'),
-      agy,openrouter,googleAIStudio:missing('google-ai-studio')};
+      agy:agyGemini,agyThirdParty:agyThirdPartyObservation(agy),openrouter,googleAIStudio:missing('google-ai-studio')};
   },quotaPolicy,Date.now,[
     ...(quotaOpenAI?[{key:'openai',label:codexUsageCli?'Codex CLI':'Pi Codex'}]:[]),
     ...(nativeClaudeLaunches.length?[{key:'claudeCli',label:'Claude CLI'}]:[]),
     ...(quotaAnthropic?[{key:'claude',label:nativeClaudeLaunches.length?'Claude（Pi 與 CLI 合併准入）':'Pi Claude'}]:[]),
-    ...(agyUsageSource?[{key:'agy',label:'Antigravity CLI'}]:[]),
+    ...(agyUsageSource?[{key:'agy',label:'Antigravity CLI（Gemini Models）'},{key:'agyThirdParty',label:'Antigravity Claude/GPT'}]:[]),
     ...(quotaOpenRouter?[{key:'openrouter',label:'OpenRouter'}]:[])]):undefined;
   // Owner reserve (2026-11-07): keep 20% of every subscription window. Subscription child routes need fresh observations.
   if(agentModels.some(m=>m.quota)&&!providerUsage)throw Error('agent-subscription-routes-require-provider-usage');

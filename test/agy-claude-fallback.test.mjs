@@ -38,8 +38,11 @@ function agyStreamReply({model,cwd,text,resultModel=model,cacheWrite=0}){
 
 function makeMonitor(used){
   const view=()=>({kind:'provider-quota-observations',admission:'observation-only',state:'settled',readAt:Date.now(),clockRegressed:false,
-    maxAgeMs:600000,refreshAllowedInMs:0,routes:Object.fromEntries(Object.entries(used).map(([route,pct])=>
-      [route,{state:'observed',stale:false,windows:[{id:'5h',usedPercent:pct},{id:'week',usedPercent:pct}]}]))});
+    maxAgeMs:600000,refreshAllowedInMs:0,routes:Object.fromEntries(Object.entries(used).flatMap(([route,pct])=>{
+      // One Antigravity observation gates two pools: 'agy' for gemini-* and 'agyThirdParty' for the 3p windows.
+      const rows=route==='agy'?[['agy',pct],['agyThirdParty',pct]]:[[route,pct]];
+      return rows.map(([r,p])=>[r,{state:'observed',stale:false,windows:[{id:'5h',usedPercent:p},{id:'week',usedPercent:p}]}]);
+    }))});
   return {view,viewForAdmission(route){const current=view();return {...current,routes:current.routes[route]?{[route]:current.routes[route]}:{}};},refresh:async()=>view()};
 }
 
@@ -131,7 +134,8 @@ test('agyReviewConfig and assertAgentModels keep agy-review Gemini-only while ad
   assert.doesNotThrow(()=>assertAgentModels({route:'agy-claude-discuss',kind:'agy',executable:process.execPath,stateDir:'C:/s',grant:grant({'claude-opus-5-5-high':'agy-claude'})}));
   assert.throws(()=>assertAgentModels({route:'agy-claude-review',kind:'agy',executable:process.execPath,stateDir:'C:/s',grant:grant({'gemini-4-neon-high':'agy'})}),/exact-claude-id/);
   assert.throws(()=>assertAgentModels({route:'agy-review',kind:'agy',executable:process.execPath,stateDir:'C:/s',grant:grant({'claude-opus-5-5-high':'agy'})}),/exact-gemini-id/);
-  assert.equal(agentQuotaRoute('agy','claude-opus-5-5-high'),'agy');
+  assert.equal(agentQuotaRoute('agy','claude-opus-5-5-high'),'agyThirdParty');
+  assert.equal(agentQuotaRoute('agy','gemini-4-neon-high'),'agy');
 });
 
 test('model-selection matches AGY-hosted Claude 5.5 models to existing anthropic cards without duplicating cards',()=>{
@@ -227,7 +231,7 @@ test('review chain tries native claude-review first even if agy-claude-review is
   assert.equal(writeResult.review.state,'approved',JSON.stringify(writeResult));
   assert.deepEqual(writeResult.review.reviewer,{route:'agy-claude-review',model:'claude-sonnet-5-5-high',vendor:'anthropic'});
   assert.deepEqual(agyCalls,['claude-sonnet-5-5-high']);
-  assert.deepEqual(quotaChecks.filter(r=>r==='claude'||r==='agy'),['claude','agy']);
+  assert.deepEqual(quotaChecks.filter(r=>r==='claude'||r==='agy'||r==='agyThirdParty'),['claude','agyThirdParty']);
 });
 
 test('claude-discuss and agy-claude-discuss collapse into ONE anthropic seat: discussion needs another vendor, and ask_advisor seamlessly falls back to agy-claude-discuss',async t=>{
@@ -305,7 +309,7 @@ test('collapsed discussants replay reuses completed agy-claude-discuss without d
   let claudeUsed=95;
   const monitor={
     view:()=>({kind:'provider-quota-observations',admission:'observation-only',state:'settled',readAt:Date.now(),clockRegressed:false,
-      maxAgeMs:600000,refreshAllowedInMs:0,routes:Object.fromEntries([['openai',20],['claude',claudeUsed],['agy',20]].map(([route,pct])=>
+      maxAgeMs:600000,refreshAllowedInMs:0,routes:Object.fromEntries([['openai',20],['claude',claudeUsed],['agy',20],['agyThirdParty',20]].map(([route,pct])=>
         [route,{state:'observed',stale:false,windows:[{id:'5h',usedPercent:pct},{id:'week',usedPercent:pct}]}]))}),
     viewForAdmission(route){const current=this.view();return {...current,routes:current.routes[route]?{[route]:current.routes[route]}:{}};},
     refresh:async()=>this.view(),
@@ -439,7 +443,7 @@ test('JSON-escaped custom privacy terms restore exactly; a masked review rejecti
   assert.deepEqual(packets[0],packets[1]);
   assert.doesNotMatch(JSON.stringify(packets),/Alice|Second line/);
   assert.equal(packets.length,2,'replay must reuse the fallback reviewer');
-  assert.deepEqual(quotaChecks.filter(r=>r==='agy'),['agy','agy'],'replay must finish before quota admission');
+  assert.deepEqual(quotaChecks.filter(r=>r==='agy'||r==='agyThirdParty'),['agyThirdParty','agy'],'replay must finish before quota admission');
   assert.equal(attempts.length,2);
   for(const result of attempts){
     assert.equal(result.review.state,'changes-requested',JSON.stringify(result));

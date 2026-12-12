@@ -326,3 +326,85 @@ test('new amended Main reuses an old written file after a read-only review and e
  assert.equal(f.main.journal.calls().length,calls);assert.equal(f.faux.state.callCount,5);
  assert.equal(readFileSync(join(root,'answer.mjs'),'utf8'),'export const answer=42;');
 });
+
+test('local-openai settled transport errors auto-reconcile and stay continuable while cloud unconfirmed still blocks',async t=>{
+ const localDir=mkdtempSync(join(tmpdir(),'mira-local-reconcile-'));
+ t.after(()=>rmSync(localDir,{recursive:true,force:true}));
+ const localFaux=fauxProvider({provider:'local-openai',api:'local-reconcile-test',tokensPerSecond:0});
+ localFaux.setResponses([
+  fauxAssistantMessage('',{stopReason:'error',errorMessage:'local-main-usage-unconfirmed: read ECONNRESET'}),
+  finish('recovered after disconnect')
+ ]);
+ const localModels=createModels();localModels.setProvider(localFaux.provider);
+ const localOptions={
+  directory:localDir,workId:'work',models:localModels,authorize:async()=>({apiKey:'local'}),
+  grant:{id:'local-test',provider:'local-openai',model:'faux-1',expiresAt:Date.now()+1800000,maxCalls:8},
+  sources:[]
+ };
+ let localMain=await openMain(localOptions);
+ try{
+  const first=await localMain.run('one','hello');
+  assert.equal(first.state,'blocked');
+  assert.equal(first.recovery?.reason,'not-delivered');
+  assert.equal(first.recovery?.safeToContinue,true);
+  assert.equal(localMain.journal.unresolvedCalls('work').length,0);
+  const calls=localMain.journal.calls();
+  assert.equal(calls.length,1);
+  assert.equal(calls[0].state,'reconciled-sent-unknown');
+  assert.equal(localMain.journal.recoveryDecisions().length,1);
+  const phase=localMain.continuationPhase('two',localMain.binding.revision,'continue');
+  const refresh=localMain.planInputRefresh(phase);
+  assert.ok(refresh,'stopped turn should plan a clean continuation refresh without reconciliation block');
+  await localMain.amend(refresh.transitionId);
+  await localMain.close();
+  localMain=await openMain(localOptions);
+  const second=await localMain.run('two','continue');
+  assert.deepEqual(second,{state:'answered',message:'recovered after disconnect'});
+ }finally{await localMain.close();}
+
+ // Cloud/non-local providers keep the strict reconciliation-required lock.
+ const cloud=await setup(t,[fauxAssistantMessage('',{stopReason:'error',errorMessage:'socket hang up'})]);
+ const stopped=await cloud.main.run('cloud-one','hello');
+ assert.equal(stopped.state,'blocked');
+ assert.equal(stopped.recovery?.reason,'reconciliation-required');
+ assert.equal(stopped.recovery?.safeToContinue,false);
+ assert.equal(cloud.main.journal.unresolvedCalls('work').length,1);
+ assert.throws(()=>cloud.main.planInputRefresh(cloud.main.continuationPhase('cloud-two',cloud.main.binding.revision,'next')),/continuation-needs-reconciliation/);
+ await assert.rejects(cloud.main.run('cloud-two','next'),/main-prior-request-needs-resume/);
+ assert.equal(cloud.faux.state.callCount,1);
+});
+
+test('workUsage includes discussion / advisor worker usage alongside main usage',async t=>{
+ const root=mkdtempSync(join(tmpdir(),'mira-discuss-usage-'));
+ const wsRoot=join(root,'ws'),agyDir=join(root,'agy');
+ const {mkdirSync}=await import('node:fs');
+ mkdirSync(wsRoot);writeFileSync(join(wsRoot,'a.ts'),'export const a=0;\n');
+ t.after(()=>rmSync(root,{recursive:true,force:true}));
+ const makeAgyReply=cwd=>[
+  JSON.stringify({event:'init',init:{model:'claude-sonnet-5-5-high',permission_mode:'request-review',cwd}}),
+  JSON.stringify({event:'step_update',step_update:{step_type:'agent_response'}}),
+  JSON.stringify({event:'result',result:{status:'SUCCESS',conversation_id:'00000000-0000-4000-8000-000000000001',model:'claude-sonnet-5-5-high',num_turns:1,
+   response:JSON.stringify({text:'Use SQLite WAL.'}),
+   usage:{input_tokens:20,output_tokens:30,thinking_tokens:0,cache_read_tokens:0,cache_write_tokens:450,total_tokens:500}}})
+ ].join('\n')+'\n';
+ const f=await setup(t,[
+  call('ask_advisor',{question:'WAL or rollback?',why:'concurrent readers'}),
+  c=>finish('Use WAL: '+lastResult(c).answer)
+ ],{
+  workspace:{root:wsRoot,files:['a.ts'],writablePaths:['a.ts'],execution:'trusted-local',
+   checks:[{id:'unit',description:'ok',executable:process.execPath,args:['-e','process.exit(0)'],timeoutMs:5000}]},
+  agentRoutes:[{
+   route:'agy-claude-discuss',kind:'agy',executable:process.execPath,stateDir:agyDir,
+   grant:{id:'disc-usage',expiresAt:Date.now()+60000,maxCalls:2,timeoutMs:5000,cwd:wsRoot,models:{'claude-sonnet-5-5-high':'agy-claude'}}
+  }],
+  conversationModes:()=>({privacy:false,discussion:true}),
+  approveAgent:()=>true,
+  executeAgy:async input=>({stopped:false,exitCode:0,stderr:'',stdout:makeAgyReply(input.cwd)})
+ });
+ const res=await f.main.run('adv','Recommend journal mode');
+ assert.equal(res.state,'answered');
+ const usage=f.main.usage();
+ const disc=usage.groups.find(g=>g.route==='agy-claude-discuss');
+ assert.ok(disc,'discussion worker group must be present in workUsage');
+ assert.equal(disc.tokenUsage.total.knownTotal,500);
+});

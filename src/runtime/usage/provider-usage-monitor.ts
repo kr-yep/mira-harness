@@ -2,9 +2,11 @@ import {readFileSync,writeFileSync,renameSync,unlinkSync,lstatSync,realpathSync}
 import {dirname,resolve} from 'node:path';
 import {randomUUID} from 'node:crypto';
 
-export type QuotaRoute='openai'|'claude'|'agy'|'googleAIStudio'|'claudeCli'|'openrouter';
-const routes:QuotaRoute[]=['openai','claude','agy','googleAIStudio','claudeCli','openrouter'];
-const routeIds:Record<QuotaRoute,string>={openai:'pi-openai',claude:'pi-anthropic',agy:'agy',googleAIStudio:'google-ai-studio',claudeCli:'pi-anthropic',openrouter:'openrouter'};
+export type QuotaRoute='openai'|'claude'|'agy'|'agyThirdParty'|'googleAIStudio'|'claudeCli'|'openrouter';
+const routes:QuotaRoute[]=['openai','claude','agy','agyThirdParty','googleAIStudio','claudeCli','openrouter'];
+// The Antigravity CLI reports one observation carrying two independent pools (Gemini Models and Claude/GPT);
+// 'agyThirdParty' shares the 'agy' observation but gates the third-party pool's windows.
+const routeIds:Record<QuotaRoute,string>={openai:'pi-openai',claude:'pi-anthropic',agy:'agy',agyThirdParty:'agy',googleAIStudio:'google-ai-studio',claudeCli:'pi-anthropic',openrouter:'openrouter'};
 type QuotaWindow={id:string;usedPercent:number|null;remainingPercent:number|null;resetsAt:string|null;
   durationSeconds?:number|null;group?:string;label?:string;period?:string;disabled?:boolean};
 type CreditUsage={keyLimitRemainingUsd:number|null;usageUsd:number|null;usageDailyUsd:number|null;isFreeTier:boolean|null};

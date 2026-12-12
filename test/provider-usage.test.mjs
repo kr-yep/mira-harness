@@ -1,5 +1,5 @@
 import test from 'node:test';import assert from 'node:assert/strict';
-import {readOpenRouterUsage,readPiOpenAIUsage,readAnthropicUsage,readClaudeCliUsage,combineAnthropicUsage,summarizeAgyUsage,readAgyUsage,providerUsageView} from '../src/usage/provider-usage.mjs';
+import {readOpenRouterUsage,readPiOpenAIUsage,readAnthropicUsage,readClaudeCliUsage,combineAnthropicUsage,summarizeAgyUsage,readAgyUsage,providerUsageView,agyGeminiWindows,agyThirdPartyWindows,agyThirdPartyObservation} from '../src/usage/provider-usage.mjs';
 const now=()=>1792419000000,expiry=new Date(now()+3600000).toISOString(),secret='sk-ant-oat-private-canary';
 const response=data=>new Response(JSON.stringify(data),{headers:{'content-type':'application/json'}});
 const agy=()=>({status:'SUCCESS',num_turns:0,usage:{input_tokens:0,output_tokens:0,thinking_tokens:0,cache_read_tokens:0,total_tokens:0},
@@ -100,6 +100,26 @@ test('agy invokes only the quota slash command; nonzero/unknown inference output
  }
  const aborted=await readAgyUsage({...opts,signal:AbortSignal.abort(),execute:()=>assert.fail('no process')});
  assert.equal(aborted.cliInvocations,0);assert.equal(aborted.inferenceCalls,0);
+});
+test('agy two-pool split: Gemini models gate on the Gemini Models windows; the 3p pool is its own observation (owner 2026-12-12)',()=>{
+ const twoPool={status:'SUCCESS',num_turns:0,usage:{input_tokens:0,output_tokens:0,thinking_tokens:0,cache_read_tokens:0,total_tokens:0},
+  command:{name:'usage',data:{groups:[
+   {name:'Gemini Models',buckets:[{id:'gemini-weekly',name:'Weekly',window:'weekly',remaining_fraction:0.4,reset_time:expiry},
+    {id:'gemini-5h',name:'Five hour',window:'5h',remaining_fraction:0.9,reset_time:expiry}]},
+   {name:'Claude and GPT models',buckets:[{id:'3p-weekly',name:'Weekly',window:'weekly',remaining_fraction:0,reset_time:expiry},
+    {id:'3p-5h',name:'Five hour',window:'5h',disabled:true,remaining_fraction:1}]}]}}};
+ let observed;
+ const r=readAgyUsage({executable:'C:/test/agy.exe',cwd:'C:/test',now,execute:async()=>({stdout:JSON.stringify(twoPool)})}).then(x=>{observed=x;});
+ return r.then(()=>{
+  assert.equal(observed.state,'observed');assert.equal(observed.windows.length,4);
+  const gemini=agyGeminiWindows(observed.windows);assert.deepEqual(gemini.map(w=>w.id),['gemini-weekly','gemini-5h']);
+  const third=agyThirdPartyWindows(observed.windows);assert.deepEqual(third.map(w=>w.id),['3p-weekly','3p-5h']);
+  const split=agyThirdPartyObservation(observed,now);assert.equal(split.route,'agy');assert.equal(split.state,'observed');
+  assert.deepEqual(split.windows.map(w=>w.id),['3p-weekly','3p-5h']);
+  const unavailable={schema:'mira-provider-usage-v1',route:'agy',state:'unavailable',windows:[],inferenceCalls:null};
+  assert.equal(agyThirdPartyObservation(unavailable,now).state,'unavailable');
+  assert.equal(agyThirdPartyObservation(undefined,now).state,'unavailable');
+ });
 });
 test('quota observations age and survive resets as observations, never new execution permission',()=>{
  const observation={schema:'mira-provider-usage-v1',state:'observed',observedAt:new Date(now()).toISOString(),windows:[{remainingPercent:0,resetsAt:new Date(now()+1000).toISOString()}]};

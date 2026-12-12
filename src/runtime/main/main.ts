@@ -713,7 +713,7 @@ export async function openMain(options: MainOptions) {
           rejectCapacity?.(error);}}:{}),
       readMessages:async context=>(await conversation.context(context)).messages}));
     const workUsage=()=>summarizeWorkUsage([...journal.usageRecords(work.id),
-      ...workers().filter(w=>!isDiscussionWorker(w)).flatMap(w=>w.usageRecords(work.id,workerRoute(w)))]);
+      ...workers().flatMap(w=>w.usageRecords(work.id,workerRoute(w)))]);
     const resultAdapter=(id:string)=>workers().find(w=>!isDiscussionWorker(w)&&w.attempts().some(a=>a.id===id&&a.workId===binding.workId));
     const assertWorkerSources=(id:string)=>{
       if(!inputFiles)return;const receipt=resultAdapter(id)?.inspect(id);
@@ -756,7 +756,7 @@ export async function openMain(options: MainOptions) {
         ...(usageView?{providerUsage:usageView}:{}),
         main:{...journal.resources(observedAt),thinking:mainThinking,
           ...(snapshotSections&&capacityCounter?{context:{lastMeasuredInput:measuredInput(),hardInputCap:capacityCounter.budget.hardInputCap}}:{})},
-        workers:{agy:worker?{...worker.resources(observedAt),agent:'gemini',models:selectModels(options.workerGrant!.models,()=> 'agy'),
+        workers:{agy:worker?{...worker.resources(observedAt),agent:'gemini',models:selectModels(options.workerGrant!.models,m=>agentQuotaRoute('agy',m)),
             ...history(worker,'agy-'),
           capabilities:{persistent:options.workerGrant!.persistent===true,candidateWorkspace:!!options.workerGrant!.candidateWorkspace,
             mode:options.workerGrant!.mode??'plan',followup:options.workerGrant!.persistent?'verified-turn-boundary':'completed-request',
@@ -1388,7 +1388,7 @@ export async function openMain(options: MainOptions) {
         return true;
       };
       worker = new AgyWorker(join(directory,'agy.sqlite'),authority,options.workerGrant,approveGemini,options.runWorker,Date.now,
-        {totalMaxConcurrent,ownerWorkId:binding.workId,...quotaCleared(()=>'agy'),egress:privacyEgress,sourceGate:privacySourceGate,followUp:privacyFollowUp,
+        {totalMaxConcurrent,ownerWorkId:binding.workId,...quotaCleared(m=>agentQuotaRoute('agy',m)),egress:privacyEgress,sourceGate:privacySourceGate,followUp:privacyFollowUp,
           ...(webTools?{webTools}:{}),
           ...(candidateSources?{candidateSources}:{})});
       // The Gemini worker spends the agy subscription pool: the 20% reserve is checked before each send, as on the other agent routes.
@@ -2072,6 +2072,20 @@ export async function openMain(options: MainOptions) {
       journal.fixed(conversationKey,conversation.id);
     }
     authority.bind(runtimeId + ':' + conversation.id,binding);
+    const autoReconcileLocalUnconfirmed=()=>{
+      if(options.grant.provider!=='local-openai')return;
+      for(const call of journal.unresolvedCalls(binding.workId)){
+        if(call.state!=='unconfirmed')continue;
+        const owner=journal.get<Binding>('call-binding:'+call.id);
+        if(owner?.workId!==binding.workId)continue;
+        const end=journal.get<{finishedAt?:number}>('call-end:'+call.id);
+        if(typeof end?.finishedAt!=='number'||!Number.isFinite(end.finishedAt))continue;
+        const transport=journal.get<{message?:{provider?:string;stopReason?:string}}>('transport:'+call.id)?.message;
+        if(transport?.provider!=='local-openai'||(transport.stopReason!=='error'&&transport.stopReason!=='aborted'))continue;
+        journal.reconcile(call.id,{outcome:'sent-unknown',executionStopped:true,
+          evidence:'local-openai transport interrupted after connect; zero external cost or side effects; auto-reconciled by host'});
+      }
+    };
     const assertContinuationSafe=()=>{
       // Background workers do not block the next input: they keep running, a later turn collects them, and an
       // unconfirmed one is never resent. Only Main's own unresolved calls and pending effects need reconciliation.
@@ -2142,6 +2156,7 @@ export async function openMain(options: MainOptions) {
         // A settled Durable submission is not a formal delivery. Only a new user input may
         // rotate it, and only after every provider/tool effect is known. Never replay it.
         if(unfinished&&!stopped)throw Error('main-prior-request-needs-resume');
+        autoReconcileLocalUnconfirmed();
         assertContinuationSafe();return continuations.refresh(phase);
       },
       planContinuation(phase:InputPhase){
@@ -2303,6 +2318,7 @@ export async function openMain(options: MainOptions) {
         if(isNewInput){
           const active=journal.get<string>(activeKey);
           if(active&&active!==requestId&&!journal.get(outcomes(active)))throw Error('main-prior-request-needs-resume');
+          autoReconcileLocalUnconfirmed();
           if(journal.unresolvedCalls(binding.workId).length)
             return {state:'blocked',message:'上一個請求有結果還沒確認，所以這則先沒有送出。要先確認那個結果，才能接著做。',evidence:[]};
         }else if(capturesTurnBudget(budgetPolicy)&&!journal.get('turn-budget:'+conversationKey+':'+requestId)){
@@ -2332,6 +2348,7 @@ export async function openMain(options: MainOptions) {
         let settledReceipt:string|undefined;
         const priorCalls=new Set(journal.calls().map(call=>call.id));
         const stoppedOutcome=():StoppedTurn=>{
+          autoReconcileLocalUnconfirmed();
           const calls=journal.calls().filter(call=>{
             const owner=journal.get<Binding>('call-binding:'+call.id);
             return !priorCalls.has(call.id)&&owner?.workId===binding.workId&&owner.revision===binding.revision;

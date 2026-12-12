@@ -80,7 +80,7 @@ export function quotaRefusalText(reason:string,provider:string):string{
     ?'這輪沒有送出去：OpenRouter 的花費紀錄和帳單對不起來，先停用付費呼叫。你的要求有存好，核對後說「繼續」就好。'
     :'這輪沒有送出去：OpenRouter 這個月的花費上限剩下的額度，不夠這次呼叫最壞情況的費用。你的要求有存好，可以換主模型，或等下個月（或調高上限）再說「繼續」。';
   const route=quotaRouteFor(provider);
-  const name=route==='openai'?'OpenAI':route==='agy'||route==='googleAIStudio'?'Gemini':route==='claude'||route==='claudeCli'?'Claude':'雲端模型';
+  const name=route==='openai'?'OpenAI':route==='agy'||route==='googleAIStudio'?'Gemini':route==='agyThirdParty'?'Antigravity 的 Claude/GPT':route==='claude'||route==='claudeCli'?'Claude':'雲端模型';
   const hit=/^quota-reserve-reached:(.*):([\d.]+)%>=([\d.]+)%$/.exec(reason);
   if(!hit)return `這輪沒有送出去：現在沒辦法確認 ${name} 的額度用量還在保留線內，所以先不送。你的要求有存好，等用量讀得到後說「繼續」就好。`;
   const id=hit[1]??'',window=/five_hour|primary|5h/.test(id)?'5 小時':/seven_day|weekly|secondary|7d/.test(id)?'每週':'';

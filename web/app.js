@@ -477,13 +477,19 @@ function bar(used,reserve,stale){
   return outer;
 }
 function usageSplit(usage){
-  let local=0,cloud=0,unknown=0;
+  let local=0,cloud=0,localCache=0,cloudCache=0,localCalls=0,cloudCalls=0,unknown=0;
   for(const group of usage?.groups??[]){
     const total=group.tokenUsage?.total?.knownTotal;
     if(!finiteNumber(total)){unknown++;continue;}
-    if(/local|qwen|cyber-frost/i.test(String(group.route)+' '+String(group.model)))local+=total;else cloud+=total;
+    const cache=finiteNumber(group.tokenUsage?.cacheRead?.knownTotal)?group.tokenUsage.cacheRead.knownTotal:0;
+    const calls=finiteNumber(group.requestCount)?group.requestCount:0;
+    if(/local|qwen|cyber-frost/i.test(String(group.route)+' '+String(group.model))){
+      local+=total;localCache+=cache;localCalls+=calls;
+    }else{
+      cloud+=total;cloudCache+=cache;cloudCalls+=calls;
+    }
   }
-  return {local,cloud,unknown};
+  return {local,cloud,localCache,cloudCache,localActive:Math.max(0,local-localCache),cloudActive:Math.max(0,cloud-cloudCache),localCalls,cloudCalls,unknown};
 }
 const tokens=n=>n>=10000?(n/10000).toFixed(n>=100000?0:1)+' 萬':String(Math.round(n));
 function fmtUsd(value){
@@ -560,6 +566,7 @@ function renderResources(resources,state){
   else if(quota?.clockRegressed===true)refreshLabel='更新額度（請先確認電腦時間）';
   quotaButton.textContent=refreshLabel;quotaButton.title=refreshLabel;
   renderAttention(region,state);
+  renderLiveAttention(state);
   const main=node('div','','resource-group');main.append(node('h3','主模型'));
   const m=resources?.main;
   main.append(node('p',m?(MAIN_NAMES[m.provider]??m.provider??'不明')+(m.model?'（'+m.model+'）':''):'讀不到主模型。','resource-main'));
@@ -616,16 +623,22 @@ function renderResources(resources,state){
     }
     region.append(part);
   }
-  const usage=resources?.workUsage,split=usageSplit(usage),total=split.local+split.cloud;
+  const usage=resources?.workUsage,split=usageSplit(usage);
+  const localShown=split.localCache>0?split.localActive:split.local,cloudShown=split.cloudCache>0?split.cloudActive:split.cloud;
+  const total=localShown+cloudShown;
   const use=node('div','','resource-group');use.append(node('h3','這段對話的用量'));
-  if(!usage||!total&&!split.unknown)use.append(node('p','還沒有用量。','subtle'));
+  if(!usage||(!split.local&&!split.cloud&&!split.unknown))use.append(node('p','還沒有用量。','subtle'));
   else{
     const stack=node('div','','usage-bar');
-    for(const [kind,value] of [['local',split.local],['cloud',split.cloud]])if(value){const piece=node('div','','usage-'+kind);piece.style.width=(value/total*100)+'%';stack.append(piece);}
+    if(total>0)for(const [kind,value] of [['local',localShown],['cloud',cloudShown]])if(value){const piece=node('div','','usage-'+kind);piece.style.width=(value/total*100)+'%';stack.append(piece);}
     use.append(stack);
     const legend=node('p','','usage-legend');
-    legend.append(node('span','本機 '+tokens(split.local)+' tokens','legend-local'),node('span','雲端 '+tokens(split.cloud)+' tokens','legend-cloud'));
+    legend.append(node('span','本機 '+tokens(localShown)+' tokens','legend-local'),node('span','雲端 '+tokens(cloudShown)+' tokens','legend-cloud'));
     use.append(legend);
+    const cacheParts=[];
+    if(split.localCache>0)cacheParts.push('本機 '+tokens(split.localCache)+' tokens（含快取累計 '+tokens(split.local)+'，共 '+split.localCalls+' 次呼叫）');
+    if(split.cloudCache>0)cacheParts.push('雲端 '+tokens(split.cloudCache)+' tokens（含快取累計 '+tokens(split.cloud)+'，共 '+split.cloudCalls+' 次呼叫）');
+    if(cacheParts.length)use.append(node('p','快取重用：'+cacheParts.join('；'),'subtle'));
     if(split.unknown)use.append(node('p','另有 '+split.unknown+' 種呼叫沒有回報用量。','subtle'));
   }
   region.append(use);
@@ -634,27 +647,44 @@ function renderResources(resources,state){
   }finally{restoreFocus(region,focus,$('work-details-toggle'));}
 }
 /** Only what the owner can act on; nothing when all is well. */
+function unknownRecoveryCalls(state){
+  if(!state)return [];
+  // Calls whose result never came back, Mira's own and her helpers'. Past limits of helpers are history, not shown.
+  return [...(state.recoveryCalls??[]).filter(call=>call.category==='result-unknown').map(call=>({id:call.id,target:'main'})),
+    ...(state.workers??[]).filter(worker=>worker.category==='result-unknown').map(worker=>({id:worker.id,target:'worker'}))];
+}
+function appendUnknownCallRecovery(container,unknownCalls){
+  container.append(node('p',unknownCalls.length===1?'有一次呼叫中途斷掉，不確定模型有沒有收到。Mira 不會自己重送。'
+    :'有 '+unknownCalls.length+' 次呼叫中途斷掉，不確定模型有沒有收到。Mira 不會自己重送。'));
+  const result=node('p','','subtle');result.setAttribute('role','status');
+  const control=button('當作沒完成，繼續',async()=>{
+    if(!current||!csrf)return;const owner=readContext();control.disabled=true;result.textContent='正在記下…';
+    try{
+      for(const call of unknownCalls)await api('reconcile',call.target==='main'?{callId:call.id}:{callId:call.id,target:call.target},false,()=>owner===readContext());
+      if(owner===readContext()){notice('記下了：那次呼叫當作沒完成，沒有重送任何東西。要接著做就在對話裡說。');await refresh();}
+    }catch(e){if(owner===readContext())result.textContent=e.code==='reconcile-busy'?'Mira 正在做事，這輪做完再按。':'沒有記成功：'+e.message;control.disabled=false;}
+  });
+  container.append(control,result);
+}
+function renderLiveAttention(state){
+  const box=$('live-attention');if(!box)return;
+  const unknownCalls=unknownRecoveryCalls(state);
+  if(!unknownCalls.length){box.hidden=true;box.replaceChildren();return;}
+  const card=node('div','','attention-card');
+  const head=node('div','','attention-header');
+  head.append(node('span','需要確認','attention-badge'),node('strong','上一輪有呼叫中途斷掉'));
+  card.append(head);
+  appendUnknownCallRecovery(card,unknownCalls);
+  box.replaceChildren(card);
+  box.hidden=false;
+}
 function renderAttention(region,state){
   if(!state)return;
-  // Calls whose result never came back, Mira's own and her helpers'. Past limits of helpers are history, not shown.
-  const unknownCalls=[...(state.recoveryCalls??[]).filter(call=>call.category==='result-unknown').map(call=>({id:call.id,target:'main'})),
-    ...(state.workers??[]).filter(worker=>worker.category==='result-unknown').map(worker=>({id:worker.id,target:'worker'}))];
+  const unknownCalls=unknownRecoveryCalls(state);
   const stopped=state.active?.stopped&&state.active.stopped.nextAction!=='follow-up';
   if(!unknownCalls.length&&!stopped)return;
   const part=node('div','','resource-group attention');part.append(node('h3','需要你處理的事'));
-  if(unknownCalls.length){
-    part.append(node('p',unknownCalls.length===1?'有一次呼叫中途斷掉，不確定模型有沒有收到。Mira 不會自己重送。'
-      :'有 '+unknownCalls.length+' 次呼叫中途斷掉，不確定模型有沒有收到。Mira 不會自己重送。'));
-    const result=node('p','','subtle');result.setAttribute('role','status');
-    const control=button('當作沒完成，繼續',async()=>{
-      if(!current||!csrf)return;const owner=readContext();control.disabled=true;result.textContent='正在記下…';
-      try{
-        for(const call of unknownCalls)await api('reconcile',call.target==='main'?{callId:call.id}:{callId:call.id,target:call.target},false,()=>owner===readContext());
-        if(owner===readContext()){notice('記下了：那次呼叫當作沒完成，沒有重送任何東西。要接著做就在對話裡說。');await refresh();}
-      }catch(e){if(owner===readContext())result.textContent=e.code==='reconcile-busy'?'Mira 正在做事，這輪做完再按。':'沒有記成功：'+e.message;control.disabled=false;}
-    });
-    part.append(control,result);
-  }
+  if(unknownCalls.length)appendUnknownCallRecovery(part,unknownCalls);
   if(stopped)part.append(node('p','上一輪停在一半，要先在你的電腦上看看做到哪裡。'));
   region.append(part);
 }

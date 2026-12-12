@@ -59,8 +59,10 @@ export function splitModel(id:string):{model:string;thinking?:string}{
 export function agentQuotaRoute(kind:AgentKind,modelId:string):QuotaRoute|undefined{
   const {model}=splitModel(modelId);
   if(kind==='claude')return 'claude';
-  // agy-review spends the same Google agy pool as the agy worker and agy Main, so the same reserve gate applies.
-  if(kind==='agy')return 'agy';
+  // The Antigravity CLI reports two independent pools: gemini-* models spend the "Gemini Models" windows
+  // (quota route 'agy'); AGY-hosted claude-* models spend the "Claude and GPT models" windows ('agyThirdParty').
+  // Owner 2026-12-12: a spent 3p weekly window must not block Gemini calls (「你用到的是他們gpt那格的額度」).
+  if(kind==='agy')return /^gemini-/.test(model)?'agy':'agyThirdParty';
   if(kind==='local')return undefined;
   return quotaRouteFor(model.split('/')[0]!);
 }

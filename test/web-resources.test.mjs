@@ -211,3 +211,37 @@ test('provider-usage-refresh shows cooldown reason when disabled and resets when
  assert.equal(btn3.disabled,false);
  assert.equal(btn3.textContent,'更新額度');
 });
+
+test('workUsage separates KV cache hits from new computed tokens while preserving legacy cache-free sums',async()=>{
+ const r=base();
+ r.workUsage={
+  requestCount:206,
+  groups:[
+   {route:'main',model:'local-main',requestCount:202,tokenUsage:{
+    input:{knownTotal:2475478},output:{knownTotal:62948},cacheRead:{knownTotal:17710029},total:{knownTotal:20248455}
+   }},
+   {route:'claude-discuss',model:'claude-sonnet-5-5:medium',requestCount:4,tokenUsage:{
+    input:{knownTotal:8},output:{knownTotal:759},cacheRead:{knownTotal:0},total:{knownTotal:5492}
+   }}
+  ]
+ };
+ const f=await client(r),text=f.text();
+ assert.match(text,/本機 254 萬 tokens/);
+ assert.match(text,/雲端 5492 tokens/);
+ assert.match(text,/快取重用：本機 1771 萬 tokens（含快取累計 2025 萬，共 202 次呼叫）/);
+});
+
+test('live-attention banner surfaces inline recovery button above the composer and clears when settled',async()=>{
+ const f=await client(base(),{recoveryCalls:[{id:'main-call:99:request:1:0',state:'unconfirmed',category:'result-unknown'}]});
+ const banner=f.elements.get('live-attention');
+ assert.equal(banner.hidden,false);
+ assert.match(banner.textContent,/上一輪有呼叫中途斷掉/);
+ const control=node(banner,n=>n.text==='當作沒完成，繼續');
+ assert.ok(control,'inline banner should provide one-click reconcile button');
+ await control.onclick();await new Promise(setImmediate);
+ const posts=f.calls.filter(call=>call.method==='POST');
+ assert.deepEqual(posts.map(call=>[call.path.split('?')[0],JSON.parse(call.body)]),[['/api/reconcile',{callId:'main-call:99:request:1:0'}]]);
+ f.state.recoveryCalls=[];for(const tick of f.ticks)await tick();await new Promise(setImmediate);
+ assert.equal(banner.hidden,true);
+ assert.equal(banner.textContent,'');
+});

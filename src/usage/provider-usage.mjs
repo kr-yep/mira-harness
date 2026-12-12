@@ -133,6 +133,20 @@ export function summarizeAgyUsage(payload){
   return windows;
 }
 
+/** The Antigravity CLI reports two independent pools in one observation: the Gemini Models group and the
+ * "Claude and GPT models" group. Third-party buckets carry a '3p-' id prefix; everything else belongs to the
+ * Gemini pool that gates gemini-* models. Splitting here keeps a spent 3p weekly window from blocking Gemini.
+ * Owner 2026-12-12: 「你用到的是他們gpt那格的額度 他有兩個」. */
+export const AGY_THIRD_PARTY_WINDOW=/^3p(?:-|$)/;
+export function agyThirdPartyWindows(windows){return windows.filter(w=>AGY_THIRD_PARTY_WINDOW.test(w.id));}
+export function agyGeminiWindows(windows){return windows.filter(w=>!AGY_THIRD_PARTY_WINDOW.test(w.id));}
+/** Second observation for the 'agyThirdParty' route, sharing the 'agy' observation identity (route id 'agy'). */
+export function agyThirdPartyObservation(agy,now=Date.now){
+  if(!agy||agy.state!=='observed')return {schema:'mira-provider-usage-v1',route:'agy',state:'unavailable',windows:[],
+    attemptedAt:new Date(now()).toISOString(),inferenceCalls:0,admission:'observation-only'};
+  return {...agy,windows:agyThirdPartyWindows(agy.windows)};
+}
+
 /** Fixed local slash command only. No prompts, tools, model selection, recursive delegation or paid fallback. */
 export async function readAgyUsage({executable,cwd,execute=async(args,signal)=>promisify(execFile)(executable,args,
   {cwd,windowsHide:true,timeout:35000,maxBuffer:262144,signal}),now=Date.now,signal}={}){
