@@ -4,6 +4,14 @@
 
 [中文說明](README.zh-TW.md) · [Ablation & benchmark results](docs/RESULTS.md) · MIT License
 
+## Edge preview · opt in with `--edge`
+
+Try a file search or a grouped CSV total in the same chat without spending a model call. Rust selects exact evidence, checks supported calculations and can route unresolved work to authorized local or cloud workers. Dream compares graded runs to decide when a shorter review is worth using. Omitting the flag keeps the existing Harness workflow.
+
+In a fresh installation, Rust returned the expected line and both regional totals with **zero model calls**. A separate Qwen4 35B worker run selected both expected lines in 2.28 seconds with 377 local tokens. No cloud subscription was used in those checks. The [measurement notes](docs/RESULTS.md#edge-preview) distinguish these runs from an earlier three-task comparison.
+
+**[Set up Edge and reproduce the checks](docs/EDGE.md)** · [繁體中文](docs/EDGE.zh-TW.md)
+
 ---
 
 ## What the harness does for the model

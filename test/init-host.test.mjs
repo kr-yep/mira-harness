@@ -32,6 +32,30 @@ test('independent owners receive different identifiers and access codes',t=>{
   assert.notEqual(JSON.parse(readFileSync(a.config)).workId,JSON.parse(readFileSync(b.config)).workId);
   assert.notEqual(JSON.parse(readFileSync(a.accessFile)).code,JSON.parse(readFileSync(b.accessFile)).code);
 });
+test('Edge profile uses its own inbox, Rust answers without a model or an extra grant',async t=>{
+  const f=fixture(t),result=initializeHost([...f.args,'--edge']);
+  const config=JSON.parse(readFileSync(result.config));
+  assert.equal(config.localWorkerGrant,undefined);
+  assert.equal(config.agentRoutes,undefined);
+  assert.deepEqual(config.workspace.writablePaths,['documents/notes.md']);
+  assert.deepEqual(config.workspace.filePolicy.writableRoots,[]);
+  writeFileSync(join(f.directory,'workspace','inbox','sample.txt'),'a 12\nb 37\nc 10');
+  const engine=new URL('../target/release/'+(process.platform==='win32'?'mira-edge.exe':'mira-edge'),import.meta.url);
+  if(!existsSync(engine))return t.skip('build mira-edge in release mode to exercise the Rust path');
+  for(const key of ['MIRA_EDGE','MIRA_EDGE_FLOW']){
+    const prev=process.env[key];process.env[key]='1';
+    t.after(()=>{if(prev===undefined)delete process.env[key];else process.env[key]=prev;});
+  }
+  const {service,conversationId,workId}=await openServiceHost(result.config);
+  try{
+    const task=await service.submit(conversationId,'query',workId,'/find inbox/sample.txt 37');
+    await service.waitForIdle();
+    const row=service.inbox.get(task.id);
+    assert.equal(row.state,'answered',JSON.stringify(row.outcome));
+    assert.match(row.outcome.message,/2｜b 37/);
+    assert.equal((await service.status(workId)).main.calls.length,0);
+  }finally{await service.close();}
+});
 test('fresh local profile opens its real Main before any inference',async t=>{
   const f=fixture(t),result=initializeHost(f.args);
   const opened=await openServiceHost(result.config);

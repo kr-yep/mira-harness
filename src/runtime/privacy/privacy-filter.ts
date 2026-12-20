@@ -3,7 +3,7 @@
  * Taiwan ID, payment card, public IPv4, credentials). Matching runs on NFKC-folded, lower-cased text, so full-width and
  * half-width forms and letter case match alike; terms also match their decomposed accent forms. Traditional/Simplified
  * variants are NOT folded (that needs a conversion dictionary this runtime does not ship): list both forms in the terms.
- * Terms written only in ASCII letters and digits match whole words ('kris' does not match inside 'Krishna'); other
+ * Terms written only in ASCII letters and digits match whole words ('alex' does not match inside 'Alexandra'); other
  * terms (Chinese names) match anywhere.
  * Matches become stable placeholders `[PRIVATE_n]`; the same value keeps the same number for the whole conversation, and
  * results are restored locally. Text that already looks like a placeholder is itself replaced, so it cannot collide.
@@ -126,7 +126,7 @@ export class PrivacyVault{
   }
   get size(){return this.entries.length;}
   private token(value:string,deferSave=false):{placeholder:string;added:boolean}{
-    // Exact value: 'KRIS' and 'kris' get their own numbers, so each restores to its own spelling.
+    // Exact value: 'ALEX' and 'alex' get their own numbers, so each restores to its own spelling.
     const key=value;
     let entry=this.byKey.get(key),added=false;
     if(!entry){

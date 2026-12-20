@@ -25,6 +25,27 @@ test('quota cache is passive, coalesces concurrent requests, persists cooldown a
  now+=1000;assert.equal(monitor.view().routes.claude.windows[0].remainingPercent,20,'reset is not evidence of recovery');
  await monitor.close();
 });
+test('an explicit OpenAI refresh can use its observation while other providers are pending',async t=>{
+ const file=join(root(t),'quota.json'),now=100000;let finish;
+ const monitor=new ProviderUsageMonitor(file,(_signal,reportOpenAI)=>{
+  reportOpenAI(row('pi-openai',now,55));
+  return new Promise(resolve=>{finish=resolve;});
+ },undefined,()=>now);
+ const all=monitor.refresh();
+ try{
+  const early=await monitor.refresh('openai');
+  assert.equal(early.state,'refreshing');
+  assert.equal(early.routes.openai.windows[0].remainingPercent,55);
+  assert.equal(early.routes.claude.state,'unavailable');
+  assert.equal(JSON.parse(readFileSync(file)).interrupted,true);
+ }finally{
+  finish({...packet(now),openai:row('pi-openai',now,55)});
+ }
+ const snapshot=await all;
+ assert.equal(snapshot.state,'settled');
+ assert.equal(snapshot.routes.claude.state,'observed');
+ await monitor.close();
+});
 test('failed refresh preserves dated last-known quota, isolates malformed routes and never stores secrets or wrong route identities',async t=>{
  const dir=root(t),file=join(dir,'quota.json');let now=100000,calls=0;
  const monitor=new ProviderUsageMonitor(file,async()=>{calls++;const p=packet(now);

@@ -11,6 +11,8 @@ const positive=(value,label)=>{if(!/^[1-9][0-9]*$/.test(String(value))||!Number.
 
 /** Create a new, separate owner's profile. Never start services, log in, infer, or renew old grants. */
 export function initializeHost(args,{now=Date.now()}={}){
+  const edge=args.includes('--edge');
+  if(edge)args=args.toSpliced(args.indexOf('--edge'),1);
   const allowed=['--directory','--provider','--model','--max-calls','--expires-at','--thinking','--pi-cli',
     '--base-url','--context-window','--max-tokens','--served-model','--api-key-file'];
   const values=new Map();
@@ -55,14 +57,27 @@ export function initializeHost(args,{now=Date.now()}={}){
   const connection=createMainConnection({provider,model,piCli:config.piCli,localMain:config.localMain});
   if(!connection.models.getModel(provider,model))throw Error('model-not-in-installed-catalog');
   mkdirSync(directory,{mode:0o700}); // Exclusive reservation; a competing initializer cannot overwrite anything.
+  if(edge){
+    const root=resolve(directory,'workspace');
+    mkdirSync(resolve(root,'inbox','public'),{recursive:true});
+    mkdirSync(resolve(root,'documents'));
+    writeFileSync(resolve(root,'documents','notes.md'),'# Notes\n',{flag:'wx'});
+    config.workspace={root:'workspace',files:['documents/notes.md'],writablePaths:['documents/notes.md'],
+      execution:'trusted-local',filePolicy:{readableRoots:['inbox','documents'],writableRoots:[],
+        allowedExtensions:config.inputFiles.allowedExtensions,excludedPaths:[],maxFiles:128},
+      checks:[{id:'text',description:'Check workspace text and JSON',executable:process.execPath,
+        args:[resolve(repository,'scripts','check-web-workspace.mjs')],timeoutMs:5000}]};
+  }
   writeFileSync(resolve(directory,'host.json'),JSON.stringify(config,null,2)+'\n',{flag:'wx',mode:0o600});
   createWebAccess(resolve(directory,'access.json'));
   return {state:'profile-created',config:resolve(directory,'host.json'),accessFile:resolve(directory,'access.json'),
-    inferenceCalls:0,servicesStarted:0,limitation:'Initial chat/text-upload profile only; workspace, delegates, PDF tools and private remote access require separate configuration.'};
+    inferenceCalls:0,servicesStarted:0,limitation:edge?'Edge workspace created. No worker grants or model services enabled.':
+      'Initial chat/text-upload profile only; workspace, delegates, PDF tools and private remote access require separate configuration.'};
 }
 
 export function runInitHost(args=process.argv.slice(2)){
   if(!args.length||args.includes('--help')){
+    console.log('Optional --edge creates a workspace with a read-only inbox and a writable documents/notes.md.');
     console.log('Mira init-host --directory <NEW directory outside checkout> --provider local-openai|openai-codex|anthropic --model <exact ID> --thinking <effort> --max-calls <count> --expires-at <UTC ISO>\nLocal: --base-url http://127.0.0.1:PORT/v1 --context-window <tokens> --max-tokens <tokens> [--served-model <vLLM name> --api-key-file <file>]\nSubscription: --pi-cli <existing Pi CLI entry file>\nCreates a new private profile only. No service, GPU, login or inference is started. Never reuse another owner\'s profile.');return;
   }
   console.log(JSON.stringify(initializeHost(args),null,2));

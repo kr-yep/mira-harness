@@ -54,6 +54,17 @@ test('payload observer cannot retain a mutable alias to the transmitted packet',
 async function infer(f,ctx=context,options={}){return f.connection.models.completeSimple(f.model,ctx,
   {...await f.connection.authorize(),maxRetries:0,deferred:false,transport:'sse',...options});}
 
+test('Edge named-field output sends its constrained schema to the loopback model',async t=>{
+  const f=await fixture(t,(_req,res)=>json(res,response()));
+  const result=await infer(f,{...context,tools:[]},{analysisSelection:[{name:'cost',type:'integer'}]});
+  assert.equal(result.stopReason,'stop');
+  const schema=f.packets[0].body.response_format.json_schema.schema;
+  assert.deepEqual(schema.properties.answer.properties.cost,{anyOf:[{type:'integer'},{type:'null'}]});
+  assert.deepEqual(schema.properties.answer.required,['cost']);
+  assert.equal(schema.properties.answer.additionalProperties,false);
+  assert.equal(f.packets[0].body.temperature,0);
+});
+
 test('invalid HTTP JSON has a stable error without replay or invented usage',async t=>{
   const f=await fixture(t,(_req,res)=>{res.writeHead(200,{'content-type':'application/json'});res.end('{"broken":');});
   const result=await infer(f);assert.equal(result.stopReason,'error');

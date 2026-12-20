@@ -465,7 +465,7 @@ test('personal memory: a title edit keeps the reminder anchored to when the word
 test('personal memory: a password written in Chinese is never stored, a question about one is fine',()=>{
   for(const s of ['家裡 Wi-Fi 密碼是 abc12345','銀行密碼：0000','PIN碼為 1234','驗證碼是 778899',
     // final review 2026-11-29
-    '家裡 wifi 密碼 12345678','我的密碼改成 hunter2','帳號 kris 密碼 hunter2','密碼設為abc123','password is hunter2','PIN碼 1234','提款卡密碼 0000','我的密碼 abc123'])
+    '家裡 wifi 密碼 12345678','我的密碼改成 hunter2','帳號 alex 密碼 hunter2','密碼設為abc123','password is hunter2','PIN碼 1234','提款卡密碼 0000','我的密碼 abc123'])
     assert.throws(()=>personalText(s),/memory-sensitive-data/,s);
   for(const s of ['忘記密碼要找誰','密碼是什麼我也忘了','我要改密碼','提醒我密碼為了安全每三個月換一次','驗證碼是簡訊傳來的','我想用 password manager'])
     assert.equal(personalText(s),s);

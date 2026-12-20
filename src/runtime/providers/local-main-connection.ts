@@ -136,8 +136,11 @@ function userContent(content:string|readonly {type:string;text?:string;data?:str
     throw Error('local-main-text-only');
   });
 }
-export function localMainPacket(config:LocalMainConfig, context:TranscriptContext, options:SimpleStreamOptions={}) {
-  const allowed=new Set(['signal','apiKey','headers','maxRetries','deferred','reasoning','maxTokens',
+export function localMainPacket(config:LocalMainConfig, context:TranscriptContext, options:SimpleStreamOptions & {lineSelection?:true;promptSelection?:true;analysisSelection?:true|'fields'|'work'|'work-fields'|'delivery'|{name:string;type:string}[]}={}) {
+  const named=Array.isArray(options.analysisSelection)?options.analysisSelection:undefined;
+  const delivery=options.analysisSelection==='delivery';
+  const work=options.analysisSelection==='work'||options.analysisSelection==='work-fields';
+  const allowed=new Set(['signal','apiKey','headers','maxRetries','deferred','reasoning','maxTokens','lineSelection','promptSelection','analysisSelection',
     'timeoutMs','sessionId','cacheRetention','toolChoice','env','transport',
     // pi-durable 1.5 forwards its phase telemetry and the beforeProviderRequest hook chain; neither shapes the packet.
     // identity only shapes User-Agent/attribution headers, which this packet never sends.
@@ -185,12 +188,31 @@ export function localMainPacket(config:LocalMainConfig, context:TranscriptContex
   });
   const maxTokens=options.maxTokens??config.maxTokens;
   return {model:config.server?.servedModel??config.model,messages,max_tokens:maxTokens,stream:false,
+    ...(options.lineSelection?{response_format:{type:'json_schema',json_schema:{name:'line_ids',strict:true,
+      schema:{type:'array',items:{type:'integer',minimum:0},minItems:1,maxItems:12}}}}:{}),
     // llama.cpp server accepts reasoning_budget_tokens on the OAI route; vLLM accepts thinking_token_budget.
     ...(!isGenericOpenAI(config)&&config.thinkingBudget?{[isVllm(config)?'thinking_token_budget':'reasoning_budget_tokens']:localThinkingSelection(config.thinkingBudget,maxTokens).reasoningBudgetTokens}:{}),
     ...(config.sampling==='qwen3.8-official-v1'?forServer(config,config.reasoning!=='none'?officialThinking:officialInstruct):
       config.sampling==='qwen4-official-v1'?forServer(config,config.reasoning!=='none'?officialThinking:qwen4Instruct):{}),
     ...(!isGenericOpenAI(config)?{chat_template_kwargs:{enable_thinking:config.reasoning!=='none',preserve_thinking:config.reasoning!=='none'}}:{}),
     ...(config.reasoning!=='none'?{reasoning_effort:config.reasoning}:{}),...(tools.length?{tools}:{}),
+    ...(options.analysisSelection?{temperature:0,response_format:{type:'json_schema',json_schema:{name:'source_analysis',
+      schema:named?{type:'object',properties:{answer:{type:'object',
+        properties:Object.fromEntries(named.map(({name,type})=>[name,{anyOf:[{type},{type:'null'}]}])),
+        required:named.map(f=>f.name),additionalProperties:false}},required:['answer'],additionalProperties:false}:
+      {type:'object',properties:{
+        ...(work?{
+          focus:{type:'string'},facts:{type:'array',items:{type:'string'}},
+          calculations:{type:'array',items:{type:'object',properties:{label:{type:'string'},op:{type:'string',enum:['sum','sub','mul','div','mean','min','max']},
+            values:{type:'array',items:{type:'number'}}},required:['label','op','values'],additionalProperties:false}}
+        }:{}),
+        ...(delivery?{labels:{type:'array',items:{type:'string'}}}:{citations:{type:'array',items:{type:'array',items:{type:'integer',minimum:1}}}}),
+        answer:delivery||options.analysisSelection==='fields'||options.analysisSelection==='work-fields'?
+          {type:'array',items:{anyOf:['number','boolean','string','null'].map(type=>({type}))}}:{type:'string'}},
+        required:delivery?['labels','answer']:work?['focus','facts','calculations','citations','answer']:['citations','answer'],additionalProperties:false}}}}:{}),
+    ...(options.promptSelection?{temperature:0,response_format:{type:'json_schema',json_schema:{name:'preflight',
+      schema:{type:'object',properties:{action:{type:'string',enum:['pass','rewrite','clarify']},prompt:{type:'string'},question:{type:'string'}},
+        required:['action'],additionalProperties:false}}}}:{}),
     ...(options.toolChoice?{tool_choice:options.toolChoice}:{})};
 }
 function integer(value:unknown):value is number {return Number.isSafeInteger(value)&&Number(value)>=0;}

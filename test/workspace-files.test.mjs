@@ -32,6 +32,19 @@ function setup(t,{execute=async()=>pass,policy=true,extensions=['.md','.txt']}={
 const notes=f=>readFileSync(join(f.root,'documents','notes.md'),'utf8');
 const text=s=>Buffer.from(s,'utf8');
 
+test('Edge checks the current file and reports checks run on a proposed write',async t=>{
+  const f=setup(t);
+  assert.deepEqual(await f.files.checkCurrent(),{passed:['format']});
+  assert.equal(f.runs.at(-1).notes,'old notes\n');
+  const path='documents/notes.md';
+  f.files.readFiles([path]);
+  const result=await f.files.write([{path,bytes:text('new notes\n')}],'read',{drafter:'edge',reportChecks:true});
+  assert.deepEqual(result.written,[path]);
+  assert.deepEqual(result.checksPassed,['format']);
+  assert.equal(f.runs.at(-1).notes,'new notes\n');
+  assert.equal(notes(f),'new notes\n');
+});
+
 test('any file under the readable folders with an allowed extension is readable without admission',t=>{
   const f=setup(t);
   const read=f.files.readFiles(['inbox/mail.txt','documents/notes.md','README.md']);

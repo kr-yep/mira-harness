@@ -309,6 +309,10 @@ export class InputFileTools{
     this.options.journal.fixed(this.statusPrefix()+'inherited-'+digest({revision,item}),item);
   }
  }
+ inputNames(root:string){
+  const owner=this.options.journal.get<Owner>(this.ownerKey(root));
+  return owner?.manifest.items.filter(file=>this.options.provider.available(file)).map(file=>file.name)??[];
+ }
  hasInput(root:string){return this.options.journal.get<Owner>(this.ownerKey(root))!==undefined;}
  evidence(id:string){this.knowledge.evidence(id);}
  extension(){const store=this;return defineExtension({name:'mira-input-files',tools:[...(this.knowledge.extension().tools??[]),

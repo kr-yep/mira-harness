@@ -17,6 +17,11 @@ const aliases=(route:string):AliasMap=>route==='agy'?AGY_ALIASES:route==='main'|
 const validCount=(v:unknown):v is number=>typeof v==='number'&&Number.isSafeInteger(v)&&v>=0;
 const validAmount=(v:unknown):v is number=>typeof v==='number'&&Number.isFinite(v)&&v>=0&&v<=Number.MAX_SAFE_INTEGER;
 const validTime=(v:unknown):v is number=>typeof v==='number'&&Number.isSafeInteger(v)&&v>=0;
+/** AGY totals can exclude cache reads repeated across internal model rounds. */
+export function freshTokens(total:number|null,cache:number|null,output:number|null):number|null{
+  if(total===null||cache===null)return null;
+  return cache>total-(output??0)?total:total-cache;
+}
 const groupKey=(r:Pick<WorkUsageRecord,'route'|'model'|'thinking'>)=>JSON.stringify([r.route,r.model,r.thinking??null]);
 const receiptFingerprint=(r:WorkUsageRecord)=>JSON.stringify([r.id,r.route,r.model,r.thinking??null,r.role??null,r.revision,r.state,
   r.parent??null,r.conversationId??null,r.usageMode,r.startedAt??null,r.finishedAt??null,r.wallMs??null,r.actualCostUsd??null,

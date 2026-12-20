@@ -26,8 +26,8 @@ import {appendPermissionAudit,backupLocation,machineToolsExtension,readPermissio
 import {systemToolsExtension} from './system-tools.ts';
 import {workspaceCommandExtension} from './workspace-command.ts';
 import {composeOwnerForward,looksLikeCredential,ownerSegments,type OwnerTurn} from '../delegation/owner-forward.ts';
-import {createAgentWorker,agentRouteNames,agentQuotaRoute,isReviewRoute,isDiscussionRoute,isOneShotRoute,candidateSnapshot,parseReviewVerdict,splitModel,type AgentRouteConfig} from '../delegation/agent-workers.ts';
-import {agentReserveView,quotaEcoTier,quotaRefusalText,quotaRouteFor,reserveDecision,reserveClearSince,DEFAULT_MAX_USED_PERCENT,type QuotaEcoTier,type QuotaReserveGate} from '../usage/quota-reserve.ts';
+import {createAgentWorker,agentRouteNames,agentQuotaRoute,agentPoolName,isReviewRoute,isDiscussionRoute,isOneShotRoute,candidateSnapshot,parseReviewVerdict,splitModel,type AgentRouteConfig} from '../delegation/agent-workers.ts';
+import {agentReserveView,quotaEcoTier,quotaHeadroom,quotaRefusalText,quotaRouteFor,reserveDecision,reserveClearSince,DEFAULT_MAX_USED_PERCENT,type QuotaEcoTier,type QuotaReserveGate} from '../usage/quota-reserve.ts';
 import {loadTaskRoutingSheet,TaskPreferenceTracker,resolveTaskRoutingView,type TaskPreferenceState} from './task-routing.ts';
 import type {ReviewVerdict} from './checked-session.ts';
 import {FAMILIES,isFamily,modelFamily,runReviewChain,type ChainVerdict,type Family} from './review-chain.ts';
@@ -36,6 +36,14 @@ import {isLocalMainModel} from '../providers/local-main-connection.ts';
 import {liveStreamHub} from '../host/live-stream.ts';
 import {LocalMcpClient,validateMcpServers,type McpServerConfig} from '../mcp/mcp-client.ts';
 import {localWorkerTools} from '../delegation/local-worker-tools.ts';
+import {edgeTools} from '../delegation/edge-tools.ts';
+import {edgeBatch,localBatch} from '../delegation/edge-batch.ts';
+import {edgeGpu,leaseEdgeGpu} from '../delegation/edge-resource.ts';
+import {recallEdge} from '../delegation/edge-recall.ts';
+import {centerIntent} from '../delegation/edge-center.ts';
+import {prepareFlow,flowContext,checkFlowAnswer,recordFlow,evidenceTools,auditTools,type EdgeRouter} from '../delegation/edge-flow.ts';
+import {edgeWindows} from '../delegation/edge-learning.ts';
+import {edgeFeedback} from '../delegation/edge-feedback.ts';
 import type { WorkerAttempt, WorkerResult, SubscriptionWorker } from '../delegation/subscription-worker.ts';
 import { MainJournal, digest, type MainGrant, type MainAuth } from './main-journal.ts';
 import {mainRequestBudgetExtension,captureTurnBudget,resolveBudgetPolicy,capturesTurnBudget,type Budget} from '../usage/main-request-budget.ts';
@@ -101,6 +109,7 @@ export type StoppedTurn={state:'blocked';message:string;evidence:string[];
   recovery:{reason:'not-sent'|'not-delivered'|'reconciliation-required';safeToContinue:boolean}};
 export type ConversationModes={privacy:boolean;discussion:boolean;permissionMode?:PermissionMode};
 export type MainOptions = {
+  edgeRouter?:Omit<EdgeRouter,'free'|'paid'|'piCli'>;
   directory: string; workId: string; grant: MainGrant; models: Models; authorize: MainAuth;
   disabledProviders?:import('../usage/provider-policy.ts').DisabledProviders;
   /** Trusted host selection within the grant's provider, not a worker/model tool. */
@@ -258,7 +267,11 @@ export async function openMain(options: MainOptions) {
     throw new Error('invalid-context-index');
   if (options.workerGrant && !options.approveWorker) throw new Error('worker-scope-check-required');
   if(options.localWorker&&!options.approveLocalWorker)throw Error('local-worker-scope-check-required');
-  if(options.localWorker&&options.grant.provider==='local-openai')throw Error('local-main-and-worker-share-gpu-unsupported');
+  // One model, one queue. Only the synchronous preflight may use the local worker on a local Main.
+  const serialLocal=!!options.localWorker&&options.grant.provider==='local-openai';
+  if(serialLocal&&(process.env.MIRA_EDGE!=='1'||process.env.MIRA_EDGE_FLOW!=='1'||
+    !options.connectionProfile||options.localWorker!.connection.configIdentity!==options.connectionProfile))
+    throw Error('local-main-and-worker-share-gpu-unsupported');
   if(options.localWorker&&[options.workerGrant?.id,options.openRouterWorker?.grant.id].includes(options.localWorker.grant.id))
     throw Error('worker-grant-ids-must-differ');
   if(options.openRouterWorker&&(!options.openRouterBudget||
@@ -416,6 +429,7 @@ export async function openMain(options: MainOptions) {
   const binding: Binding = { workId: work.id, revision: work.revision };
   const conversationKey = 'conversation:' + work.id + ':' + work.revision;
   const activeKey = 'active:' + conversationKey;
+  let edgeTurn:Awaited<ReturnType<typeof prepareFlow>>|undefined;
   const outcomes = (request: string) => 'outcome:' + conversationKey + ':' + request;
   const stoppedKey = (request:string) => 'turn-stopped:'+conversationKey+':'+request;
   // Every Main request uses the configured effort.
@@ -562,6 +576,16 @@ export async function openMain(options: MainOptions) {
         return plan?continuations.userSource(plan):'input:'+conversationKey+':'+request;
       }});
     const skillSources=sources.filter(s=>s.skill);
+    const skillReferences=(id:string)=>skillSources.filter(s=>s.skill!.entryId===id&&s.id!==id)
+      .map(({id,description})=>({id,description}));
+    const edgeWorkspace=process.env.MIRA_EDGE==='1'?workspace:undefined;
+    const paperKey='edge-paper-work:'+binding.workId;
+    const paperWork=()=>!!edgeWorkspace&&journal.get<boolean>(paperKey)===true;
+    const markPaper=()=>{if(!paperWork())journal.put(paperKey,true);};
+    let assignedAdvisor:string|undefined;
+    const allowedAgent=(kind:string,model:string)=>!paperWork()||kind==='pi'&&model.startsWith('openai-codex/')&&(!/astra/i.test(model)||model===assignedAdvisor);
+    const edgeDynamicGit=!!edgeWorkspace&&process.env.MIRA_EDGE_FLOW==='1'&&process.env.MIRA_EDGE_ARM!=='rust';
+    const evidenceOnly=()=>!!edgeTurn?.note&&edgeDynamicGit;
     const routeContext=options.routeContext?projectRouteContext({journal,authority,directory,resolve:options.routeContext.resolve}):undefined;
     const inbound=options.routeContext?.inbound;
     const routePacket=()=>inbound&&options.project?routeContext!.packet(inbound.id,inbound.sourceWorkId,options.project,binding.workId):undefined;
@@ -745,7 +769,7 @@ export async function openMain(options: MainOptions) {
     };
     const useWorkerResult=(id:string)=>{guardWorkerResult(id);if(id.startsWith('or-'))sourceEgress?.useResult(id);};
     const guardWorkerParent=(id:string)=>{assertWorkerSources(id);};
-    const resources=(selectionOnly=false)=>{
+    const resources=(selectionOnly=false,edgeEligible?:{route:string;model:string}[])=>{
       const observedAt=Date.now(),usageView=options.providerUsage?.view();
       type Durations=ReturnType<SubscriptionWorker['modelDurations']>;const durationCache=new Map<object,Durations>();
       const routeDurations=(w:{modelDurations(prefix:string):Durations},prefix:string)=>{let d=durationCache.get(w);if(!d)durationCache.set(w,d=w.modelDurations(prefix));return d;};
@@ -802,6 +826,25 @@ export async function openMain(options: MainOptions) {
           ledgerConfigured:!!openRouterBudget,...openRouterBudget?.resources(),
           ...(routerWorker?{worker:routerWorker.resources(observedAt),routes:options.openRouterWorker!.grant.routes}:{})}};
       const ecoTiers:Record<string,QuotaEcoTier>={local:'abundant'};
+      const adaptiveCandidates = (process.env.MIRA_EDGE==='1'&&selectionOnly)?
+        ([
+          ['agy','agy',result.workers.agy],
+          ['pi-agent','openai',result.workers.agents?.['pi-agent']],
+          ['claude-agent','claude',result.workers.agents?.['claude-agent']],
+        ] as const).flatMap(([route,quota,state])=>{
+          if(!state||state.expired||state.remainingCalls<1||state.running>=state.maxConcurrent||
+            state.totalHeld>=state.totalLimit||reserveFor(quota).ok!==true)return [];
+          return Object.entries(state.models).flatMap(([model,pool])=>{
+            const p=state.pools[route==='agy'?pool:agentPoolName(route,pool)];
+            const kind=route==='agy'?'agy':route==='pi-agent'?'pi':'claude';
+            return p&&!p.quotaExhausted&&!p.rateLimited&&!p.needsReconciliation&&p.held<p.maxConcurrent&&
+              agentQuotaRoute(kind,model)===quota ? [{route,model}] : [];
+          });
+        }):undefined;
+      if(adaptiveCandidates)edgeEligible?.push(...adaptiveCandidates);
+      const feedback=adaptiveCandidates&&edgeFeedback(join(directory,'edge-feedback.json'),adaptiveCandidates,
+        taskRoutingSheet.tasks.map(task=>task.id),usageView?edgeHeadroom(usageView):undefined,
+        taskRoutingSheet.ecoPolicy.conserveBandPercent);
       const maxUsed=options.quotaReserve?.maxUsedPercent??DEFAULT_MAX_USED_PERCENT;
       const conserveBand=taskRoutingSheet.ecoPolicy.conserveBandPercent;
       const tierFor=(quota:QuotaRoute|undefined):QuotaEcoTier=>!quota?'abundant':usageView?quotaEcoTier(reserveDecision(usageView,quota,maxUsed),maxUsed,conserveBand):'reserved';
@@ -825,8 +868,13 @@ export async function openMain(options: MainOptions) {
       if(agentWorkers.has('pi-agent'))ecoTiers['pi-agent']=isPaidOnlyRoute('pi-agent')?(orAbundant?'abundant':'reserved'):tierFor('openai');
       if(agentWorkers.has('claude-agent'))ecoTiers['claude-agent']=isPaidOnlyRoute('claude-agent')?(orAbundant?'abundant':'reserved'):tierFor('claude');
       if(routerWorker||options.grant.provider==='openrouter')ecoTiers.openrouter=orAbundant?'abundant':'reserved';
-      return {...result,ecoTiers,taskRouting:resolveTaskRoutingView(taskRoutingSheet,taskPrefs.snapshot(),ecoTiers,paidRoutes),
+      return {...result,ecoTiers,...(feedback?{edgeFeedback:feedback}:{}),taskRouting:resolveTaskRoutingView(taskRoutingSheet,taskPrefs.snapshot(),ecoTiers,paidRoutes),
         modelGuidance:modelSelectionGuide(result.workers,observedAt,{slim:selectionOnly})};
+    };
+    const edgeHeadroom=(view:ReturnType<NonNullable<MainOptions['providerUsage']>['view']>)=>{
+      const remaining=(route?:NonNullable<ReturnType<typeof agentQuotaRoute>>)=>route&&quotaHeadroom(view,route,options.quotaReserve?.maxUsedPercent);
+      return {main:remaining(quotaRouteFor(options.grant.provider)),'pi-agent':remaining('openai'),
+        'claude-agent':remaining('claude'),claudeCli:remaining('claudeCli'),agy:remaining('agy'),agyThirdParty:remaining('agyThirdParty')};
     };
     const assertProjectRouteSafe=(request:string)=>{
       if(inputFiles?.hasInput(continuations.input(request)?.rootRequestId??request))throw Error('input-file-project-route-unsupported');
@@ -840,7 +888,9 @@ export async function openMain(options: MainOptions) {
       if(workspace?.wroteDuring(request)||continuations.input(request)?.artifacts.length||journal.get('memory-change:'+conversationKey+':'+request)||
         journal.get('memory-write:'+conversationKey+':'+request))throw Error('project-route-after-effects');
     };
-    let instructions='';
+    let instructions='',evidenceInstructions='',auditInstructions='';
+    const verifyInstructions=mainInstructions([],{edge:true});
+    const auditOnly=()=>evidenceOnly()&&(edgeTurn?.prompt?.state==='grounded'||edgeTurn?.prompt?.state==='prepared'||edgeTurn?.prompt?.state==='evidence');
     const miraSourceReadable = options.permissions
       ? classifyRead(MIRA_SOURCE_ROOT, {
           ...options.permissions,
@@ -854,7 +904,7 @@ export async function openMain(options: MainOptions) {
     // Static / conversation-frozen prefix first for maximum KV & cloud prompt-cache hit rate;
     // per-turn dynamic sections follow at the tail.
     const extension = defineExtension({ name: 'mira-main', sections: [
-      section('mira', () => instructions, { tag: false }),
+      section('mira', () => edgeTurn?.prompt?.class==='local-work'&&edgeTurn.prompt.applied?verifyInstructions:auditOnly()?auditInstructions:evidenceOnly()?evidenceInstructions:instructions, { tag: false }),
       section('persona',()=>personaText({memory:!!(memory&&options.memory?.personal)})),
       section('main_policy',()=>policy.main),
       ...(options.disabledProviders?[section('owner_provider_policy',()=>
@@ -872,12 +922,13 @@ export async function openMain(options: MainOptions) {
         note:'Saved preferences and facts about the owner. What the owner says now wins over them. Apply a preference only where its condition fits; find_memories and read_memory find more. Do not pass unrelated memory to agents.',
         scopes:options.memory!.scopes,obligations:memory!.obligations(options.memory!),index:memory!.search(options.memory!,'',0,20)
       }))]:[]),
-      section('context_index', () => inputSnapshot('context-index',()=>JSON.stringify(compactIndex({ work: binding,
+      section('context_index', () => auditOnly()?JSON.stringify({work:binding,mainThinking,readOnly:true,
+        sources:edgeTurn?.analysisSources?.map(s=>s.path)}):inputSnapshot('context-index',()=>JSON.stringify(compactIndex({ work: binding,
         ...(childWebSearchRoutes.length?{childWebSearch:{routes:childWebSearchRoutes}}:{}),
         inputFiles:inputFiles?.index(),documents:documents?.resources(),openRouterSourceEgress:sourceEgress?.index(),
         sources: sources.filter(s=>!s.skill).map(({id, description}) => ({id, description})),
         skills:skillSources.filter(s=>s.id===s.skill!.entryId).map(s=>({id:s.id,name:s.skill!.name,description:s.description,
-          references:skillSources.filter(ref=>ref.skill!.entryId===s.id&&ref.id!==s.id).map(({id,description})=>({id,description}))})),
+          references:evidenceOnly()?undefined:skillReferences(s.id)})),
         mainThinking,
         workers: options.workerGrant ? Object.keys(options.workerGrant.models) : [],
         localWorker:localWorker?{model:localWorker.config.model,reasoning:localWorker.config.reasoning}:undefined,
@@ -991,6 +1042,7 @@ export async function openMain(options: MainOptions) {
         journal.fixed('evidence:' + receiptId, { binding, receipt });
         // Main keeps receiptId (remember cites it); the source hash stays in the journal only.
         const {sourceHash:_hash,...shown}=receipt;
+        if(evidenceOnly()&&source.skill?.entryId===source.id)Object.assign(shown,{references:skillReferences(source.id)});
         return { output: [{type:'text',text:JSON.stringify(shown)}] };
       },
     }), defineTool({
@@ -1212,7 +1264,7 @@ export async function openMain(options: MainOptions) {
       return request?'review-strength:'+(continuations.input(request)?.rootRequestId??request):undefined;};
     const reviewStrength=():Strength=>{const k=strengthKey();return (k&&journal.get<Strength>(k))||'standard';};
     const reviewerPool=(strength:Strength=reviewStrength()):ReviewerEntry[]=>[...agentWorkers.values()]
-      .filter(a=>isReviewRoute(a.config.route))
+      .filter(a=>isReviewRoute(a.config.route)&&allowedAgent(a.config.kind,byStrength(a.config.grant.models,strength)))
       // Native routes precede AGY-hosted fallbacks of the same vendor (e.g. claude-review before agy-claude-review).
       .sort((a,b)=>Number(a.config.kind==='agy')-Number(b.config.kind==='agy'))
       .map(a=>{
@@ -1328,6 +1380,19 @@ export async function openMain(options: MainOptions) {
     };
     workspace?.setReview(reviewWrite);
     for(const extension of [...(workspace?[workspace.extension({reviewed:!!reviewPolicy})]:[]),...(documents?[documents.extension()]:[])])registry.install(extension);
+    const edgeAccess=edgeWorkspace?{
+      readWorkspaceFile:(path:string)=>{
+        const source=edgeWorkspace.workerSource(path);
+        if(cloudMain&&/-----BEGIN [A-Z ]*PRIVATE KEY-----/i.test(source.content))
+          throw Error('edge-search-credential-source: use the local model for this file');
+        return source;
+      },
+      filterText:(text:string)=>{
+        const safe=scrubCredentials(text);
+        return cloudMain&&modes().privacy?vault.mask(safe,privacyRules).text:safe;
+      },
+    }:undefined;
+    if(edgeAccess)registry.install(edgeTools(edgeAccess));
     /** This work's own user turns, oldest first, with withdrawals applied; host continuations are not owner words. */
     const ownerTurns=():OwnerTurn[]=>workContinuity(journal,authority,{...binding,revision:binding.revision+1},continuitySnapshots()).turns
       .filter(t=>t.origin==='user').map(t=>({revision:t.revision,requestId:t.requestId,message:t.message,
@@ -1401,7 +1466,7 @@ export async function openMain(options: MainOptions) {
         if(!modelFamily('agy',model))throw Error('review-drafter-family-unknown:agy/'+model);
       // A queued follow-up is sent later, so the reserve is checked again at the actual send, as on the Claude/OpenAI routes.
       const approveGemini=(attempt:AgyAttempt)=>{
-        if(!options.approveWorker!(attempt))return false;
+        if(paperWork()||!options.approveWorker!(attempt))return false;
         reserveCheckedCached(agentQuotaRoute('agy',attempt.model));
         return true;
       };
@@ -1423,7 +1488,7 @@ export async function openMain(options: MainOptions) {
         if(resolve(config.grant.cwd)!==resolve(options.workspace.root))throw Error('agent-route-cwd-must-be-workspace-root');
         const names=agentRouteNames[config.route];
         const approve=(attempt:AgyAttempt)=>{
-          if(!options.approveAgent!(config.route,attempt))return false;
+          if(!allowedAgent(config.kind,attempt.model)||!options.approveAgent!(config.route,attempt))return false;
           assertNotPaidFallback(attempt.model);
           reserveCheckedCached(agentQuotaRoute(config.kind,attempt.model));
           return true;
@@ -1570,7 +1635,8 @@ export async function openMain(options: MainOptions) {
         replay:'safe',executionMode:'sequential',parameters:Type.Object({},{additionalProperties:false}),
         async execute(){authority.assertCurrent(binding);return {output:[{type:'text',text:JSON.stringify({turns:ownerSegments(ownerTurns())})}]};}
       })]}));
-      if(agentToolRoutes.length)registry.install(defineExtension({name:'mira-agent-routes-text',sections:[section('agent_routes',()=>[
+      if(agentToolRoutes.length)registry.install(defineExtension({name:'mira-agent-routes-text',sections:[section('agent_routes',()=>evidenceOnly()?'':[
+        ...(edgeAccess?['For straightforward lookups, answer from Rust evidence directly. Delegate distinct unresolved work, not copies of the same task unless requested. Share relevant evidence and selected shared skill names via start_agent. Before optional delegation, consult read_resources.edgeFeedback for the same task type. Respect explicit choices, role requirements and quota.']:[]),
         'Child agents: start_agent returns at once; collect_agent waits and shows progress; message_agent sends a follow-up to the same agent; read_agent_file reads a file it wrote; apply_agent_files publishes its finished files; cancel_agent stops it. Agents still running when you reply keep running; collect them in a later turn.',
         (drafting.length?drafting.join(' and ')+' agents get the owner\'s current message verbatim as their task, so your brief is only notes; add earlier owner messages with turns when the current one depends on them. Before sending, withhold (read_owner_request segment ids) any credential or personal detail the task does not need; when you withhold, copy the task\'s constraints (deadlines, scope, prohibitions) as exact quotes into constraints.':'')
           +(agentToolRoutes.some(r=>!r.forward)?(drafting.length?' ':'')+'gemini agents get only your brief, so write the whole task there.':''),
@@ -1694,7 +1760,48 @@ export async function openMain(options: MainOptions) {
       }
       return {written:items.map(item=>item.posixRel),targetDir,backups:Object.fromEntries(backups)};
     };
-    if(agentToolRoutes.length)registry.install(agentTools({runtimeId,authority,routes:agentToolRoutes,subPolicy:policy.sub,
+    if(agentToolRoutes.length)registry.install(agentTools({runtimeId,authority,taskTypes:taskRoutingSheet.tasks.map(t=>t.id),routes:agentToolRoutes,subPolicy:policy.sub,
+      ...(edgeDynamicGit?{
+        edgeWorkflowJournal:journal,
+        edgeRecord:node=>{edgeTurn?.nodes.push(node);},
+        edgeCandidates:async(taskType?:string,role?:'author'|'repair',pinned?:string)=>{
+          const monitor=options.providerUsage;
+          if(!monitor||modes().privacy||/不連外|不外傳|不要上傳|僅本機|只用本機|offline|local.only/i.test(ownerTurns().at(-1)?.message??''))return [];
+          const state=monitor.view();
+          if((['openai','claude','agy'] as const).some(k=>state.routes[k].stale||state.routes[k].state!=='observed'))await monitor.refresh();
+          authority.assertCurrent(binding);assertPolicy();
+          const view=monitor.view(), head=edgeHeadroom(view);
+          const windows=edgeWindows(view,options.quotaReserve?.maxUsedPercent??80);
+          const eligible:{route:string;model:string}[]=[];
+          const {edgeFeedback:feedback}=resources(true,eligible);
+          const authorRoutes=eligible.filter(({route,model})=>
+            (!pinned||model===pinned)&&agentToolRoutes.some(r=>workerRoute(r.worker)===route&&r.worker.isolatedCandidate));
+          const task=role?role+'.'+(taskType??'other'):taskType;
+          const writeAdvice=role?edgeFeedback(join(directory,'edge-feedback.json'),authorRoutes,task?[task]:[],
+            head,taskRoutingSheet.ecoPolicy.conserveBandPercent)?.tasks?.find(t=>t.taskType===task):undefined;
+          const comparisons=writeAdvice&&'comparisons' in writeAdvice?
+            writeAdvice.comparisons as import('../delegation/edge-feedback.ts').EdgeComparison[]:undefined;
+          const writeComparisons=comparisons?.some(m=>m.preservesSuccess)?comparisons:undefined;
+          const advice=role?writeAdvice:feedback?.tasks?.find(t=>t.taskType===task);
+          return (role?authorRoutes:eligible).filter(({route,model})=>!(/astra/i.test(model)&&!pinned)&&(!paperWork()||route==='pi-agent'&&allowedAgent('pi',model))).flatMap(({route,model})=>{
+            const agent:'openai'|'claude'|'gemini'=route==='pi-agent'?'openai':route==='claude-agent'?'claude':'gemini';
+            const q=agent==='gemini'?'agy':agent;
+            const headroom=head[route as keyof typeof head];
+            if(!headroom)return [];
+            const top=advice&&'recommended' in advice?advice.recommended as {route:string;model:string}|undefined:undefined;
+            const measured=writeComparisons?.find(m=>m.route===route&&m.model===model);
+            return [{agent,model,headroom,resetMs:windows[q]?.resetMs,
+              ...(measured?{preservesSuccess:measured.preservesSuccess,tokens:measured.medianTokens,wallMs:measured.medianWallMs}:{}),
+              score:top?.route===route&&top.model===model?1:0}];
+          });
+        },
+      }:{}),
+      ...(process.env.MIRA_EDGE==='1'?{readSkill:(name:string)=>{
+        const matches=sources.filter(s=>s.skill?.name===name&&s.skill.entryId===s.id);
+        const source=matches[0];
+        if(matches.length!==1||!source)throw Error('agent-skill-not-configured:'+name);
+        return sourceText(source);
+      }}:{}),
       guardResult:guardWorkerResult,guardParent:guardWorkerParent,
       inheritTargetDir,...(machinePolicy?{resolveTargetDir}:{}),
       ...(workspace||machinePolicy?{apply:async(route,requestId,callBinding,paths,signal)=>{
@@ -1731,23 +1838,24 @@ export async function openMain(options: MainOptions) {
     /** `privacy` is the round's snapshot: every seat of one round gets the same packet whatever the switch does meanwhile.
      * Routes of the same vendor (native `claude-discuss` + fallback `agy-claude-discuss`) collapse into ONE seat so a vendor
      * never gets two seats; native is always tried first and AGY takes over only if native is unavailable or at its reserve. */
-    const discussants=(privacy=false,strength:Strength='standard'):Discussant[]=>{
+    const discussants=(privacy=false,strength:Strength='standard',advisor?:string):Discussant[]=>{
       const byFamily=new Map<Family,typeof agentWorkers extends Map<unknown,infer V>?V[]:never>();
       for(const a of agentWorkers.values()){
-        if(!isDiscussionRoute(a.config.route))continue;
+        if(advisor&&(a.config.route!=='pi-discuss'||!Object.hasOwn(a.config.grant.models,advisor)))continue;
+        if(!isDiscussionRoute(a.config.route)||!allowedAgent(a.config.kind,advisor??byStrength(a.config.grant.models,strength)))continue;
         const family=routeFamily(a.config.kind,byStrength(a.config.grant.models,strength))!;
         const list=byFamily.get(family)??[];list.push(a);byFamily.set(family,list);
       }
       return [...byFamily.entries()].map(([family,raw])=>{
         const candidates=[...raw].sort((a,b)=>Number(a.config.kind==='agy')-Number(b.config.kind==='agy'));
-        const modelFor=(a:typeof candidates[number])=>byStrength(a.config.grant.models,strength);
+        const modelFor=(a:typeof candidates[number])=>advisor??byStrength(a.config.grant.models,strength);
         const primary=candidates[0]!;
         const storedReply=(key:string,pin?:DiscussionPin):DiscussionReply|undefined=>{
           let blocked:DiscussionReply|undefined;
           let answer:DiscussionReply|undefined;
           for(const a of candidates){
             const id=a.prefix+digest(key);
-            const existing=a.worker.recorded(id,binding.workId);
+            const existing=a.worker.recorded(id,binding.workId,a.config.kind==='pi'?'pi':undefined);
             if(!existing)continue;
             if(outcomeUnknown(existing.state,existing.result))
               return {state:'unavailable',reason:'earlier-discussion-outcome-unknown',stopFallback:true};
@@ -1758,7 +1866,7 @@ export async function openMain(options: MainOptions) {
               continue;
             }
             const text=existing.result?.response;
-            if(typeof text==='string'&&text.trim())answer??={state:'answered',text,route:a.config.route,model};
+            if(typeof text==='string'&&text.trim())answer??={state:'answered',text,route:a.config.route,model,reportedModel:existing.identity.reportedModel};
           }
           return answer??blocked;
         };
@@ -1788,7 +1896,9 @@ export async function openMain(options: MainOptions) {
               if(result.state==='unconfirmed')
                 try{a.worker.reconcile(id,{outcome:'sent-unknown',executionStopped:true,evidence:'automatic: tool-less discussion seat; its process stopped ('+(result.reason??'unconfirmed')+'); usage stays unknown'});}catch{/* already reconciled */}
               if(result.state==='completed'&&typeof result.response==='string'&&result.response.trim())
-                return {state:'answered' as const,text:result.response,route:a.config.route,model,...(tried.length?{tried}:{})};
+                return {state:'answered' as const,text:result.response,route:a.config.route,model,
+                  ...(key.startsWith('advice:edge-center:')?{receiptId:id,reportedModel:a.worker.recorded(id,binding.workId,a.config.kind==='pi'?'pi':undefined)?.identity.reportedModel}:{}),
+                  ...(tried.length?{tried}:{})};
               lastReason=result.state==='completed'?'empty-answer':(result.reason??result.state);
             }catch(error){
               lastReason=String((error as Error)?.message??error).slice(0,300);
@@ -1917,9 +2027,11 @@ export async function openMain(options: MainOptions) {
       })]}));
     }
     if(options.localWorker){
-      localWorker=new LocalWorker(join(directory,'agy.sqlite'),authority,options.localWorker.grant,options.approveLocalWorker!,
+      localWorker=new LocalWorker(join(directory,'agy.sqlite'),authority,options.localWorker.grant,
+        attempt=>(!paperWork()||attempt.role==='edge-analysis')&&options.approveLocalWorker!(attempt),
         options.localWorker.connection,Date.now,{totalMaxConcurrent});
-      registry.install(localWorkerTools({runtimeId,authority,worker:localWorker,subPolicy:policy.sub,sourceJournal:journal,
+      if(!serialLocal&&edgeAccess)registry.install(edgeBatch({...edgeAccess,runtimeId,authority,worker:localWorker,journal,guardResult:guardWorkerResult}));
+      if(!serialLocal)registry.install(localWorkerTools({runtimeId,authority,worker:localWorker,subPolicy:policy.sub,sourceJournal:journal,
         guardResult:guardWorkerResult,guardParent:guardWorkerParent,compactResults,
         ...(workspace?{readWorkspaceFile:(path:string)=>workspace!.workerSource(path)}:{})}));
     }
@@ -1929,7 +2041,8 @@ export async function openMain(options: MainOptions) {
       const originalApproval=options.openRouterWorker.options.approvePacket;
       routerWorker=new OpenRouterWorker(join(directory,'agy.sqlite'),authority,options.openRouterWorker.grant,
         {...options.openRouterWorker.options,budget:openRouterBudget!,quota:routerQuota,egress:privacyRefuse('start_openrouter'),
-          ...(sourceEgress?{approvePacket:(packet,b,id)=>sourceEgress!.approve(packet,b,id)&&originalApproval(packet,b,id),
+          approvePacket:(packet,b,id)=>!paperWork()&&(!sourceEgress||sourceEgress.approve(packet,b,id))&&originalApproval(packet,b,id),
+          ...(sourceEgress?{
             // Prose a supplied prepare hook would add is not an approved outbound source.
             prepare:(attempt:WorkerAttempt)=>({prompt:attempt.prompt,applied:[]})}:{})},totalMaxConcurrent);
       registry.install(openRouterTools({runtimeId,authority,worker:routerWorker,sourceEgress,guardResult:guardWorkerResult}));
@@ -2021,8 +2134,11 @@ export async function openMain(options: MainOptions) {
         guard:()=>{authority.assertCurrent(binding);assertPolicy();},
       }));
     }
-    instructions=mainInstructions(registry.snapshot().tools().map(({tool})=>tool.name),
-      {mcpConfigured:!!options.mcpServers?.length,childWebSearch:childWebSearchRoutes.length>0});
+    const names=registry.snapshot().tools().map(({tool})=>tool.name);
+    evidenceInstructions=mainInstructions(names.filter(name=>evidenceTools.has(name)),{edge:true});
+    auditInstructions=mainInstructions(names.filter(name=>auditTools.has(name)),{edge:true});
+    instructions=mainInstructions(names,
+      {edge:edgeDynamicGit,mcpConfigured:!!options.mcpServers?.length,childWebSearch:childWebSearchRoutes.length>0});
     // Separate runtime scheduling state per work; authority and spending journals remain shared.
     const durableDirectory=options.isolatedConversationStorage?join(directory,'conversations',work.id):directory;
     mkdirSync(durableDirectory,{recursive:true});
@@ -2031,6 +2147,7 @@ export async function openMain(options: MainOptions) {
       models:options.grant.provider==='openai-codex'?withCodexWebSocketRecovery(options.models):options.models, registry:modelBoundaryRegistry(registry,runtimeId,authority,
         (models, id, next) => journal.guard(models,authority,id,next,Object.assign(async(signal?:AbortSignal,request?:Parameters<MainAuth>[1])=>{
           // Owner reserve (2026-11-07): Main's own subscription window is checked before each send as well.
+          if(paperWork()&&(options.grant.provider!=='openai-codex'||/astra/i.test(mainModel)))throw Error('paper-gpt-only');
           await options.quotaReserve?.assert(quotaRouteFor(options.grant.provider));
           // The request goes along: a paid route (OpenRouter) reserves its worst-case cost from it, and settles it afterwards.
           const auth=await options.authorize(signal,request);assertPolicy();return auth;
@@ -2048,7 +2165,8 @@ export async function openMain(options: MainOptions) {
           if(capacityError)throw capacityError;
           validateCapacityView();
           capacityChecked=false;
-          const prepared=prepareRequest(...args);
+          const [id,requestBinding,context,supplied]=args;
+          const prepared=prepareRequest(id,requestBinding,edgeTurn?flowContext(context,edgeTurn):context,supplied);
           if(capacityCounter?.budget.policy){
             if(!selectedCapacity?.inputTokens)throw Error('local-generation-measurement-unavailable');
             const generationSelection=localGenerationSelection(capacityCounter.budget,selectedCapacity.inputTokens);
@@ -2428,9 +2546,130 @@ export async function openMain(options: MainOptions) {
         capacityChecked=false;
         const capacityFailure=capacityCounter?new Promise<never>((_resolve,reject)=>{rejectCapacity=reject;}):undefined;
         capacityFailure?.catch(()=>{});
+        let releaseMainGpu:(()=>void)|undefined;
         const handoffFailure=new Promise<never>((_resolve,reject)=>{rejectHandoff=reject;});handoffFailure.catch(()=>{});
         try {
           const noteKey='turn-note:'+conversationKey+':'+requestId;
+          const names=edgeWorkspace?inputFiles?.inputNames(continuations.input(requestId)?.rootRequestId??requestId)??[]:[];
+          const inheritedPaper=paperWork()||!!(inbound&&journal.get('edge-paper-work:'+inbound.sourceWorkId))||
+            !!(names.length&&(await centerIntent(names.join('\n'),false,signal)).paper);
+          const intent=edgeWorkspace&&process.env.MIRA_EDGE_FLOW==='1'?
+            await centerIntent(message,inheritedPaper,signal):undefined;
+          if(intent?.paper)markPaper();
+          if(intent)journal.fixed('edge-shareable:input:'+conversationKey+':'+requestId,
+            !modes().privacy&&!intent.offline&&!images?.length&&!inputFiles?.hasInput(requestId)&&!continuations.input(requestId));
+          const native=!!images?.length||inputFiles?.hasInput(requestId)||!!continuations.input(requestId)||modes().discussion||
+            intent?.action==='host'&&!intent.explicit;
+          if(intent?.offline&&cloudMain&&(native||!['answer','checks','diff','list','invalid'].includes(intent.action)&&
+            !/^\/(?:free|paid|find|stats|gpu|評分|score)\s/.test(message))){
+            const outcome:MainOutcome={state:'blocked',message:'這次指定僅本機，沒有送出雲端請求。可使用本機入口或 Rust 工具。',evidence:[]};
+            journal.fixed(outcomes(requestId),outcome);return outcome;
+          }
+          if(intent?.paper&&native&&(options.grant.provider!=='openai-codex'||/^(1|true)$/i.test(process.env.PI_OFFLINE??'')||/astra/i.test(mainModel)||modes().discussion||
+            intent.lead&&intent.lead!=='openai'||intent.offline)){
+            const outcome:MainOutcome={state:'blocked',message:'論文與實驗的工具操作、附件或續跑須使用 GPT，請選 GPT 並關閉多家討論後再執行。',evidence:[]};
+            journal.fixed(outcomes(requestId),outcome);return outcome;
+          }
+          if(edgeAccess&&intent&&!native){
+            edgeTurn=await prepareFlow({
+              intent,markPaper,automatic:agentWorkers.has('pi-discuss')||agentWorkers.has('claude-discuss')||agentWorkers.has('agy-discuss'),
+              workspace:{
+                list:()=>{
+                  const listing=edgeWorkspace!.listFiles();
+                  if(listing.nextOffset!==undefined||listing.truncated)throw Error('incomplete-workspace-list');
+                  return listing.files.map(file=>file.path);
+                },
+                changes:()=>edgeWorkspace!.recentDiffs(20,historyValid),
+                checks:()=>edgeWorkspace!.checkCurrent(signal),
+                publish:reviewPolicy?.allPublications&&!modes().privacy?async(path,content,base,family,model,sources)=>{
+                  if(!isFamily(family)||paperWork()&&family!=='openai')throw Error('author-not-allowed');
+                  recordDrafter(family);
+                  return edgeWorkspace!.write([{path,bytes:Buffer.from(content,'utf8')}],{[path]:base},
+                    {drafter:model,sources,signal,reportChecks:true});
+                }:undefined,
+              },
+              recall:async()=>{
+                const history=workContinuity(journal,authority,{...binding,revision:binding.revision+1},continuitySnapshots()).turns
+                  .filter(t=>t.origin==='user'&&t.requestId!==requestId);
+                const turns=history.filter(t=>!t.omittedRanges?.length&&!t.additionalContextOmitted&&!t.replyOmitted&&historyValid(t.revision)&&
+                  edgeAccess.filterText(t.message)===t.message&&journal.get('edge-shareable:'+t.source)===true);
+                const project=['work '+binding.workId+' revision '+binding.revision,
+                  ...turns.flatMap(turn=>journal.get<string>('edge-progress:'+turn.source)??[])];
+                const knowledge=turns.flatMap(turn=>journal.get<string>('edge-lesson:'+turn.source)??[]);
+                return recallEdge({question:intent.question,turns,unavailable:history.length-turns.length,project,knowledge},signal);
+              },
+              directory,key:conversationKey,requestId,journal,profile:[options.grant.provider,mainModel,mainThinking].join('/'),
+              message,signal,privacy:modes().privacy,...options.edgeRouter,reserve:options.quotaReserve?.maxUsedPercent??80,
+              quota:options.providerUsage&&options.quotaReserve?async()=>{
+                const route=quotaRouteFor(options.grant.provider);
+                if(!route)return;
+                let view=options.providerUsage!.view();
+                if(view.routes[route].state!=='observed'||view.routes[route].stale)view=await options.providerUsage!.refresh(route==='openai'?'openai':undefined);
+                const decision=reserveDecision(view,route,options.quotaReserve!.maxUsedPercent);
+                const windows=edgeWindows(view,options.quotaReserve!.maxUsedPercent);
+                return {active:route,windows,pace:windows[route]?.pointsPerHour,headroom:edgeHeadroom(view),band:taskRoutingSheet.ecoPolicy.conserveBandPercent,
+                  ...(!decision.ok?{blocked:quotaRefusalText(decision.reason,options.grant.provider)}:{})};
+              }:undefined,
+              centerPrevious:()=>{
+                const previous=workContinuity(journal,authority,{...binding,revision:binding.revision+1},continuitySnapshots()).turns
+                  .findLast(t=>t.origin==='user'&&t.requestId!==requestId);
+                if(!previous||previous.omittedRanges?.length||previous.additionalContextOmitted||previous.replyOmitted||
+                  previous.outcome?.state!=='answered'||!historyValid(previous.revision))return;
+                const id=digest(['conversation:'+binding.workId+':'+previous.revision,previous.requestId]);
+                if(journal.get('edge-center:'+id)&&journal.get('edge-shareable:'+previous.source)===true)return {request:previous.message,reply:previous.outcome.message};
+              },
+              centerHistory:()=>ownerTurns().filter(t=>t.requestId!==requestId&&!t.unavailable&&historyValid(t.revision)&&
+                journal.get('edge-shareable:input:conversation:'+binding.workId+':'+t.revision+':'+t.requestId)===true).map(t=>t.message),
+              center:async(paper,planning,astra)=>{
+                if(astra){
+                  const grant=agentWorkers.get('pi-discuss')?.config.grant.models??{};
+                  assignedAdvisor=Object.keys(grant).find(m=>/^openai-codex\/[^/]*astra[^/]*:xhigh$/i.test(m));
+                }
+                const opus=!paper&&planning?discussants(false,'top').find(s=>s.family==='anthropic'&&/opus/i.test(s.model)):undefined;
+                const seats=discussants(false,'standard').filter(s=>!paper||s.route==='pi-discuss')
+                  .map(s=>s.family==='anthropic'&&opus?opus:s);
+                const view=await options.providerUsage?.refresh(paper?'openai':undefined);
+                const room=Object.fromEntries(seats.map(s=>{
+                  const route=agentQuotaRoute(agentWorkers.get(s.route)!.config.kind,s.model);
+                  return [s.family,view&&route?quotaHeadroom(view,route,options.quotaReserve?.maxUsedPercent)??0:0];
+                }));
+                const windows=view?edgeWindows(view,options.quotaReserve?.maxUsedPercent??80):{};
+                const resetMs=Object.fromEntries(seats.flatMap(s=>{
+                  const route=agentQuotaRoute(agentWorkers.get(s.route)!.config.kind,s.model);
+                  return route&&windows[route]?.resetMs!=null?[[s.family,windows[route].resetMs]]:[];
+                }));
+                return {seats,room,resetMs,advisor:assignedAdvisor?discussants(false,'standard',assignedAdvisor)[0]:undefined};
+              },
+              list:()=>{
+                const listing=edgeWorkspace!.listFiles('inbox');
+                if(listing.truncated||listing.nextOffset!==undefined)throw Error('incomplete-inbox-list');
+                return listing.files.map(x=>x.path);
+              },
+              read:edgeAccess.readWorkspaceFile,filter:edgeAccess.filterText,usage:workUsage,
+              promptHost:(cloudMain||intent.hybrid)&&localWorker&&edgeAccess?{
+                skill:()=>{
+                  const source=skillSources.find(s=>s.skill?.name==='shared-prompting'&&s.skill.entryId===s.id);
+                  return source?sourceText(source):undefined;
+                },
+                previous:()=>ownerTurns().findLast(t=>t.requestId!==requestId&&historyValid(t.revision)),
+                worker:{...edgeAccess,runtimeId,authority,worker:localWorker,journal,guardResult:guardWorkerResult},binding,
+              }:undefined,
+              assertCurrent:()=>{authority.assertCurrent(binding);assertPolicy();},
+              ...(localWorker&&!serialLocal?{batch:(sources,goal)=>localBatch({...edgeAccess,runtimeId,authority,worker:localWorker!,journal,
+                guardResult:guardWorkerResult},binding,'edge-'+work.id+'-'+requestId,sources,goal,undefined,signal)}:{}),
+            });
+            authority.assertCurrent(binding);assertPolicy();signal?.throwIfAborted();
+            if(edgeTurn.direct||edgeTurn.blocked){
+              const outcome:MainOutcome=edgeTurn.blocked?{state:'blocked',message:edgeTurn.blocked,evidence:[]}:
+                {state:'answered',message:edgeTurn.direct!};
+              journal.fixed(outcomes(requestId),outcome);
+              return outcome;
+            }
+          }
+          if(isLocalMain&&edgeWorkspace&&edgeGpu()){
+            if(localWorker?.liveJobs)throw Error('local-worker-still-active');
+            releaseMainGpu=await leaseEdgeGpu(signal,edgeTurn?.timings);
+          }
           let note=journal.get<{text:string}>(noteKey)?.text;
           if(note===undefined){
             const parts=[localTimeLine()];
@@ -2458,7 +2697,9 @@ export async function openMain(options: MainOptions) {
           // that markup in a real answer. Personal mode only runs on the local Main ('faux' in tests).
           const localMain=options.grant.provider==='local-openai'||!!options.memory?.personal;
           if(reply===undefined||(localMain&&/<\/?tool_call>|<function=/.test(reply)))return stoppedOutcome();
-          const outcome:MainOutcome={state:'answered',message:deliveredText(reply,requestId)};
+          const arranged=edgeTurn?.deliver?await edgeTurn.deliver(reply):reply;
+          const outcome:MainOutcome=edgeTurn?.blocked?{state:'blocked',message:edgeTurn.blocked,evidence:[]}:
+            {state:'answered',message:deliveredText(arranged,requestId)};
           journal.fixed(outcomes(requestId),outcome);journal.put(memoryNotesKey,[]);
           // Workers still running when Main replies keep running; a later turn collects them. Shutdown cancels them.
           return outcome;
@@ -2483,6 +2724,27 @@ export async function openMain(options: MainOptions) {
           const changed=knowledgeChanged()??contextChanged();if(changed){if(contextChanged())await conversation.abort(ctx);await cancelWorkers();return changed;}
           throw error;}
         finally {
+          releaseMainGpu?.();
+          assignedAdvisor=undefined;
+          if(edgeTurn){
+            const outcome=journal.get<MainOutcome>(outcomes(requestId));
+            if(outcome?.state==='answered')await checkFlowAnswer(edgeTurn,message,outcome.message).catch(error=>console.warn('Edge answer check failed',error));
+            try{
+              recordFlow(directory,journal,conversationKey,edgeTurn,workUsage(),outcome?.state??'interrupted');
+              const source='input:'+conversationKey+':'+requestId;
+              if(edgeTurn.center&&journal.get('edge-shareable:'+source)){
+                const {mode,author,reviewer,planner}=edgeTurn.center;
+                const steps=edgeTurn.nodes.map(n=>[n.kind,n.state]);
+                journal.put('edge-progress:'+source,JSON.stringify({requestId,revision:binding.revision,
+                  task:edgeTurn.plan.class,status:outcome?.state??'interrupted',steps}));
+                journal.put('edge-lesson:'+source,JSON.stringify({requestId,task:edgeTurn.plan.class,mode,planner,author,reviewer,
+                  repairs:steps.filter(([name])=>name?.startsWith('repair')).length,
+                  result:outcome?.state??'interrupted',problem:edgeTurn.error?.split(':')[0]}));
+              }
+            }
+            catch(error){console.warn('Edge workflow record failed',error);}
+            edgeTurn=undefined;
+          }
           if(signal?.aborted)await cancelWorkers();
           // No marker on an interrupted wait: absence of a response does not prove a stopped executor.
           if(settledReceipt&&!journal.get(outcomes(requestId)))journal.fixed(stoppedKey(requestId),stoppedOutcome());

@@ -1,0 +1,8 @@
+{
+  "baseUrl": "http://127.0.0.1:18029/v1",
+  "model": "local-main",
+  "contextWindow": 32768,
+  "maxTokens": 2048,
+  "reasoning": "none",
+  "sampling": "qwen4-official-v1"
+}

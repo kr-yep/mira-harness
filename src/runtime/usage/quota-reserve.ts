@@ -35,6 +35,13 @@ export function reserveDecision(snapshot:ProviderUsageAdmissionSnapshot,route:Qu
   return {ok:true,route,windows:windows.map(w=>({id:w.id,usedPercent:w.usedPercent as number}))};
 }
 
+/** Percentage points still usable before the owner's reserve, across all active windows. */
+export function quotaHeadroom(snapshot:ProviderUsageAdmissionSnapshot,route:QuotaRoute,maxUsedPercent=DEFAULT_MAX_USED_PERCENT){
+  const decision=reserveDecision(snapshot,route,maxUsedPercent);
+  return decision.ok?maxUsedPercent-Math.max(...decision.windows.map(w=>w.usedPercent)):
+    decision.reason.startsWith('quota-reserve-reached:')?0:undefined;
+}
+
 /** Ends a worker pool hold (limits audit 2026-11-23, item 2): true only on a fresh observation that clears the reserve
  * and, when observedAfter is given, was taken after it. A reset timestamp or cache expiry alone is not recovery. */
 export function reserveClearSince(snapshot:ProviderUsageAdmissionSnapshot,route:QuotaRoute,observedAfter:number|null,

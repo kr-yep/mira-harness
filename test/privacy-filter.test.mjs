@@ -6,7 +6,7 @@ const memory=()=>{let saved;return {load:()=>saved,save:v=>{saved=structuredClon
 const kinds=(text,terms=[])=>findPrivate(text,{terms}).map(f=>[f.kind,text.slice(f.start,f.end)]);
 
 test('privacy filter: owner terms match across case and full-width forms',()=>{
-  assert.deepEqual(kinds('Ask KRIS and ｋｒｉｓ about 陳小明',['kris','陳小明']),[['term','KRIS'],['term','ｋｒｉｓ'],['term','陳小明']]);
+  assert.deepEqual(kinds('Ask ALEX and ａｌｅｘ about 陳小明',['alex','陳小明']),[['term','ALEX'],['term','ａｌｅｘ'],['term','陳小明']]);
 });
 
 test('privacy filter: structured personal data is found',()=>{
@@ -48,9 +48,9 @@ test('privacy filter: common credential and number formats are caught',()=>{
 test('privacy filter: timestamps, versions, private addresses, SSH remotes, type names and word parts are not private',()=>{
   const text=['build 20261126093015 job 20261126093016 epoch 1764134400','Python 3.12.1.0 and v1.2.3.4',
     'connect to 10.0.0.12, 192.168.1.20 or 172.16.0.5','remote git@github.com:owner/repo.git',
-    'interface Login { password: string }','Krishna and skrisp'].join('\n');
-  assert.deepEqual(kinds(text,['kris']),[]);
-  assert.deepEqual(kinds('Kris said hi',['kris']).map(k=>k[1]),['Kris']);
+    'interface Login { password: string }','Alexandra and galexy'].join('\n');
+  assert.deepEqual(kinds(text,['alex']),[]);
+  assert.deepEqual(kinds('Alex said hi',['alex']).map(k=>k[1]),['Alex']);
 });
 test('privacy vault: placeholder-like text in the owner\'s own words cannot collide, and model-mangled forms restore',()=>{
   const vault=new PrivacyVault(memory());
@@ -60,12 +60,12 @@ test('privacy vault: placeholder-like text in the owner\'s own words cannot coll
   assert.deepEqual(vault.restore('PRIVATE-2 / [PRIVATE＿2] / ［PRIVATE_2］ / private_2 / [PRIVATE_02]'),
     {text:'a@b.com / a@b.com / a@b.com / private_2 / a@b.com',unknown:[]});
   // Spellings keep their own numbers.
-  const v2=new PrivacyVault(memory()),m2=v2.mask('KRIS and kris',{terms:['kris']});
-  assert.equal(v2.restore(m2.text).text,'KRIS and kris');
+  const v2=new PrivacyVault(memory()),m2=v2.mask('ALEX and alex',{terms:['alex']});
+  assert.equal(v2.restore(m2.text).text,'ALEX and alex');
 });
 
 test('privacy rules: validated and deduplicated',()=>{
-  assert.deepEqual(validatePrivacyRules({terms:[' Kris ','Kris']}),{terms:['Kris']});
+  assert.deepEqual(validatePrivacyRules({terms:[' Alex ','Alex']}),{terms:['Alex']});
   assert.throws(()=>validatePrivacyRules({terms:['a']}),/invalid-privacy-terms/);
   assert.throws(()=>validatePrivacyRules({terms:[],extra:1}),/invalid-privacy-rules/);
 });

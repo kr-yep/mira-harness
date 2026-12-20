@@ -1,5 +1,41 @@
 # Ablation & benchmark results
 
+## Edge preview
+
+The locked Rust build and TypeScript check passed. Rust passed 77 tests. The full application suite passed 2,489 with zero failures and six skips on this Windows host (symlink privileges, process lifecycle and a missing optional Python environment). Build the release binary first to exercise the integration tests.
+
+Tested on Windows with Node 22.23.2, a release build of `mira-edge` and a separate profile. The inputs below are synthetic. Each live check ran once. [Reproduction steps](EDGE.md) · [中文說明](EDGE.zh-TW.md).
+
+| Check | Expected and observed | Measurement |
+|---|---|---|
+| Web chat → Rust search | West, 37 on line 3 | 27 ms, no model calls |
+| Web chat → Rust aggregation | East 20, West 37 | 21 ms, no model calls |
+| Web chat → local main | Returned only `ORBIT-372` | 27.035 s, 9,819 local tokens |
+| Rust batch → two local worker calls | Allocation line 2 and delay line 1, no fallback | 2.282 s, 377 local tokens including 13 cached |
+| Rust solver | Six feasible schedules, BA costs 5, CA costs 8, gap 3 | No model calls |
+
+The first three times come from the workflow journal, excluding browser and polling latency. The batch timer includes the two worker calls, with 2.259 s spent in local inference. It used the worker adapter directly, outside the web chat. The separate Qwen4-35B-A3B cold start took 146.85 s. The model ran offline on a Docker internal network behind a loopback proxy. The host did not start, stop or bill a cloud provider. The cloud handoff and review tests used fixtures. These checks cover functionality, not a cloud savings estimate.
+
+### Fresh profile regression
+
+With no cloud seats configured, an ordinary planning request stayed local (29.756 s, 9,931 tokens). This checked routing only. A natural-language summary returned both correct regional totals (2.622 s, 3,481 local tokens). Explicit collaboration without a seat stopped in 38 ms without a model call or a write. This second session had a separate cold start of 130.04 s.
+
+### Earlier controlled comparison
+
+An earlier development build ran three held-out, structured tasks based on one software module. They covered configuration, evidence records and a constrained allocation problem. Each workflow got one attempt per task. Strict scoring compared 37 typed values to predeclared answers. No source material or private run logs are included here.
+
+| Workflow | Correct | GPT uncached | Gemini uncached | Local total | Warm seconds |
+|---|---:|---:|---:|---:|---:|
+| Standalone Codex | 37/37 | 47,517 | 0 | 0 | 55.253 |
+| Earlier Edge | 37/37 | 4,513 | 23,191 | 4,230 | 136.841 |
+| Edge with Rust backfill | 37/37 | 4,528 | 18,045 | 4,108 | 120.666 |
+
+Claude and OpenRouter accounted for zero task tokens. The shared cold start was 173.916 s. Uncached means total minus reported cache reads. The Codex run used a different model and read 206,592 cached tokens. On this sample, backfill Edge used 52.5% fewer uncached cloud tokens than standalone Codex and took 65.413 s longer. Compared with earlier Edge, the reduction was 18.5%, concentrated in the allocation task. Both other tasks used more cloud tokens. All scores were at the ceiling. This small comparison predates the public port and cannot establish a quality gain, a subscription discount or the effect on a different project.
+
+## Original Harness results
+
+The following sections cover the original workflow.
+
 ## 1. Ablation study (2026-11-30 to 2026-12-02)
 
 Method: switch off one part of Mira at a time, keep everything else at the daily settings, and score against answers written down before the runs. Main model: local `Qwen3.8-27B` on vLLM unless stated. Runs used separate scratch folders, never daily data. Each setting ran 1–3 times, so these are directions, not proofs.

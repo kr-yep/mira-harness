@@ -1,4 +1,5 @@
 import {randomUUID,createHash} from 'node:crypto';
+import {edgeGpu} from './edge-resource.ts';
 import {normalizeContext,type Models,type Message} from '@earendil-works/pi-ai';
 import type {MainAuth} from '../main/main-journal.ts';
 import {WorkAuthority} from '../main/work-authority.ts';
@@ -15,6 +16,7 @@ export function localWorkerTransport(connection:LocalWorkerConnection){
   return async(input:WorkerInput):Promise<WorkerResult>=>{
     const started=Date.now(),signal=AbortSignal.any([AbortSignal.timeout(input.timeoutMs),...(input.signal?[input.signal]:[])]);
     let sent=false;
+    let release:(()=>void)|undefined;
     let requestContext:WorkerResult['requestContext'];
     const base=()=>({wallMs:Date.now()-started,stdout:'',stderr:'',exitCode:null,...(requestContext?{requestContext}:{})});
     try{
@@ -22,21 +24,27 @@ export function localWorkerTransport(connection:LocalWorkerConnection){
       if(!model||model.id!==config.model||model.provider!==LOCAL_MAIN_PROVIDER||model.api!=='openai-completions'||
         model.baseUrl!==config.baseUrl||model.contextWindow!==config.contextWindow||model.maxTokens!==config.maxTokens||
         model.reasoning!==(config.reasoning!=='none')||input.thinking!==(config.reasoning==='none'?'off':config.reasoning))throw Error('local-worker-profile-mismatch');
-      const history:Message[]=[...(input.previous?.history??[]),{role:'user',content:input.prompt,timestamp:Date.now()}];
+      const analysis=input.requestId?.startsWith('local-analysis-');
+      const edit=analysis||input.requestId?.startsWith('local-prompt-')?JSON.parse(input.prompt):undefined;
+      const history:Message[]=[...(input.previous?.history??[]),{role:'user',content:analysis?edit.data:edit?JSON.stringify(edit.turns):input.prompt,timestamp:Date.now()}];
       if(history.some(m=>m.role!=='user'&&m.role!=='assistant')||history.some(m=>m.role==='assistant'&&m.content.some(c=>c.type!=='text'&&c.type!=='thinking')))
         throw Error('local-worker-text-history-required');
-      const context={messages:history};
-      const packet=localMainPacket(config,normalizeContext(context),config.reasoning==='none'?{}:{reasoning:config.reasoning});
+      const context={messages:history,...(edit?{systemPrompt:String(edit.system)}:{})};
+      const generation={...(config.reasoning==='none'?{}:{reasoning:config.reasoning}),
+        ...(analysis?{analysisSelection:edit.contract??(edit.delivery?'delivery' as const:edit.work?(edit.fields?'work-fields' as const:'work' as const):edit.fields?'fields' as const:true as const)}:edit?{promptSelection:true as const}:{}),
+        ...(input.requestId?.startsWith('local-batch-')?{lineSelection:true as const}:{})};
+      const packet=localMainPacket(config,normalizeContext(context),generation);
       requestContext={schema:'local-packet-context-1',packetHash:createHash('sha256').update(JSON.stringify(packet)).digest('hex'),
         messageCount:packet.messages.length,roles:packet.messages.reduce<Record<string,number>>((roles,m)=>{
           roles[m.role]=(roles[m.role]??0)+1;return roles;},{}),historyMessageCount:input.previous?.history?.length??0,
         thinkingMessageCount:packet.messages.filter(m=>('reasoning_content' in m&&!!m.reasoning_content)||('reasoning' in m&&!!m.reasoning)).length,
         preserveThinking:packet.chat_template_kwargs?.preserve_thinking??(config.reasoning!=='none')};
+      release=await edgeGpu()?.acquire(signal);
       const capacity=await checkLocalContextCapacity(localContextCounter,context);requestContext.inputTokens=capacity.inputTokens!;
       const auth=await authorize(signal);signal.throwIfAborted();
       sent=true;
       const message=await models.completeSimple(model,context,{...auth,signal,
-        ...(config.reasoning==='none'?{}:{reasoning:config.reasoning}),maxTokens:config.maxTokens,
+        ...generation,maxTokens:config.maxTokens,
         maxRetries:0,deferred:false,timeoutMs:input.timeoutMs,transport:'sse'});
       const response=message.content.filter(c=>c.type==='text').map(c=>c.text).join('\n');
       const keys=['input','output','cacheRead','cacheWrite','totalTokens'] as const;
@@ -57,6 +65,7 @@ export function localWorkerTransport(connection:LocalWorkerConnection){
         conversationId:input.conversationId??randomUUID(),numTurns:(input.previous?.numTurns??0)+1};
     }catch(error){return {...base(),state:sent?'unconfirmed':'not-started',reason:sent?'local-worker-transport-unconfirmed':
       error instanceof Error&&error.message.startsWith('local-context-')?error.message:'local-worker-preflight-failed'};}
+    finally{release?.();}
   };
 }
 

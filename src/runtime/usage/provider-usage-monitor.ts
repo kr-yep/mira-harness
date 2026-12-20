@@ -64,15 +64,16 @@ export class ProviderUsageMonitor {
   private saved:Saved={schema:'mira-provider-usage-cache-v1',interrupted:false,latest:{},lastKnown:{}};
   private storageError=false;
   private pending:Promise<ProviderUsageSnapshot>|undefined;
+  private pendingOpenAI:Promise<void>|undefined;
   private controller:AbortController|undefined;
   private closed=false;
   private readonly path:string;
   get cachePath():string{return this.path;}
-  private readonly collect:(signal:AbortSignal)=>Promise<unknown>;
+  private readonly collect:(signal:AbortSignal,reportOpenAI:(value:unknown)=>void)=>Promise<unknown>;
   private readonly now:()=>number;
   readonly policy:ProviderUsagePolicy;
   private readonly displayRoutes?:Array<{key:QuotaRoute;label:string}>;
-  constructor(path:string,collect:(signal:AbortSignal)=>Promise<unknown>,policy:unknown=undefined,now:()=>number=Date.now,displayRoutes?:Array<{key:QuotaRoute;label:string}>){
+  constructor(path:string,collect:(signal:AbortSignal,reportOpenAI:(value:unknown)=>void)=>Promise<unknown>,policy:unknown=undefined,now:()=>number=Date.now,displayRoutes?:Array<{key:QuotaRoute;label:string}>){
     this.path=path;this.collect=collect;this.now=now;this.displayRoutes=displayRoutes?structuredClone(displayRoutes):undefined;
     this.policy=providerUsagePolicy(policy);
     try{
@@ -115,22 +116,33 @@ export class ProviderUsageMonitor {
       routes:Object.fromEntries(selected.map(r=>[r,{...show(this.saved.latest[r]??unknown(r)),
         ...(this.saved.latest[r]?.state!=='observed'&&this.saved.lastKnown[r]?{lastKnown:show(this.saved.lastKnown[r]!)}:{})}])) as Partial<ProviderUsageSnapshot['routes']>};
   }
-  refresh():Promise<ProviderUsageSnapshot>{
+  refresh(early?:'openai'):Promise<ProviderUsageSnapshot>{
     if(this.closed)return Promise.reject(Error('provider-usage-monitor-closed'));
-    if(this.pending)return this.pending;
+    if(this.pending)return early?this.pendingOpenAI!.then(()=>this.view()):this.pending;
     const view=this.view();if(this.storageError||view.clockRegressed||(view.refreshAllowedInMs!==null&&view.refreshAllowedInMs>0))return Promise.resolve(view);
     this.saved.lastAttempt=this.now();this.saved.interrupted=true;this.save();
     if(this.storageError)return Promise.resolve(this.view());
     this.controller=new AbortController();const signal=this.controller.signal;
+    let openaiReady!:()=>void;
+    const openai=new Promise<void>(resolve=>{openaiReady=resolve;});
+    const record=(r:QuotaRoute,value:unknown)=>{
+      let row:Observation;try{row=observation(value,r);}catch{row=unknown(r);}
+      this.saved.latest[r]=row;if(row.state==='observed')this.saved.lastKnown[r]=row;
+    };
     this.pending=(async()=>{
-      let input:Record<string,unknown>={};try{const p=await this.collect(signal);if(p&&typeof p==='object'&&!Array.isArray(p))input=p as Record<string,unknown>;}catch{/* Quota reads do not imply model execution. */}
+      let input:Record<string,unknown>={};try{const p=await this.collect(signal,value=>{
+        if(signal.aborted||this.closed)return;
+        record('openai',value);
+        openaiReady();
+      });if(p&&typeof p==='object'&&!Array.isArray(p))input=p as Record<string,unknown>;}catch{/* Quota reads do not imply model execution. */}
       if(signal.aborted||this.closed)return;
-      for(const r of routes){let row:Observation;try{row=observation(input[r],r);}catch{row=unknown(r);}
-        this.saved.latest[r]=row;if(row.state==='observed')this.saved.lastKnown[r]=row;}
+      for(const r of routes)record(r,input[r]);
       this.saved.interrupted=false;this.save();
-    })().then(()=>{this.pending=undefined;this.controller=undefined;return this.view();},()=>{
-      this.storageError=true;this.pending=undefined;this.controller=undefined;return this.view();});
-    return this.pending;
+    })().catch(()=>{this.storageError=true;}).then(()=>{
+      this.pending=undefined;this.pendingOpenAI=undefined;this.controller=undefined;return this.view();
+    });
+    this.pendingOpenAI=Promise.race([openai,this.pending.then(()=>{})]);
+    return early?this.pendingOpenAI.then(()=>this.view()):this.pending;
   }
   async close(){this.closed=true;this.controller?.abort();await this.pending;}
 }

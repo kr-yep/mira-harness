@@ -11,8 +11,10 @@ import {createHash} from 'node:crypto';
 import type {Family} from './review-chain.ts';
 
 export type DiscussionAttempt={vendor:Family;model:string;reason:string};
-export type DiscussionReply={state:'answered';text:string;route?:string;model?:string;tried?:DiscussionAttempt[]}
-  |{state:'unavailable';reason:string;tried?:DiscussionAttempt[];stopFallback?:boolean};
+export type DiscussionReply={state:'answered';receiptId?:string;text:string;route?:string;model?:string;reportedModel?:string|null;tried?:DiscussionAttempt[]}
+  |{state:'unavailable';reason:string;tried?:DiscussionAttempt[];stopFallback?:boolean;
+    /** The question may have reached the vendor. */
+    unknown?:boolean};
 export type DiscussionPin={route:string;model:string};
 export type Discussant={family:Family;route:string;model:string;
   existing?:(key:string)=>Promise<DiscussionReply|undefined>;

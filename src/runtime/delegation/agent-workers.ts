@@ -55,6 +55,7 @@ export function splitModel(id:string):{model:string;thinking?:string}{
   const i=id.lastIndexOf(':');const level=i>0?id.slice(i+1):'';
   return (THINKING as readonly string[]).includes(level)?{model:id.slice(0,i),thinking:level}:{model:id};
 }
+export const agentPoolName=(route:string,pool:string)=>`${route}-${pool}`.slice(0,80);
 /** Provider whose subscription window a model consumes; OpenRouter free models and local routes have none. */
 export function agentQuotaRoute(kind:AgentKind,modelId:string):QuotaRoute|undefined{
   const {model}=splitModel(modelId);
@@ -214,7 +215,7 @@ export function createAgentWorker(o:{config:AgentRouteConfig;filename:string;aut
   const historyPath=join(c.stateDir,'liveness.json');
   // Pools are namespaced per route: routes share one attempts database, and a pool with another worker's running attempt
   // reads as needing reconciliation. Without this a reviewer could never start while its drafter's attempt is running.
-  const ns=(pool:string)=>`${c.route}-${pool}`.slice(0,80);
+  const ns=(pool:string)=>agentPoolName(c.route,pool);
   const grant:AgyGrant={...c.grant,models:Object.fromEntries(Object.entries(c.grant.models).map(([m,p])=>[m,ns(p)])),
     ...(c.grant.maxPerPool?{maxPerPool:Object.fromEntries(Object.entries(c.grant.maxPerPool).map(([p,n])=>[ns(p),n]))}:{}),
     executable:c.executable,persistent:true,deadlineProfile:c.grant.deadlineProfile??'agy-long-v1'};

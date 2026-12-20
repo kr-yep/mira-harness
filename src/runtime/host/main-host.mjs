@@ -177,9 +177,12 @@ export async function loadMainHost(path){
     ...(nativeClaudeLaunches.length?{nativeClaudeLaunches}:{}),
     agy:agyUsageSource});
   const missing=route=>({schema:'mira-provider-usage-v1',route,state:'unconfigured',windows:[],inferenceCalls:0,admission:'observation-only'});
-  const providerUsage=quotaPolicy?new ProviderUsageMonitor(join(directory,'provider-usage-'+quotaScope.slice(0,16)+'.json'),async signal=>{
+  const providerUsage=quotaPolicy?new ProviderUsageMonitor(join(directory,'provider-usage-'+quotaScope.slice(0,16)+'.json'),async (signal,reportOpenAI)=>{
     const [openai,anthropicRows,agy,openrouter]=await Promise.all([
-      quotaOpenAI?readPiOpenAIUsage({piCli:relative(config.piCli),codexUsageCli,signal}):missing('pi-openai'),
+      quotaOpenAI?readPiOpenAIUsage({piCli:relative(config.piCli),codexUsageCli,signal}).then(row=>{
+        if(process.env.MIRA_EDGE==='1')reportOpenAI(row);
+        return row;
+      }):missing('pi-openai'),
       quotaAnthropic||nativeClaudeLaunches.length?Promise.all([
         ...(quotaAnthropic?[readAnthropicUsage({authorize:quotaAnthropic,signal}).then(observation=>({id:'pi',observation}))]:[]),
         ...nativeClaudeLaunches.map((launch,i)=>readClaudeCliUsage({...launch,signal}).then(observation=>({id:'native-'+i,observation})))

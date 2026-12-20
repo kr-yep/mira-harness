@@ -55,7 +55,10 @@ export function createWebAccess(path,workspaceRoot){
   return path;
 }
 export async function runWebCli(args=process.argv.slice(2)){
+  const edge=args.includes('--edge');
+  if(edge)args=args.toSpliced(args.indexOf('--edge'),1);
   if(!args.length||args.includes('--help')){
+    console.log('Optional --edge enables Rust tools and routing on a configured workspace.');
     console.log('Mira web --config <host.json> --access-file <access.json> [--port 8787] [--external-origin https://host.tailnet.ts.net [--allow-local-origin]] [--keep-awake system|working|service] [--init-access]\n首次以 --init-access 建立配對碼檔；再去掉該選項啟動。僅監聽 127.0.0.1；遠端需另設私人 HTTPS 代理。防休眠預設沿用系統。');return;
   }
   const values=new Map();let init=false,allowLocalOrigin=false;
@@ -81,6 +84,16 @@ export async function runWebCli(args=process.argv.slice(2)){
   let stop,stopping=false;const stopped=new Promise(resolve=>stop=()=>{stopping=true;resolve();});
   process.once('SIGINT',stop);process.once('SIGTERM',stop);
   try{
+    if(edge){
+      if(!host.workspaceRoots.length)throw Error('edge-workspace-required');
+      process.env.MIRA_EDGE='1';
+      process.env.MIRA_EDGE_FLOW='1';
+      const worker=host.options.localWorker?.connection.config;
+      if(worker){
+        const {connectEdgeGpu}=await import('./edge-gpu.mjs');
+        globalThis.__miraEdgeGpu=await connectEdgeGpu(worker.baseUrl,{apiKeyFile:worker.server?.apiKeyFile});
+      }
+    }
     control=await acquireHostControl(host.options.directory,{token:hostControlToken(access.code),stop,
       status:()=>({state:stopping?'stopping':web?'running':'starting',kind:'web',origin:web?.origin,accessMode,power:power?.status(),
         ...(allowLocalOrigin&&web?.localOrigin?{localOrigin:web.localOrigin}:{})})});
@@ -105,6 +118,12 @@ export async function runWebCli(args=process.argv.slice(2)){
     if(recovery.needsInspection.length)console.log(`${recovery.needsInspection.length} 筆中斷輸入待主機核對，沒有重送。`);
     if(!stopping)session.service.wake();await stopped;
   }finally{process.removeListener('SIGINT',stop);process.removeListener('SIGTERM',stop);
+    if(edge){
+      await globalThis.__miraEdgeGpu?.close();
+      delete globalThis.__miraEdgeGpu;
+      delete process.env.MIRA_EDGE;
+      delete process.env.MIRA_EDGE_FLOW;
+    }
     try{await web?.close();}finally{searxng?.close();model?.close();try{await session?.service.close();}finally{try{await power?.close();}finally{await control?.close();}}}}
 }
 if(process.argv[1]&&resolve(process.argv[1])===fileURLToPath(import.meta.url))runWebCli().catch(error=>{

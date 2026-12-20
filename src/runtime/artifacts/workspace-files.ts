@@ -292,7 +292,7 @@ export class WorkspaceFiles {
 
   /** The one write pipeline: (a) writable path, (b) unchanged since Main read it (or since the agent's base),
    * (c) checks on a temporary copy, (d) review, (e) backup of replaced files and the write. */
-  async write(planned:PlannedFile[],base:WriteBase,o:{drafter:string;note?:string;sources?:string[];signal?:AbortSignal}){
+  async write(planned:PlannedFile[],base:WriteBase,o:{drafter:string;note?:string;sources?:string[];signal?:AbortSignal;reportChecks?:boolean}){
     this.authority.assertCurrent(this.binding);
     if(!Array.isArray(planned)||!planned.length||planned.length>64)throw Error('invalid-write: give 1 to 64 files');
     if(new Set(planned.map(f=>pathKey(f.path))).size!==planned.length)throw Error('invalid-write: a path appears twice');
@@ -325,12 +325,12 @@ export class WorkspaceFiles {
     if(!changes.length)return {written:[],unchanged};
     const notWritten=changes.map(c=>c.path);
     // (c) Checks on a temporary copy of the workspace with the new content.
-    const checked=await this.runChecks(changes,o.signal);
-    if(checked){
+    const checks=await this.runChecks(changes,o.signal);
+    if('failure' in checks){
       this.consecutiveFailures++;
       const escalate=this.consecutiveFailures>=2?{escalationRecommended:true,consecutiveFailures:this.consecutiveFailures,
         escalationHint:`工作區寫入檢查已連續失敗 ${this.consecutiveFailures} 次；建議立即改派雲端代理（Codex / Gemini / Claude）或開啟跨廠討論，不要原地重複硬試。`}:{};
-      return {written:[],notWritten,check:checked,...escalate};
+      return {written:[],notWritten,check:checks.failure,...escalate};
     }
     // (d) Review of exactly this result.
     let review:Record<string,unknown>|undefined;
@@ -341,7 +341,7 @@ export class WorkspaceFiles {
         if(Buffer.byteLength(after)+(c.current?.length??0)>96*1024)return {path:c.path,beforeHash:c.currentHash,afterHash:c.afterHash,after,omitted:'before-too-large'};
         return {path:c.path,beforeHash:c.currentHash,afterHash:c.afterHash,before,after};
       });
-      const outcome=await this.review({changes:reviewChanges,checks:this.scope.checks.map(p=>p.id),
+      const outcome=await this.review({changes:reviewChanges,checks:o.reportChecks?checks.passed:this.scope.checks.map(p=>p.id),
         ...(o.note!==undefined?{note:o.note}:{}),...(o.sources?.length?{sources:o.sources}:{}),drafter:o.drafter,currentHash:path=>this.hashAt(path),signal:o.signal});
       if(!outcome.ok){
         this.consecutiveFailures++;
@@ -377,13 +377,18 @@ export class WorkspaceFiles {
       for(const file of written)this.remember(file.path,file.sha256);
     }
     if(failure)throw Error(`write-failed: ${written.length?'wrote '+written.map(f=>f.path).join(', ')+', then ':''}${failure instanceof Error?failure.message:String(failure)}`);
-    return {written:written.map(f=>f.path),...(unchanged.length?{unchanged}:{}),
+    return {written:written.map(f=>f.path),...(o.reportChecks?{checksPassed:checks.passed}:{}),...(unchanged.length?{unchanged}:{}),
       ...(written.some(f=>f.backup)?{previousVersionsKept:true}:{}),...(review?{review}:{})};
   }
 
   /** Copy the readable workspace into a temporary folder with the new content, then run every configured check.
-   * Returns undefined when all pass, otherwise the first failure. The model's code runs as the host user here:
+   * Returns the completed check IDs or the first failure. The model's code runs as the host user here:
    * trusted-local execution, not an OS sandbox. */
+  async checkCurrent(signal?:AbortSignal){
+    this.authority.assertCurrent(this.binding);
+    if(!this.scope.checks.length)throw Error('no-workspace-checks');
+    return this.runChecks([],signal);
+  }
   private async runChecks(changes:{path:string;bytes:Buffer}[],signal?:AbortSignal){
     const {paths,truncated}=this.discover();
     if(truncated)throw Error('workspace-too-large-to-check: too many files under the readable folders');
@@ -416,11 +421,12 @@ export class WorkspaceFiles {
         if(result.state!=='passed'){
           // A check that may still be running keeps its folder; it is never cleaned up underneath it.
           if(result.state==='unconfirmed')keep=true;
-          return {id:profile.id,description:profile.description,result:result.reason==='timeout'?'timed-out':result.state==='unconfirmed'?'did-not-finish':'failed',
-            exitCode:result.exitCode,output:clip([result.stdout,result.stderr].filter(Boolean).join('\n'))};
+          return {failure:{id:profile.id,description:profile.description,
+            result:result.reason==='timeout'?'timed-out':result.state==='unconfirmed'?'did-not-finish':'failed',
+            exitCode:result.exitCode,output:clip([result.stdout,result.stderr].filter(Boolean).join('\n'))}};
         }
       }
-      return undefined;
+      return {passed:profiles.map(profile=>profile.id)};
     }finally{if(!keep)try{rmSync(scratch,{recursive:true,force:true,maxRetries:3,retryDelay:100});}catch{/* a leftover check folder is harmless */}}
   }
 
