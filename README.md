@@ -1,6 +1,6 @@
 # Mira Harness · Edge
 
-**English** · [繁體中文](README.zh-TW.md) · [Alpha source release](https://github.com/kr-yep/mira-harness/releases/tag/edge-v0.1.0-alpha) · [Original Harness](https://github.com/kr-yep/mira-harness/tree/main) · [MIT license](LICENSE)
+**English** · [繁體中文](README.zh-TW.md) · [Alpha source release](https://github.com/kr-yep/mira-harness/releases/tag/edge-v0.1.0-alpha) · [Original Harness](https://github.com/kr-yep/mira-harness/tree/main) · [MIT license](LICENSE) · [Cloud usage](#how-much-cloud-usage-it-saves)
 
 **One chat, with exact work handled locally.** Ask where the West order appears and Rust can return the source line. To find evidence of delays across several reports, a local worker can select passages for Rust to check. If you also need a new dispatch plan, Edge can bring in authorized models to plan or review it.
 
@@ -64,11 +64,33 @@ Ordinary chat still has a configured main model. A collaborative task can use a 
 
 `/gpu off` pauses Edge assignments and `/gpu auto` resumes them. Neither unloads an external service. Worker admission checks the first NVIDIA GPU and declines new assignments when the device is busy or telemetry is unavailable.
 
-## What we measured
+## Public preview checks
 
-**Public preview.** In addition to the queries above, Qwen4-35B-A3B selected both expected bus records in two worker calls, identifying 25 buses in the East and 5 delayed. The batch took 2.282 seconds and 377 local tokens, including 13 cache reads. The first cold start took 146.85 seconds separately. Cloud handoffs and review were tested with simulated providers.
+In addition to the queries above, Qwen4-35B-A3B selected both expected bus records in two worker calls, identifying 25 buses in the East and 5 delayed. The batch took 2.282 seconds and 377 local tokens, including 13 cache reads. The first cold start took 146.85 seconds separately. Cloud handoffs and review were tested with simulated providers.
 
-**Earlier development build.** All three workflows scored 37/37 on three structured tasks. Edge with Rust backfill used 52.5% fewer uncached cloud tokens than standalone Codex and took 65.4 seconds longer. Compared with the preceding Edge build, it used 18.5% fewer uncached cloud tokens. The allocation problem accounted for all the savings. Usage rose on the other two tasks. This sample cannot predict subscription savings.
+## How much cloud usage it saves
+
+**Across three tasks, the Edge development build used 24,944 fewer uncached cloud tokens than standalone Codex (52.5%) and took 65.4 seconds longer.** Compared with the previous Edge build, it saved 5,131 tokens (18.5%) and finished 16.2 seconds sooner. All three scored 37/37, so the test showed no difference in final quality.
+
+| Workflow | GPT | Gemini | Cloud total | Local 35B | Warm time |
+|---|---:|---:|---:|---:|---:|
+| Standalone Codex | 47,517 | 0 | 47,517 | 0 | 55.3 s |
+| Previous Edge | 4,513 | 23,191 | 27,704 | 4,230 | 136.8 s |
+| Edge with Rust backfill | 4,528 | 18,045 | **22,573** | 4,108 | 120.7 s |
+
+Compared with standalone Codex, GPT usage alone fell 90.5%, but Gemini used 18,045 tokens for review. **The 52.5% saving includes Gemini.** Claude and OpenRouter each used zero tokens during the measured tasks. Cloud columns exclude reported cache reads, including 206,592 for Codex. Local totals include cache reads. Both Edge builds shared a single 173.9-second cold start, counted separately.
+
+### Which tasks benefited?
+
+| Uncached cloud tokens per task | Standalone Codex | Previous Edge | With Rust backfill | Change vs. previous Edge |
+|---|---:|---:|---:|---:|
+| Configuration and event handling | 3,448 | 7,021 | 7,830 | 809 more |
+| Evidence records and archive rules | 22,319 | 6,306 | 6,909 | 603 more |
+| Constrained allocation | 21,750 | 14,377 | 7,834 | **6,543 fewer** |
+
+On allocation, Rust corrected four fields in the 35B draft before Gemini approved the result in one pass. The other two tasks together used 1,412 more cloud tokens than the previous Edge build. Standalone Codex used the fewest tokens on the configuration lookup.
+
+This comparison predates the public port. All tasks came from one software module, with one attempt per workflow per task and different GPT models for Codex and Edge. The public Alpha ran Rust and local inference live. The cloud comparison has yet to be repeated on that release. Token counts do not directly measure subscription quota or money saved.
 
 [Reproduce the public checks](docs/EDGE.md) · [Full comparison and original experiments](docs/RESULTS.md)
 
