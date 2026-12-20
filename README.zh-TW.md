@@ -1,135 +1,85 @@
-# Mira Harness
+# Mira Harness · Edge
 
-**以本機為主的 agent harness。** Mira 是包在模型外面的那一層：對話迴圈、工具、記憶、跨廠商審查、額度保留與隱私過濾。主要由本機模型做事；Claude、GPT、Gemini 只在任務需要時才找來，當工作者、當另一家的審查者，或當討論的席位。
+[English](README.md) · **繁體中文** · [Alpha 原始碼](https://github.com/kr-yep/mira-harness/releases/tag/edge-v0.1.0-alpha) · [回到原版](https://github.com/kr-yep/mira-harness/blob/main/README.zh-TW.md) · [MIT 授權](LICENSE)
 
-[English](README.md) · [消融與實測結果](docs/RESULTS.md) · MIT 授權
+**一個對話框，能在本機算完的工作就留在本機。** 問「西區的訂單在哪一行」，Rust 可以直接查原始資料。要從多份紀錄找出延誤證據，35B 可以先挑選段落，Rust 再核對行號。如果還要判斷該怎麼調度，才視任務和授權交給模型規劃或複核。
 
-## Edge 預覽版
+Edge 是選用的預覽功能。這個分支保留原版 Harness 的對話、記憶、工作區、工具和復原機制。省略 `--edge` 會沿用一般流程。使用 [`main`](https://github.com/kr-yep/mira-harness/tree/main) 的讀者需要另取這個分支才能試用 Edge。
 
-加上 `--edge`，就能在同一個對話框查檔案、計算 CSV 分組總和，這兩種工作都不需要呼叫模型。Rust 也能檢查支援的算式，依額度和工作性質把其餘工作交給已授權的本機或雲端模型。Dream 會比較已有評分的紀錄，判斷哪些工作適合縮小複審範圍。省略參數就沿用原本的 Harness。
+## 先試兩個不需模型的查詢
 
-這次從乾淨環境安裝，Rust 找到正確行號並算對兩區總和，**模型呼叫為零**。另一次測試由 Qwen4 35B 擔任工作模型，花 2.28 秒選對兩份資料的證據，共 377 個本機 token。這幾項都沒用到雲端。先前的三題比較與本次結果分開記錄。
+Windows 是主要測試平台。請準備 Git、Node.js 22.19 以上版本、npm、穩定版 Rust 和系統連結器。下面用 PowerShell 建立一份獨立設定和三筆訂單。安裝相依套件需要網路，這兩個查詢本身不需要 GPU、模型權重或雲端帳號。
 
-**[安裝、試用與實測明細](docs/EDGE.zh-TW.md)** · [English](docs/EDGE.md)
+```powershell
+git clone --branch edge https://github.com/kr-yep/mira-harness.git mira-edge-preview
+cd mira-edge-preview
+npm ci
+cargo build --release --locked -p mira-edge
+if ($LASTEXITCODE) { throw 'Rust build failed' }
 
----
+$profileDir = Join-Path $HOME 'mira-edge-profile'
+$until = [DateTime]::UtcNow.AddHours(1).ToString('yyyy-MM-ddTHH:mm:ssZ')
+node --experimental-strip-types scripts/init-host.mjs --edge --directory $profileDir `
+  --provider local-openai --model local-main --thinking none `
+  --base-url http://127.0.0.1:18029/v1 --context-window 32768 --max-tokens 2048 `
+  --max-calls 10 --expires-at $until
+if ($LASTEXITCODE) { throw 'Profile creation failed' }
 
-## harness 幫模型做的事
+'region,units','East,12','West,37','East,8' | Set-Content -Encoding ascii (Join-Path $profileDir 'workspace/inbox/orders.csv')
+npm run doctor -- --config "$profileDir/host.json"
+npm run web -- --edge --config "$profileDir/host.json" --access-file "$profileDir/access.json" --port 8787
+```
 
-| | |
-|---|---|
-| **本機優先** | 主模型跑在你自己的電腦上（RTX 3090 實測 Windows 原生 `llama.cpp b13171` + `ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF` `IQ3_S` 全上 40/40 層 GPU + `ngram-Q8_0` 放系統 RAM + `draft-mtp` 與 192K `q8_0` KV：64K 生成達 **172.5 tok/s**、19K 找針 **173.1 tok/s**、TS 生成 **98.8 tok/s**、兩輪工具總延遲 **1.46s**，最低剩餘顯示記憶體 `4,645 MiB`、實戰 5/5 全過；亦支援 vLLM、零外聯 Docker loopback 代理，以及 **Strata**、**LM Studio**、**Ollama** 等免金鑰 `openai-compatible` 本機回環端點）。一般聊天與本機做得來的任務，資料不會離開電腦。 |
-| **跨廠商把關** | 模型要寫入的檔案，先交給**另一家**的模型審查。討論模式讓多家的最強模型各自獨立回答，主模型看的是匿名答案，誰都帶不了風向。 |
-| **護欄** | 每個訂閱額度視窗都保留一部分給你（預設 20%，可調）。隱私模式在送出前把名字、信箱、電話、金鑰換成代號，回來後在本機還原。只寫工作區、不刪你的檔案、帳密不出門。 |
-| **可恢復** | 每次模型呼叫都寫入 SQLite 日誌。停下來的回合會從停下的地方接著做；結果不明的請求不會盲目重送，不會重複付費。 |
-| **互動與擴充** | 支援本機即時 SSE 串流與可收合思考過程、靜態前綴 Prompt Caching、網頁 `/` 快捷指令（`/discuss`、`/plan`、`/review`、`/compact`）與卡關一鍵升級、即時任務步驟清單（`update_steps`）、工作區紅綠 Diff 預覽與一鍵還原備份、`Ctrl+V` 截圖貼上與本機 `mmproj` 視覺推論，以及白名單隔離的本機 stdio MCP 客戶端與副檔名觸發的寫入驗證 Hook。 |
+開啟終端機顯示的本機網址，使用設定目錄中 `access.json` 的配對碼登入。將以下兩行分成兩則訊息傳送。
 
-Mira 也是一個建在這層 harness 上的個人助理：網頁介面有對話、工作區、記憶、提醒與可選的人設。harness 讓這個助理可以放心地跑在你自己的訂閱上。
+```text
+/find inbox/orders.csv West
+/stats inbox/orders.csv {"columns":["units"],"groupBy":"region"}
+```
 
-## 有沒有用？（消融實驗，小樣本）
+| 查詢 | 應看到的結果 | Alpha 發布時實測 |
+|---|---|---:|
+| 找出 West | 第 3 行，`West,37` | 27 毫秒，0 次模型呼叫 |
+| 依地區加總 | East 為 12 + 8 = 20，West 為 37 | 21 毫秒，0 次模型呼叫 |
 
-一次拿掉一個部分，用事先寫好的標準答案評分。每種設定跑 1～3 次，結果代表方向，不是統計定論。詳見 [docs/RESULTS.md](docs/RESULTS.md)。
+時間取自工作流紀錄，不含網頁顯示和輪詢。按 `Ctrl+C` 停止服務。再次啟動時沿用設定，只需重跑最後一行。範例給本機主模型一小時、最多十次呼叫的授權。一般聊天需要自行啟動相容服務，並核對端點及上下文容量。
 
-| 部分 | 有 | 拿掉 |
+## 誰負責哪一段工作？
+
+| 角色 | 工作 | 何時需要它 |
 |---|---|---|
-| 寫檔前跨廠商審查 | 寫錯的檔案 0 份（27 次） | 5 份（18 次） |
-| 使用者要求討論 | 222 / 222 答對 | 沒討論時 529 / 555 |
-| 隱私模式 | 0 筆私人資料送出 | 全部送出 |
-| 提醒判斷 | 35 / 39（修兩處後 39 / 39） | 18 / 39 |
-| 簡體轉繁體修正 | 0 個簡體字 | 228 個 |
-| 長對話回頭查舊訊息 | 細節正確（2 / 2） | 1 次編造、1 次年份錯（2 次） |
+| Harness 主機 | 管理對話、工作區、授權、用量和中斷復原 | 每次請求 |
+| Rust | 搜尋、統計、求解、驗證相依欄位，依可用額度與歷史結果選路 | 可精確處理的步驟和協作派工 |
+| 本機模型 | 一般對話、挑選證據、整理資料、準備交接內容 | 已啟動模型，且具備對應授權 |
+| 雲端專家 | 按需規劃、實作、修正或獨立驗收 | 已配置適合的席次，且額度與資料範圍允許 |
+| Dream | 比較有外部評分的工作紀錄，調整分工和複審範圍 | 有可比較的工作與評分時 |
 
-也有誠實的負面發現：本機模型幾乎不會自己求助。討論工具開著但沒人要求時，222 題只自己開過 1 次討論，也從沒問過顧問，連它答錯的那約 5% 也一樣。
+一般對話仍有設定好的主模型。協作任務可以選一位臨時負責者，也能分階段選不同專家。沒有雲端席次時，一般規劃和摘要仍可由原主模型完成。若明確指定協作、特定模型或必要驗收，缺少相應席次就會停止。
 
-## 省下多少雲端用量
+## 從查詢進一步試派工
 
-同樣三個任務各跑 3 次，雲端 token 以各家自己回報的用量計算（本機模型基準為 `Qwen3.8-27B`）。
+1. **接上本機模型。** [設定本機工作模型](docs/EDGE.zh-TW.md#什麼時候會用到模型)後，可交給它挑選資料。工作模型與主模型有各自的呼叫授權。外部服務由你管理，Docker 要使用內部網路和回環代理，原生 Windows llama.cpp 要限制回環連線、離線執行並封鎖對外連線。
+2. **加入雲端專家。** 透過 `agentRoutes` 和額度監控配置 Pi（OpenAI）、Claude Code 或 Antigravity（Gemini）。設定完成後，可試 `/協作 dream general 比較 inbox/orders.csv 兩區的訂單量`。這會讓已授權的模型接觸任務資料。此預覽版將論文協作限於符合條件的 GPT 路線。
+3. **回饋結果。** 完成可計量的工作後，用 `/score 95` 評分。進階格式依序為品質、需求完整度、證據涵蓋度、人工介入次數。只有逐項確認滿分且沒有介入時，才用 `/score 100 100 100 0`。符合條件的後續工作可沿用欄位定義，資料仍會重讀。
 
-| 任務 | Mira（本機主模型） | 直接用 Claude Code | 同一個 harness 換成雲端主模型（GPT-6.1 Sol） |
-|---|---|---|---|
-| 兩份會議紀錄（本機模型做得來） | **每次約 2 千**（只有一次審查） | 約 4 萬（新 6 千＋快取讀 3.4 萬） | 約 6.6 萬（新 3.4 萬＋快取讀 3.2 萬） |
-| 長計算（難） | 3 次對 1 次；每次約 7.2 萬 | 3 次全對；約 6.5 萬 | 3 次全對；約 27 萬 |
-| 一般聊天 | 0 | – | 全部都是雲端 |
+`/gpu off` 暫停 Edge 本機派工，`/gpu auto` 恢復派工。這兩個指令不會卸載外部模型。工作模型的派工檢查使用第一張 NVIDIA 顯卡的使用率，忙碌或無法讀取時會暫停新派工。
 
-- 本機模型做得來的工作，Mira 用的新雲端 token 比 Claude Code 直接做**少約七成**（2 千對 6.3 千），正確率一樣（6 / 6）。連有折扣的快取讀取一起算，大約少 95%（2 千對 4 萬）。
-- 把難的任務算進來，**對 Claude Code 就沒有省**：9 次合計 Mira 用的新 token 反而比較多（12.4 萬對 7.7 萬）。跟同一個 harness 換成雲端主模型比，Mira 的新 token 仍然少約 73%（12.4 萬對 45.4 萬）。
-- 9 次合計（含快取讀取）：Mira 22.9 萬（7 / 9 對）、Claude Code 43.8 萬（9 / 9）、雲端主模型 121 萬（9 / 9）。
+## 實測與限制
 
-## 快速開始
+**公開版實跑。** 除了上面的查詢，Qwen4-35B-A3B 在兩次工作模型呼叫中找對兩條公車紀錄，分別是東區 25 輛、延誤 5 輛。批次耗時 2.282 秒，共 377 個本機 token，含 13 個快取讀取。首次冷啟動另計 146.85 秒。公開版的跨廠交接與審查使用模擬測試。
 
-需要 Node.js 22.19 以上與 npm（若要建置 `crates/mira-launcher` 才需要 Rust 工具鏈）。主要在 Windows 上測試。不含模型權重。
+**先前開發版比較。** 三道結構化任務中，三組都答對 37/37 欄。加入 Rust 回填後，相較直接使用 Codex 少用 52.5% 未快取雲端 token，多花 65.4 秒。相較上一版 Edge，未快取雲端 token 減少 18.5%，節省集中在最佳化題，另兩題反而增加。這組資料無法推算日常訂閱能省多少錢。
 
-```powershell
-npm ci --ignore-scripts
-npm run typecheck
-npm test
-```
+[公開版實測、冷啟動與重現步驟](docs/EDGE.zh-TW.md) · [三組比較與原版實驗](docs/RESULTS.md)
 
-在原始碼資料夾**外面**建立設定，指定主模型可以呼叫幾次、授權什麼時候到期：
+## 資料與權限
 
-```powershell
-# 本機模型，接本機回環端點（強烈建議模型行程或容器不連外網）
-# 支援 Qwen4-35B-A3B（local-main，例如 ISTA-DASLab IQ3_S + ngram-Q8_0 + draft-mtp，reasoning: low|high|xhigh|none）
-# 與 Qwen3.8-27B（vLLM / llama.cpp，reasoning: medium|xhigh|none）
-node --experimental-strip-types scripts/init-host.mjs --directory C:\mira-profile --provider local-openai --model local-main --thinking high `
-  --base-url http://127.0.0.1:18020/v1 --context-window 196608 --max-tokens 32768 --max-calls 500 --expires-at 2027-01-01T00:00:00Z
+- 新設定可讀取 `workspace/inbox` 和 `workspace/documents` 內支援的文字檔，僅允許寫入 `documents/notes.md`。設定、配對碼、對話和評分紀錄請留在版本庫外。
+- 本機主模型可以搭配雲端工作者。請確認分享範圍，隱私遮罩無法消除所有可辨識的上下文。若請求結果不明，先核對紀錄再決定下一步。
+- 額度保留啟用後預設為 20%。OpenRouter 沿用 Harness 的獨立授權和預算。新設定不會自動啟用付費備援，Dream 評分也不會變更權限。
 
-# 或透過已安裝並登入的 Pi CLI 用雲端主模型
-node --experimental-strip-types scripts/init-host.mjs --directory C:\mira-profile --provider openai-codex --model gpt-6.1-sol --thinking medium `
-  --pi-cli <Pi 的 cli.js 路徑> --max-calls 200 --expires-at 2027-01-01T00:00:00Z
-```
+## 開發與驗證
 
-若使用 **Strata**（`Niko1221/Strata`）、**LM Studio** 或 **Ollama**（例如在 RTX 3070 等 8–16 GB 顯卡跑 Strata 專家包，或在 24 GB 卡跑 100B+ 超大模型），可改用外部 `openai-compatible` 回環端點——免 API 金鑰檔，也不依賴 `llama.cpp` 專屬的 `/apply-template` 與 `/tokenize`：
+先編譯 Rust 發行版，讓整合測試能找到執行檔。執行 `cargo test --locked -p mira-edge` 檢查 Rust 核心。派工與驗證位於 [crates/mira-edge](crates/mira-edge)，模型交接位於 [src/runtime/delegation](src/runtime/delegation)。
 
-```json
-// 主機設定中的 localMain 區段
-"localMain": {
-  "baseUrl": "http://127.0.0.1:8080/v1",
-  "model": "local-main",
-  "contextWindow": 131072,
-  "maxTokens": 32768,
-  "reasoning": "high",
-  "sampling": "qwen4-official-v1",
-  "streaming": true,
-  "server": {
-    "kind": "openai-compatible",
-    "servedModel": "qwen4-35b-a3b:balanced"
-  }
-}
-
-// 服務設定中的 localModelService 區段
-"localModelService": {
-  "backend": "external"
-}
-```
-
-然後用 `npm run host -- start --config C:\mira-profile\host.json --access-file C:\mira-profile\access.json` 開啟網頁。
-
-雲端工作者、審查者和討論席位寫在設定的 `agentRoutes`，用的是你自己的 Claude Code、Pi（OpenAI）或 Antigravity（Gemini）登入。Mira 不會購買任何東西、不會改用付費備援，讀不到額度時會拒絕送出。保留比例用設定裡的 `quotaReservePercent` 調整。
-
-審查和討論路線可以列同一家的兩個型號：平常用的放前面、最強的放後面。主模型平常用前者，遇到錯了代價高的請求才改用最強的。路線也可以只寫型號系列（`openai-codex/sol@latest:high`、`gemini-neon@latest-xhigh`），Mira 啟動時會自動解析成最新列出的版本。
-
-選用：OpenRouter 的模型可以當主模型或工作者，每月有你設定的金額上限（最多 50 美元）。只在你設定的地方使用，訂閱額度不夠時也不會自動改用。付費工作者的上下文會依模型價格決定何時壓縮。
-
-## 目錄
-
-| 位置 | 內容 |
-|---|---|
-| `src/runtime/` | harness 本體：主迴圈、日誌、派工、審查、工作區、記憶、隱私、用量、本機與雲端模型連線 |
-| `web/`、`scripts/`、`extensions/` | 網頁介面、主機與服務入口、Pi 上下文擴充 |
-| `config/` | 主模型規則（`agent-policy.json`）與模型說明卡 |
-| `crates/mira-launcher/` | 輕量級 Windows Rust 啟動器（`Mira.exe`） |
-| `test/` | 用假模型的離線測試，只驗證程式邏輯，不代表模型品質 |
-| `qualification/` | 真實執行工具（需要你自己的模型與外部設定檔） |
-
-## 現況與限制
-
-這是個人專案，目前在 Windows 與本機 RTX 3090 上每日使用。這個環境下經過完整實測，其他平台或顯卡測試較少。雲端路線依賴各家 CLI 與訂閱條款。
-
-## 參與貢獻
-
-歡迎回報問題、在其他環境試跑（Linux、macOS、其他顯示卡或本機模型），以及送 pull request。
-
-- 先讀 [AGENTS.md](AGENTS.md)：裡面列出不能拿掉的保護（隱私過濾、額度保留、不寫工作區以外、帳密不離開本機、結果不明不盲目重送）與程式風格。
-- 送 pull request 前請跑 `npm run typecheck`、`cargo check`（若有改動 `crates/`）與 `npm test`。改到主模型提示詞或推論協定時，也請附上實際跑模型的觀察結果。
-- 問題、紀錄和測試資料裡不要放金鑰、token 或個人資料。
+請先讀 [AGENTS.md](AGENTS.md)，提交前執行 `npm run typecheck` 和 `npm test`。修改 Rust 時加跑 `cargo check --locked`。若更動提示詞或推理流程，請附上模型、推理引擎、預期答案和實際結果。公開回報前請移除金鑰、私人路徑和個人資料。
