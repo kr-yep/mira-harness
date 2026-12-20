@@ -1,6 +1,6 @@
 # Mira Harness
 
-**English** · [繁體中文](README.zh-TW.md) · [Try Edge](https://github.com/kr-yep/mira-harness/blob/edge/docs/EDGE.md) · [MIT license](LICENSE)
+**English** · [繁體中文](README.zh-TW.md) · [Try Edge](https://github.com/kr-yep/mira-harness/blob/edge/docs/EDGE.md) · [MIT license](LICENSE) · [Cloud usage](#how-much-cloud-usage-it-saves)
 
 Mira brings local models, cloud specialists and workspace tools into one chat. For example, a local model can draft meeting notes, a second provider can flag missing decisions, and you can inspect the changes before they become part of the project. The host controls file access, model grants and write permissions.
 
@@ -67,11 +67,35 @@ Configure workspaces, memory, reminders, image input, MCP tools and write hooks 
 - **Usage.** When quota protection is enabled, the default reserve is 20% of each subscription window. Adjust it with `quotaReservePercent`. Paid OpenRouter routes require separate authorization and a budget. Low subscription quota does not trigger a paid fallback.
 - **Files.** Workspace access, host permissions, backups and review are separate controls. Keep credentials, pairing codes, conversations and profile directories outside the repository.
 
-## Where does a local main model help?
+## How much cloud usage it saves
+
+**Across three tasks, the Edge development build used 24,944 fewer uncached cloud tokens than standalone Codex (52.5%) and took 65.4 seconds longer.** Compared with the previous Edge build, it saved 5,131 tokens (18.5%) and finished 16.2 seconds sooner. All three scored 37/37, so the test showed no difference in final quality.
+
+| Workflow | GPT | Gemini | Cloud total | Local 35B | Warm time |
+|---|---:|---:|---:|---:|---:|
+| Standalone Codex | 47,517 | 0 | 47,517 | 0 | 55.3 s |
+| Previous Edge | 4,513 | 23,191 | 27,704 | 4,230 | 136.8 s |
+| Edge with Rust backfill | 4,528 | 18,045 | **22,573** | 4,108 | 120.7 s |
+
+Compared with standalone Codex, GPT usage alone fell 90.5%, but Gemini used 18,045 tokens for review. **The 52.5% saving includes Gemini.** Claude and OpenRouter each used zero tokens during the measured tasks. Cloud columns exclude reported cache reads, including 206,592 for Codex. Local totals include cache reads. Both Edge builds shared a single 173.9-second cold start, counted separately.
+
+### Which tasks benefited?
+
+| Uncached cloud tokens per task | Standalone Codex | Previous Edge | With Rust backfill | Change vs. previous Edge |
+|---|---:|---:|---:|---:|
+| Configuration and event handling | 3,448 | 7,021 | 7,830 | 809 more |
+| Evidence records and archive rules | 22,319 | 6,306 | 6,909 | 603 more |
+| Constrained allocation | 21,750 | 14,377 | 7,834 | **6,543 fewer** |
+
+On allocation, Rust corrected four fields in the 35B draft before Gemini approved the result in one pass. The other two tasks together used 1,412 more cloud tokens than the previous Edge build. Standalone Codex used the fewest tokens on the configuration lookup.
+
+This comparison predates the public port. All tasks came from one software module, with one attempt per workflow per task and different GPT models for Codex and Edge. The public Alpha ran Rust and local inference live. The cloud comparison has yet to be repeated on that release. Token counts do not directly measure subscription quota or money saved.
+
+### Separate results for the original Harness
 
 The original Harness got all six meeting-note runs right and used about 2,000 uncached cloud tokens per run with review. Adding a long calculation changed the outcome. Across nine runs it got seven right and used about 124,000 uncached cloud tokens, compared with 77,000 for Claude Code directly.
 
-That gap motivated Edge. Rust can handle exact calculations before a model is asked for judgment. The two studies used different tasks, so compare results within each study.
+The original Harness and Edge studies used different tasks. Compare workflows within each study.
 
 [Original experiments](docs/RESULTS.md) · [Edge measurements and limits](https://github.com/kr-yep/mira-harness/blob/edge/docs/RESULTS.md#edge-preview)
 
